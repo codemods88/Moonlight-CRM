@@ -1,0 +1,391 @@
+import { Hono } from "hono";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../lib/prisma";
+import { handleRouteError, jsonError, requireUser } from "../lib/http";
+import {
+  applyIdFilter,
+  buildFilterClauses,
+  getListContext,
+  orderBy,
+  simple,
+  toCsv,
+  type FieldHandler,
+} from "../lib/list";
+import { audit, ensureCompany, ensureUser, setContactCompany } from "../services/recordWrite";
+import { createActivity } from "../services/activity";
+import { contactSummary } from "../services/summary";
+import { getTimeline } from "../services/activity";
+import {
+  boolValue,
+  dateValue,
+  emailAddress,
+  enumValue,
+  idList,
+  optionalEnum,
+  optionalString,
+  phoneNumber,
+  requiredString,
+} from "../lib/validate";
+import { LEAD_STATUSES, LIFECYCLE_STAGES } from "../seed/dataset";
+
+const contacts = new Hono();
+
+const SORT_MAP: Record<string, unknown> = {
+  name: [{ lastName: "asc" }, { firstName: "asc" }],
+  email: { email: "asc" },
+  phone: { phone: "asc" },
+  owner: { owner: { name: "asc" } },
+  company: { primaryCompany: { name: "asc" } },
+  lastActivity: { lastActivityAt: "asc" },
+  leadStatus: { leadStatus: "asc" },
+  lifecycleStage: { lifecycleStage: "asc" },
+  createDate: { createdAt: "asc" },
+};
+
+function sortClause(sort: string, dir: "asc" | "desc") {
+  if (sort === "name") {
+    return [{ lastName: dir }, { firstName: dir }, { id: dir }];
+  }
+  const field = {
+    email: { email: dir },
+    phone: { phone: dir },
+    owner: { owner: { name: dir } },
+    company: { primaryCompany: { name: dir } },
+    lastActivity: { lastActivityAt: dir },
+    leadStatus: { leadStatus: dir },
+    lifecycleStage: { lifecycleStage: dir },
+    createDate: { createdAt: dir },
+  }[sort] ?? { createdAt: dir };
+  return [field, { id: dir }];
+}
+
+const FILTERS: Record<string, FieldHandler> = {
+  ownerId: simple("ownerId"),
+  lifecycleStage: simple("lifecycleStage"),
+  leadStatus: simple("leadStatus"),
+  isHomeowner: (_op, value) => ({ isHomeowner: value === "true" }),
+  companyId: simple("companyId"),
+  createdAt: simple("createdAt", (value) => new Date(value)),
+  lastActivityAt: simple("lastActivityAt", (value) => new Date(value)),
+};
+
+async function buildWhere(context: Awaited<ReturnType<typeof getListContext>>) {
+  const clauses = buildFilterClauses(context.filters, FILTERS, context.userId);
+  if (context.search) {
+    const search = context.search.trim();
+    clauses.push({
+      OR: [
+        { firstName: { contains: search } },
+        { lastName: { contains: search } },
+        { email: { contains: search } },
+        { phone: { contains: search } },
+        { title: { contains: search } },
+        { city: { contains: search } },
+        { primaryCompany: { name: { contains: search } } },
+      ],
+    });
+  }
+  return { deletedAt: null, AND: clauses } as Prisma.ContactWhereInput;
+}
+
+const include = {
+  owner: { select: { id: true, name: true, image: true, email: true } },
+  primaryCompany: { select: { id: true, name: true, city: true } },
+} satisfies Prisma.ContactInclude;
+
+contacts.get("/contacts", async (c) => {
+  try {
+    const context = await getListContext(c, "contact", { sort: "lastActivity", dir: "desc" });
+    const where = await buildWhere(context);
+    const [rows, total] = await Promise.all([
+      prisma.contact.findMany({
+        where,
+        include,
+        orderBy: sortClause(context.sort, context.dir) as Prisma.ContactOrderByWithRelationInput[],
+        skip: context.skip,
+        take: context.take,
+      }),
+      prisma.contact.count({ where }),
+    ]);
+    return c.json({ rows, total, page: context.page, pageSize: context.pageSize, sort: context.sort, dir: context.dir });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+contacts.get("/contacts/export", async (c) => {
+  try {
+    const context = await getListContext(c, "contact", { sort: "lastActivity", dir: "desc" });
+    const where = applyIdFilter(await buildWhere(context), c.req.query("ids"));
+    const rows = await prisma.contact.findMany({
+      where,
+      include,
+      orderBy: sortClause(context.sort, context.dir) as Prisma.ContactOrderByWithRelationInput[],
+      take: 5000,
+    });
+    const csv = toCsv(
+      ["First name", "Last name", "Email", "Phone", "Job title", "Company", "Owner", "Lifecycle stage", "Lead status", "City", "Created"],
+      rows.map((row) => [
+        row.firstName,
+        row.lastName,
+        row.email,
+        row.phone,
+        row.title,
+        row.primaryCompany?.name,
+        row.owner.name,
+        row.lifecycleStage,
+        row.leadStatus,
+        row.city,
+        row.createdAt.toISOString(),
+      ]),
+    );
+    return new Response(csv, {
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="moonlight-contacts.csv"',
+      },
+    });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+contacts.post("/contacts", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const body = await c.req.json().catch(() => ({}));
+    const firstName = requiredString(body.firstName, "First name", 80);
+    const lastName = requiredString(body.lastName, "Last name", 80);
+    const email = emailAddress(body.email);
+    const ownerId = await ensureUser(body.ownerId ?? user.id);
+    const companyId = await ensureCompany(typeof body.companyId === "string" ? body.companyId : null);
+    const created = await prisma.contact.create({
+      data: {
+        firstName,
+        lastName,
+        email,
+        phone: phoneNumber(body.phone),
+        title: optionalString(body.title, "Job title", 120),
+        city: optionalString(body.city, "City", 80) ?? "Sacramento",
+        state: optionalString(body.state, "State", 40) ?? "CA",
+        address: optionalString(body.address, "Address", 200),
+        isHomeowner: boolValue(body.isHomeowner),
+        lifecycleStage: optionalEnum(body.lifecycleStage, LIFECYCLE_STAGES, "Lifecycle stage") ?? "Lead",
+        leadStatus: optionalEnum(body.leadStatus, LEAD_STATUSES, "Lead status") ?? "New",
+        ownerId,
+        companyId,
+        companies: companyId ? { create: [{ companyId, isPrimary: true }] } : undefined,
+      },
+      include,
+    });
+    await audit(user.id, "contact.created", "contact", created.id, `Created contact ${created.firstName} ${created.lastName}`);
+    return c.json({ record: created }, 201);
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+contacts.get("/contacts/:id", async (c) => {
+  try {
+    await requireUser(c);
+    const contact = await prisma.contact.findFirst({
+      where: { id: c.req.param("id"), deletedAt: null },
+      include: {
+        ...include,
+        companies: { include: { company: { select: { id: true, name: true, city: true, industry: true } } } },
+        deals: { include: { deal: { include: { stage: { select: { id: true, name: true, probability: true } } } } } },
+        tickets: { include: { ticket: { select: { id: true, name: true, status: true, priority: true } } } },
+        tasks: {
+          where: { status: "open" },
+          orderBy: { dueDate: "asc" },
+          take: 8,
+          include: { assignee: { select: { id: true, name: true } } },
+        },
+      },
+    });
+    if (!contact) return jsonError(c, 404, "That contact could not be found.");
+    const [activities, summary] = await Promise.all([
+      getTimeline({ recordType: "contact", recordId: contact.id }),
+      contactSummary(contact.id),
+    ]);
+    return c.json({ record: contact, activities, ...summary });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+contacts.patch("/contacts/:id", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const existing = await prisma.contact.findFirst({ where: { id: c.req.param("id"), deletedAt: null } });
+    if (!existing) return jsonError(c, 404, "That contact could not be found.");
+    const body = await c.req.json().catch(() => ({}));
+    const data: Prisma.ContactUpdateInput = { userModified: true };
+    if (body.firstName !== undefined) data.firstName = requiredString(body.firstName, "First name", 80);
+    if (body.lastName !== undefined) data.lastName = requiredString(body.lastName, "Last name", 80);
+    if (body.email !== undefined) data.email = emailAddress(body.email);
+    if (body.phone !== undefined) data.phone = phoneNumber(body.phone);
+    if (body.title !== undefined) data.title = optionalString(body.title, "Job title", 120);
+    if (body.city !== undefined) data.city = optionalString(body.city, "City", 80) ?? "Sacramento";
+    if (body.state !== undefined) data.state = optionalString(body.state, "State", 40) ?? "CA";
+    if (body.address !== undefined) data.address = optionalString(body.address, "Address", 200);
+    if (body.isHomeowner !== undefined) data.isHomeowner = boolValue(body.isHomeowner);
+    if (body.lifecycleStage !== undefined) data.lifecycleStage = enumValue(body.lifecycleStage, LIFECYCLE_STAGES, "Lifecycle stage");
+    if (body.leadStatus !== undefined) data.leadStatus = enumValue(body.leadStatus, LEAD_STATUSES, "Lead status");
+    if (body.ownerId !== undefined) data.owner = { connect: { id: await ensureUser(body.ownerId) } };
+
+    const updated = await prisma.contact.update({ where: { id: existing.id }, data, include });
+
+    if (body.companyId !== undefined) {
+      const companyId = await ensureCompany(typeof body.companyId === "string" ? body.companyId : null);
+      await setContactCompany(existing.id, companyId);
+    }
+
+    if (body.lifecycleStage !== undefined && body.lifecycleStage !== existing.lifecycleStage) {
+      await createActivity({
+        type: "lifecycle_change",
+        title: `Lifecycle stage changed to ${body.lifecycleStage}`,
+        body: `Lifecycle stage moved from ${existing.lifecycleStage} to ${body.lifecycleStage}.`,
+        ownerId: user.id,
+        associations: [{ recordType: "contact", recordId: existing.id }],
+      });
+    }
+    if (body.leadStatus !== undefined && body.leadStatus !== existing.leadStatus) {
+      await createActivity({
+        type: "note",
+        title: `Lead status changed to ${body.leadStatus}`,
+        body: `Lead status moved from ${existing.leadStatus} to ${body.leadStatus}.`,
+        ownerId: user.id,
+        associations: [{ recordType: "contact", recordId: existing.id }],
+      });
+    }
+
+    const contactFields = ["firstName", "lastName", "email", "phone", "title", "city", "state", "address", "ownerId", "companyId"].filter(
+      (field) => body[field] !== undefined,
+    );
+    const loggedSpecific =
+      (body.lifecycleStage !== undefined && body.lifecycleStage !== existing.lifecycleStage) ||
+      (body.leadStatus !== undefined && body.leadStatus !== existing.leadStatus);
+    if (contactFields.length && !loggedSpecific) {
+      await createActivity({
+        type: "note",
+        title: "Contact details updated",
+        body: `Updated ${contactFields.join(", ")} on ${existing.firstName} ${existing.lastName}.`,
+        ownerId: user.id,
+        associations: [{ recordType: "contact", recordId: existing.id }],
+      });
+    }
+    await audit(user.id, "contact.updated", "contact", existing.id, `Updated ${updated.firstName} ${updated.lastName}`);
+    const fresh = await prisma.contact.findUnique({ where: { id: existing.id }, include });
+    return c.json({ record: fresh });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+contacts.delete("/contacts/:id", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const existing = await prisma.contact.findFirst({ where: { id: c.req.param("id"), deletedAt: null } });
+    if (!existing) return jsonError(c, 404, "That contact could not be found.");
+    await prisma.contact.update({ where: { id: existing.id }, data: { deletedAt: new Date(), userModified: true } });
+    await audit(user.id, "contact.deleted", "contact", existing.id, `Deleted ${existing.firstName} ${existing.lastName}`);
+    return c.json({ ok: true });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+contacts.post("/contacts/bulk", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const body = await c.req.json().catch(() => ({}));
+    const ids = idList(body.ids);
+    const action = requiredString(body.action, "Action", 40);
+    const payload = (body.payload ?? {}) as Record<string, unknown>;
+
+    if (action === "assign") {
+      const ownerId = await ensureUser(payload.ownerId as string);
+      const result = await prisma.contact.updateMany({
+        where: { id: { in: ids }, deletedAt: null },
+        data: { ownerId, userModified: true },
+      });
+      await audit(user.id, "contact.bulk_assigned", "contact", null, `Assigned ${result.count} contacts`);
+      return c.json({ updated: result.count });
+    }
+
+    if (action === "edit") {
+      const data: Record<string, unknown> = { userModified: true };
+      if (payload.leadStatus !== undefined) data.leadStatus = enumValue(payload.leadStatus, LEAD_STATUSES, "Lead status");
+      if (payload.lifecycleStage !== undefined)
+        data.lifecycleStage = enumValue(payload.lifecycleStage, LIFECYCLE_STAGES, "Lifecycle stage");
+      if (payload.ownerId !== undefined) data.ownerId = await ensureUser(payload.ownerId as string);
+      const result = await prisma.contact.updateMany({
+        where: { id: { in: ids }, deletedAt: null },
+        data: data as Prisma.ContactUpdateManyMutationInput,
+      });
+      await audit(user.id, "contact.bulk_edited", "contact", null, `Edited ${result.count} contacts`);
+      return c.json({ updated: result.count });
+    }
+
+    if (action === "delete") {
+      const result = await prisma.contact.updateMany({
+        where: { id: { in: ids }, deletedAt: null },
+        data: { deletedAt: new Date(), userModified: true },
+      });
+      await audit(user.id, "contact.bulk_deleted", "contact", null, `Deleted ${result.count} contacts`);
+      return c.json({ deleted: result.count });
+    }
+
+    if (action === "create_tasks") {
+      const title = requiredString(payload.title ?? "Follow up", "Task title", 200);
+      const dueDate = dateValue(payload.dueDate ?? new Date().toISOString(), "Due date");
+      const type = enumValue(payload.type ?? "To-do", ["Call", "Email", "To-do"] as const, "Task type");
+      const priority = enumValue(payload.priority ?? "Medium", ["High", "Medium", "Low"] as const, "Priority");
+      const assigneeId = await ensureUser((payload.assigneeId as string) ?? user.id);
+      const queueId = typeof payload.queueId === "string" && payload.queueId ? payload.queueId : null;
+      const records = await prisma.contact.findMany({ where: { id: { in: ids }, deletedAt: null } });
+      await prisma.task.createMany({
+        data: records.map((contact) => ({
+          title,
+          dueDate,
+          dueTime: "09:00",
+          type,
+          priority,
+          queueId,
+          assigneeId,
+          contactId: contact.id,
+          companyId: contact.companyId,
+          notes: optionalString(payload.notes, "Notes", 2000),
+        })),
+      });
+      await audit(user.id, "contact.tasks_created", "contact", null, `Created ${records.length} follow-up tasks`);
+      return c.json({ created: records.length });
+    }
+
+    if (action === "enroll") {
+      const sequenceId = requiredString(payload.sequenceId, "Sequence", 80);
+      const sequence = await prisma.sequence.findUnique({ where: { id: sequenceId } });
+      if (!sequence) return jsonError(c, 404, "That sequence no longer exists.");
+      let created = 0;
+      for (const contactId of ids) {
+        const existing = await prisma.enrollment.findUnique({
+          where: { sequenceId_contactId: { sequenceId, contactId } },
+        });
+        if (existing) continue;
+        await prisma.enrollment.create({
+          data: { sequenceId, contactId, status: "active", currentStep: 1, enrolledAt: new Date() },
+        });
+        created += 1;
+      }
+      await audit(user.id, "sequence.enrolled", "sequence", sequenceId, `Enrolled ${created} contacts in ${sequence.name}`);
+      return c.json({ created });
+    }
+
+    return jsonError(c, 400, "Unsupported bulk action.");
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+export default contacts;

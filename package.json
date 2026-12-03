@@ -1,0 +1,42 @@
+{
+  "name": "moonlight-crm",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Moonlight CRM - a fictional Brightwave Solar demo portal",
+  "scripts": {
+    "dev": "bun scripts/dev.ts",
+    "dev:api": "bun backend/src/index.ts",
+    "dev:web": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p backend/tsconfig.json --noEmit",
+    "db:generate": "prisma generate --schema backend/prisma/schema.prisma",
+    "db:migrate": "prisma migrate dev --schema backend/prisma/schema.prisma",
+    "db:push": "prisma db push --schema backend/prisma/schema.prisma",
+    "db:seed": "bun backend/src/seed/run.ts",
+    "test": "bun test backend/tests"
+  },
+  "dependencies": {
+    "@dnd-kit/core": "6.3.1",
+    "@dnd-kit/sortable": "10.0.0",
+    "@dnd-kit/utilities": "3.2.2",
+    "@prisma/client": "6.16.2",
+    "better-auth": "1.7.29",
+    "hono": "4.13.23",
+    "lucide-react": "0.544.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "react-router-dom": "7.9.1",
+    "recharts": "2.15.4"
+  },
+  "devDependencies": {
+    "@types/bun": "1.2.21",
+    "@types/react": "19.1.10",
+    "@types/react-dom": "19.1.7",
+    "@vitejs/plugin-react": "5.0.2",
+    "prisma": "6.16.2",
+    "typescript": "5.9.2",
+    "vite": "7.1.5"
+  }
+}

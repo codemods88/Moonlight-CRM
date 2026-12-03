@@ -1,0 +1,669 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ────────────────────────────── Auth (Better Auth) ──────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  role          String    @default("member")
+  jobTitle      String?
+  teamId        String?
+  lastActiveAt  DateTime?
+  isSeed        Boolean   @default(false)
+  seedKey       String?   @unique
+  seedDate      DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  team          Team?            @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  sessions      Session[]
+  accounts      Account[]
+  contacts      Contact[]
+  companies     Company[]
+  deals         Deal[]
+  tickets       Ticket[]
+  tasks         Task[]           @relation("TaskAssignee")
+  activities    Activity[]
+  sequences     Sequence[]
+  templates     EmailTemplate[]
+  conversations Conversation[]
+  messages      Message[]
+  imports       Import[]
+  notifications Notification[]
+  auditLogs     AuditLog[]
+  savedViews    SavedView[]
+  comments      ActivityComment[]
+
+  @@index([teamId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  userId    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+}
+
+// ────────────────────────────── Teams ──────────────────────────────
+
+model Team {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users User[]
+}
+
+// ────────────────────────────── CRM core ──────────────────────────────
+
+model Company {
+  id            String    @id @default(cuid())
+  name          String
+  domain        String
+  phone         String?
+  industry      String
+  city          String
+  state         String    @default("CA")
+  employeeCount Int?
+  description   String?
+  ownerId       String
+  lastActivityAt DateTime?
+  isSeed        Boolean   @default(false)
+  seedKey       String?   @unique
+  seedDate      DateTime?
+  userModified  Boolean   @default(false)
+  deletedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  owner          User               @relation(fields: [ownerId], references: [id])
+  contacts       ContactCompany[]
+  deals          DealCompany[]
+  tickets        TicketCompany[]
+  tasks          Task[]
+  primaryContacts Contact[]          @relation("ContactPrimaryCompany")
+  primaryDeals    Deal[]             @relation("DealPrimaryCompany")
+  primaryTickets  Ticket[]           @relation("TicketPrimaryCompany")
+
+  @@index([ownerId])
+  @@index([name])
+  @@index([city])
+  @@index([deletedAt])
+}
+
+model Contact {
+  id             String    @id @default(cuid())
+  firstName      String
+  lastName       String
+  email          String
+  phone          String?
+  title          String?
+  city           String
+  state          String    @default("CA")
+  address        String?
+  isHomeowner    Boolean   @default(false)
+  lifecycleStage String
+  leadStatus     String
+  ownerId        String
+  companyId      String?
+  lastActivityAt DateTime?
+  isSeed         Boolean   @default(false)
+  seedKey        String?   @unique
+  seedDate       DateTime?
+  userModified   Boolean   @default(false)
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  owner          User                 @relation(fields: [ownerId], references: [id])
+  primaryCompany Company?             @relation("ContactPrimaryCompany", fields: [companyId], references: [id])
+  companies      ContactCompany[]
+  deals          DealContact[]
+  primaryDeal    Deal[]               @relation("DealPrimaryContact")
+  tickets        TicketContact[]
+  primaryTicket  Ticket[]             @relation("TicketPrimaryContact")
+  tasks          Task[]
+  conversations  Conversation[]
+  enrollments    Enrollment[]
+
+  @@index([ownerId])
+  @@index([companyId])
+  @@index([email])
+  @@index([lastName, firstName])
+  @@index([lifecycleStage])
+  @@index([leadStatus])
+  @@index([deletedAt])
+}
+
+model ContactCompany {
+  id        String   @id @default(cuid())
+  contactId String
+  companyId String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([contactId, companyId])
+  @@index([companyId])
+}
+
+model Pipeline {
+  id         String          @id @default(cuid())
+  name       String          @unique
+  objectType String
+  isDefault  Boolean         @default(false)
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+
+  stages PipelineStage[]
+  deals  Deal[]
+}
+
+model PipelineStage {
+  id          String  @id @default(cuid())
+  pipelineId  String
+  name        String
+  probability Int
+  order       Int
+  isClosedWon Boolean @default(false)
+  isClosedLost Boolean @default(false)
+
+  pipeline Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  deals    Deal[]
+
+  @@unique([pipelineId, name])
+  @@index([pipelineId])
+}
+
+model Deal {
+  id               String    @id @default(cuid())
+  name             String
+  amount           Int
+  pipelineId       String
+  stageId          String
+  closeDate        DateTime
+  closedAt         DateTime?
+  lostReason       String?
+  priority         String
+  ownerId          String
+  primaryContactId String
+  companyId        String?
+  description      String?
+  isSeed           Boolean   @default(false)
+  seedKey          String?   @unique
+  seedDate         DateTime?
+  userModified     Boolean   @default(false)
+  deletedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  pipeline       Pipeline        @relation(fields: [pipelineId], references: [id])
+  stage          PipelineStage   @relation(fields: [stageId], references: [id])
+  owner          User            @relation(fields: [ownerId], references: [id])
+  primaryContact Contact         @relation("DealPrimaryContact", fields: [primaryContactId], references: [id])
+  company        Company?        @relation("DealPrimaryCompany", fields: [companyId], references: [id])
+  contacts       DealContact[]
+  companies      DealCompany[]
+
+  @@index([ownerId])
+  @@index([stageId])
+  @@index([pipelineId])
+  @@index([companyId])
+  @@index([closeDate])
+  @@index([deletedAt])
+}
+
+model DealContact {
+  id        String   @id @default(cuid())
+  dealId    String
+  contactId String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  deal    Deal    @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([dealId, contactId])
+  @@index([contactId])
+}
+
+model DealCompany {
+  id        String   @id @default(cuid())
+  dealId    String
+  companyId String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  deal    Deal    @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([dealId, companyId])
+  @@index([companyId])
+}
+
+model Ticket {
+  id               String    @id @default(cuid())
+  name             String
+  description      String?
+  status           String
+  priority         String
+  ownerId          String
+  source           String
+  category         String
+  primaryContactId String?
+  companyId        String?
+  closedAt         DateTime?
+  isSeed           Boolean   @default(false)
+  seedKey          String?   @unique
+  seedDate         DateTime?
+  userModified     Boolean   @default(false)
+  deletedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  owner          User?           @relation(fields: [ownerId], references: [id])
+  primaryContact Contact?        @relation("TicketPrimaryContact", fields: [primaryContactId], references: [id])
+  company        Company?        @relation("TicketPrimaryCompany", fields: [companyId], references: [id])
+  contacts       TicketContact[]
+  companies      TicketCompany[]
+
+  @@index([ownerId])
+  @@index([status])
+  @@index([priority])
+  @@index([companyId])
+  @@index([deletedAt])
+}
+
+model TicketContact {
+  id        String   @id @default(cuid())
+  ticketId  String
+  contactId String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  ticket  Ticket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  contact Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([ticketId, contactId])
+  @@index([contactId])
+}
+
+model TicketCompany {
+  id        String   @id @default(cuid())
+  ticketId  String
+  companyId String
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  ticket  Ticket  @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([ticketId, companyId])
+  @@index([companyId])
+}
+
+// ────────────────────────────── Activities ──────────────────────────────
+
+model Activity {
+  id          String    @id @default(cuid())
+  type        String
+  title       String
+  body        String?
+  subject     String?
+  direction   String?
+  outcome     String?
+  duration    Int?
+  occurredAt  DateTime
+  ownerId     String?
+  meta        String?
+  isSeed      Boolean   @default(false)
+  seedKey     String?   @unique
+  seedDate    DateTime?
+  userModified Boolean  @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  owner        User?                 @relation(fields: [ownerId], references: [id])
+  associations ActivityAssociation[]
+  comments     ActivityComment[]
+
+  @@index([occurredAt])
+  @@index([type])
+  @@index([ownerId])
+}
+
+model ActivityAssociation {
+  id         String   @id @default(cuid())
+  activityId String
+  recordType String
+  recordId   String
+  createdAt  DateTime @default(now())
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@unique([activityId, recordType, recordId])
+  @@index([recordType, recordId])
+}
+
+model ActivityComment {
+  id         String   @id @default(cuid())
+  activityId String
+  authorId   String?
+  authorName String
+  body       String
+  createdAt  DateTime @default(now())
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  author   User?    @relation(fields: [authorId], references: [id])
+
+  @@index([activityId])
+}
+
+// ────────────────────────────── Tasks ──────────────────────────────
+
+model TaskQueue {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+
+  tasks Task[]
+}
+
+model Task {
+  id          String    @id @default(cuid())
+  title       String
+  status      String    @default("open")
+  dueDate     DateTime
+  dueTime     String?
+  type        String
+  priority    String
+  queueId     String?
+  assigneeId  String?
+  contactId   String?
+  companyId   String?
+  notes       String?
+  completedAt DateTime?
+  isSeed      Boolean   @default(false)
+  seedKey     String?   @unique
+  seedDate    DateTime?
+  userModified Boolean  @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  queue    TaskQueue? @relation(fields: [queueId], references: [id])
+  assignee User?      @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  contact  Contact?   @relation(fields: [contactId], references: [id])
+  company  Company?   @relation(fields: [companyId], references: [id])
+
+  @@index([assigneeId])
+  @@index([status])
+  @@index([dueDate])
+  @@index([contactId])
+}
+
+// ────────────────────────────── Inbox ──────────────────────────────
+
+model Conversation {
+  id            String    @id @default(cuid())
+  subject       String
+  channel       String
+  status        String    @default("open")
+  assigneeId    String?
+  contactId     String
+  unread        Boolean   @default(false)
+  lastMessageAt DateTime
+  isSeed        Boolean   @default(false)
+  seedKey       String?   @unique
+  seedDate      DateTime?
+  userModified  Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  assignee User?     @relation(fields: [assigneeId], references: [id])
+  contact  Contact   @relation(fields: [contactId], references: [id])
+  messages Message[]
+
+  @@index([assigneeId])
+  @@index([status])
+  @@index([lastMessageAt])
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  direction      String
+  kind           String   @default("email")
+  body           String
+  authorName     String
+  authorId       String?
+  isSeed         Boolean  @default(false)
+  seedKey        String?  @unique
+  seedDate       DateTime?
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  author       User?        @relation(fields: [authorId], references: [id])
+
+  @@index([conversationId])
+}
+
+// ────────────────────────────── Sequences ──────────────────────────────
+
+model Sequence {
+  id          String    @id @default(cuid())
+  name        String
+  description String?
+  status      String    @default("active")
+  ownerId     String?
+  settings    String?
+  isSeed      Boolean   @default(false)
+  seedKey     String?   @unique
+  seedDate    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  owner       User?         @relation(fields: [ownerId], references: [id])
+  steps       SequenceStep[]
+  enrollments Enrollment[]
+
+  @@index([ownerId])
+}
+
+model SequenceStep {
+  id          String  @id @default(cuid())
+  sequenceId  String
+  order       Int
+  type        String
+  subject     String?
+  body        String?
+  delayDays   Int     @default(0)
+  taskTitle   String?
+  taskType    String?
+  notes       String?
+
+  sequence Sequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+
+  @@unique([sequenceId, order])
+  @@index([sequenceId])
+}
+
+model Enrollment {
+  id             String    @id @default(cuid())
+  sequenceId     String
+  contactId      String
+  status         String    @default("active")
+  currentStep    Int       @default(1)
+  enrolledAt     DateTime
+  lastActivityAt DateTime?
+  isSeed         Boolean   @default(false)
+  seedKey        String?   @unique
+  seedDate       DateTime?
+  userModified   Boolean   @default(false)
+
+  sequence Sequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+  contact  Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([sequenceId, contactId])
+  @@index([sequenceId])
+  @@index([contactId])
+}
+
+model EmailTemplate {
+  id        String   @id @default(cuid())
+  name      String
+  subject   String
+  body      String
+  category  String
+  ownerId   String?
+  isSeed    Boolean  @default(false)
+  seedKey   String?  @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owner User? @relation(fields: [ownerId], references: [id])
+}
+
+// ────────────────────────────── Views / saves ──────────────────────────────
+
+model SavedView {
+  id          String   @id @default(cuid())
+  objectType  String
+  name        String
+  filters     String   @default("[]")
+  sort        String?
+  dir         String?
+  columns     String?
+  columnOrder String?
+  isDefault   Boolean  @default(false)
+  ownerId     String?
+  isSeed      Boolean  @default(false)
+  seedKey     String?  @unique
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner User? @relation(fields: [ownerId], references: [id])
+
+  @@index([objectType])
+}
+
+model Import {
+  id             String    @id @default(cuid())
+  name           String
+  objectType     String
+  fileName       String?
+  status         String
+  mode           String    @default("create")
+  newRecords     Int       @default(0)
+  updatedRecords Int       @default(0)
+  errors         Int       @default(0)
+  importedById   String?
+  isSeed         Boolean   @default(false)
+  seedKey        String?   @unique
+  createdAt      DateTime  @default(now())
+
+  importedBy User?            @relation(fields: [importedById], references: [id])
+  rowErrors  ImportRowError[]
+
+  @@index([objectType])
+}
+
+model ImportRowError {
+  id        String  @id @default(cuid())
+  importId  String
+  rowNumber Int
+  message   String
+  raw       String?
+
+  import Import @relation(fields: [importId], references: [id], onDelete: Cascade)
+
+  @@index([importId])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String?
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String?
+  summary    String
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([createdAt])
+}
+
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
