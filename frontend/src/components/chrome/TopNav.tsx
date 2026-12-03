@@ -177,9 +177,6 @@ export function TopNav() {
         <SprocketLogo size={24} className="brand-mark" />
         <span>Moonlight CRM</span>
       </Link>
-      <Link to="/contacts" className="topnav-link hide-mobile">
-        Contacts
-      </Link>
 
       <div className="global-search" ref={searchRef}>
         <input

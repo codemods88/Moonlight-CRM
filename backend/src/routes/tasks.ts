@@ -37,15 +37,27 @@ async function buildWhere(context: Awaited<ReturnType<typeof getListContext>>) {
   const clauses = buildFilterClauses(context.filters, FILTERS, context.userId);
   if (context.search) {
     const search = context.search.trim();
-    clauses.push({
-      OR: [
+    const matches: Record<string, unknown>[] = [
         { title: { contains: search } },
         { notes: { contains: search } },
         { contact: { firstName: { contains: search } } },
         { contact: { lastName: { contains: search } } },
         { company: { name: { contains: search } } },
-      ],
-    });
+    ];
+    const tokens = search.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1) {
+      matches.push({
+        AND: tokens.map((token) => ({
+          OR: [
+            { title: { contains: token } },
+            { contact: { firstName: { contains: token } } },
+            { contact: { lastName: { contains: token } } },
+            { company: { name: { contains: token } } },
+          ],
+        })),
+      });
+    }
+    clauses.push({ OR: matches });
   }
   return { AND: clauses } as Prisma.TaskWhereInput;
 }

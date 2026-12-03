@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -48,11 +48,26 @@ export function RecordShell({
   right: ReactNode;
   headerActions?: ReactNode;
 }) {
+  const [mobileTab, setMobileTab] = useState<"about" | "activities" | "associations">("about");
   const digits = (phone ?? "").replace(/[^\d]/g, "");
   const waNumber = digits.length === 10 ? `1${digits}` : digits;
 
   return (
-    <div className="record-page">
+    <div className={`record-page mtab-${mobileTab}`}>
+      <div className="record-mobile-tabs" role="tablist" aria-label="Record sections">
+        {(["about", "activities", "associations"] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === tab}
+            className={`tab ${mobileTab === tab ? "active" : ""}`}
+            onClick={() => setMobileTab(tab)}
+          >
+            {tab === "about" ? "About" : tab === "activities" ? "Activities" : "Associations"}
+          </button>
+        ))}
+      </div>
       <aside className="record-col left">
         <Link to={backTo} className="record-back">
           <ArrowLeft size={15} strokeWidth={1.75} /> {backLabel}

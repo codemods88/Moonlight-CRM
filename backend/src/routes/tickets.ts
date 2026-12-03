@@ -30,15 +30,28 @@ async function buildWhere(context: Awaited<ReturnType<typeof getListContext>>) {
   const clauses = buildFilterClauses(context.filters, FILTERS, context.userId);
   if (context.search) {
     const search = context.search.trim();
-    clauses.push({
-      OR: [
+    const matches: Record<string, unknown>[] = [
         { name: { contains: search } },
         { description: { contains: search } },
         { primaryContact: { firstName: { contains: search } } },
         { primaryContact: { lastName: { contains: search } } },
         { company: { name: { contains: search } } },
-      ],
-    });
+    ];
+    const tokens = search.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1) {
+      matches.push({
+        AND: tokens.map((token) => ({
+          OR: [
+            { name: { contains: token } },
+            { description: { contains: token } },
+            { primaryContact: { firstName: { contains: token } } },
+            { primaryContact: { lastName: { contains: token } } },
+            { company: { name: { contains: token } } },
+          ],
+        })),
+      });
+    }
+    clauses.push({ OR: matches });
   }
   const openOnly = context.filters.find((filter) => filter.field === "openOnly");
   if (openOnly) clauses.push({ NOT: { status: "Closed" } });

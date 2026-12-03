@@ -73,8 +73,7 @@ async function buildWhere(context: Awaited<ReturnType<typeof getListContext>>) {
   const clauses = buildFilterClauses(context.filters, FILTERS, context.userId);
   if (context.search) {
     const search = context.search.trim();
-    clauses.push({
-      OR: [
+    const matches: Record<string, unknown>[] = [
         { firstName: { contains: search } },
         { lastName: { contains: search } },
         { email: { contains: search } },
@@ -82,8 +81,23 @@ async function buildWhere(context: Awaited<ReturnType<typeof getListContext>>) {
         { title: { contains: search } },
         { city: { contains: search } },
         { primaryCompany: { name: { contains: search } } },
-      ],
-    });
+    ];
+    const tokens = search.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1) {
+      matches.push({
+        AND: tokens.map((token) => ({
+          OR: [
+            { firstName: { contains: token } },
+            { lastName: { contains: token } },
+            { email: { contains: token } },
+            { title: { contains: token } },
+            { city: { contains: token } },
+            { primaryCompany: { name: { contains: token } } },
+          ],
+        })),
+      });
+    }
+    clauses.push({ OR: matches });
   }
   return { deletedAt: null, AND: clauses } as Prisma.ContactWhereInput;
 }

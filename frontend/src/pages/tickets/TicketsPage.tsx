@@ -576,7 +576,7 @@ function BoardColumnView({
             <ChevronLeft size={15} />
           </IconButton>
         </div>
-        <div className="board-col-total">{column.stage.probability ? `${column.stage.probability}% probability` : "Support status"}</div>
+        <div className="board-col-total">Support status</div>
       </div>
       <div ref={setNodeRef} className={`board-col-cards ${isOver ? "board-drop-active" : ""}`}>
         <SortableContext items={column.tickets.map((ticket) => ticket.id)} strategy={verticalListSortingStrategy}>

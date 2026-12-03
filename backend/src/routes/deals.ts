@@ -38,14 +38,26 @@ async function buildWhere(context: Awaited<ReturnType<typeof getListContext>>) {
   const clauses = buildFilterClauses(context.filters, FILTERS, context.userId);
   if (context.search) {
     const search = context.search.trim();
-    clauses.push({
-      OR: [
+    const matches: Record<string, unknown>[] = [
         { name: { contains: search } },
         { company: { name: { contains: search } } },
         { primaryContact: { firstName: { contains: search } } },
         { primaryContact: { lastName: { contains: search } } },
-      ],
-    });
+    ];
+    const tokens = search.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1) {
+      matches.push({
+        AND: tokens.map((token) => ({
+          OR: [
+            { name: { contains: token } },
+            { company: { name: { contains: token } } },
+            { primaryContact: { firstName: { contains: token } } },
+            { primaryContact: { lastName: { contains: token } } },
+          ],
+        })),
+      });
+    }
+    clauses.push({ OR: matches });
   }
   return { deletedAt: null, AND: clauses } as Prisma.DealWhereInput;
 }
@@ -113,8 +125,25 @@ deals.get("/deals/board", async (c) => {
       orderBy: [{ closeDate: "asc" }, { id: "asc" }],
     });
 
+    const dealIds = rows.map((deal) => deal.id);
+    const associations = dealIds.length
+      ? await prisma.activityAssociation.findMany({
+          where: { recordType: "deal", recordId: { in: dealIds } },
+          select: { recordId: true, activity: { select: { occurredAt: true } } },
+          orderBy: { activity: { occurredAt: "desc" } },
+        })
+      : [];
+    const lastActivity = new Map<string, string>();
+    for (const association of associations) {
+      if (!lastActivity.has(association.recordId)) {
+        lastActivity.set(association.recordId, association.activity.occurredAt.toISOString());
+      }
+    }
+
     const columns = pipeline.stages.map((stage) => {
-      const stageDeals = rows.filter((deal) => deal.stageId === stage.id);
+      const stageDeals = rows
+        .filter((deal) => deal.stageId === stage.id)
+        .map((deal) => ({ ...deal, lastActivityAt: lastActivity.get(deal.id) ?? null }));
       const total = stageDeals.reduce((sum, deal) => sum + deal.amount, 0);
       return {
         stage,

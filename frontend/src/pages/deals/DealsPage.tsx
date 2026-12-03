@@ -51,7 +51,7 @@ import { useToast } from "../../lib/toast";
 import { formatDate, formatMoney, formatRelativeActivity } from "../../lib/format";
 import type { Deal, Pipeline, Stage } from "../../types";
 
-type BoardDeal = Deal & { updatedAt?: string };
+type BoardDeal = Deal & { updatedAt?: string; lastActivityAt?: string | null };
 type BoardColumn = { stage: Stage; deals: BoardDeal[]; count: number; total: number; weightedTotal: number };
 type BoardResponse = { pipeline: Pipeline; columns: BoardColumn[] };
 
@@ -767,7 +767,7 @@ function DealCard({
         </div>
       ) : null}
       {options.lastActivity ? (
-        <div className="deal-card-meta">{formatRelativeActivity(deal.updatedAt ?? deal.createdAt)}</div>
+        <div className="deal-card-meta">{formatRelativeActivity(deal.lastActivityAt ?? deal.createdAt)}</div>
       ) : null}
       {!closed ? (
         <div onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
