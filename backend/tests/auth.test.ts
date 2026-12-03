@@ -100,6 +100,56 @@ describe("authentication", () => {
     expect(pipeline.status).toBe(403);
   });
 
+
+  it("creates public signups with the member role and signs them in", async () => {
+    const { url } = await getTestServer();
+    const email = "signup.member@brightwavesolar.example";
+    const response = await fetch(`${url}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ name: "Rae Alvarez", email, password: "demo-pass-123", role: "super_admin" }),
+    });
+    expect(response.status).toBe(200);
+    const cookie = response.headers
+      .getSetCookie()
+      .map((item) => item.split(";")[0])
+      .join("; ");
+    expect(cookie.length).toBeGreaterThan(0);
+
+    const me = await fetch(`${url}/api/me`, { headers: { Cookie: cookie } });
+    expect(me.status).toBe(200);
+    const body = (await me.json()) as { user: { email: string; name: string; role: string } };
+    expect(body.user.email).toBe(email);
+    expect(body.user.name).toBe("Rae Alvarez");
+    expect(body.user.role).toBe("member");
+
+    const reset = await fetch(`${url}/api/settings/reset-demo`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(reset.status).toBe(403);
+  });
+
+  it("rejects a duplicate email on signup", async () => {
+    const { url } = await getTestServer();
+    const email = "signup.duplicate@brightwavesolar.example";
+    const payload = JSON.stringify({ name: "Duplicate Tester", email, password: "demo-pass-123" });
+    const first = await fetch(`${url}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: payload,
+    });
+    expect(first.status).toBe(200);
+    const second = await fetch(`${url}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: payload,
+    });
+    expect(second.status).toBeGreaterThanOrEqual(400);
+    expect(second.status).toBeLessThan(500);
+  });
+
   it("allows authenticated members to read CRM records", async () => {
     const member = await login(PRIYA);
     const contacts = await request(member, "/api/contacts?page=1&pageSize=25");

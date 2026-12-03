@@ -9,6 +9,7 @@ import { lazyWithRetry } from "./lib/lazy";
 import { SprocketLogo } from "./components/Logo";
 
 const LoginPage = lazyWithRetry(() => import("./pages/LoginPage"));
+const SignupPage = lazyWithRetry(() => import("./pages/SignupPage"));
 const NotFoundPage = lazyWithRetry(() => import("./pages/NotFoundPage"));
 const ContactsPage = lazyWithRetry(() => import("./pages/contacts/ContactsPage"));
 const ContactPage = lazyWithRetry(() => import("./pages/contacts/ContactPage"));
@@ -65,6 +66,14 @@ export default function App() {
               element={
                 <Suspense fallback={<Splash />}>
                   <LoginPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/signup"
+              element={
+                <Suspense fallback={<Splash />}>
+                  <SignupPage />
                 </Suspense>
               }
             />

@@ -585,6 +585,8 @@ ul, ol { margin: 0; padding-left: 20px; }
 .login-demo { margin-top: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 3px; padding: 14px; font-size: 12px; color: var(--body); }
 .login-demo h4 { font-size: 12px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .login-demo-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #fff; border: 1px solid var(--border); border-radius: 3px; padding: 1px 4px; font-size: 12px; }
+.login-switch { text-align: center; font-size: 13px; color: var(--muted); margin-top: 16px; }
+.login-switch a { font-weight: 500; }
 .login-footer { text-align: center; font-size: 12px; color: var(--muted); margin-top: 24px; }
 .inline-note { background: #fff8e6; border: 1px solid #f5dfa8; color: #7a5a10; padding: 8px 10px; border-radius: 3px; font-size: 12px; }
 

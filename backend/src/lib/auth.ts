@@ -50,6 +50,19 @@ export const auth = betterAuth({
     },
   },
   databaseHooks: {
+    user: {
+      create: {
+        // Public registration can never grant elevated access.
+        before: async (user) => ({
+          data: {
+            ...user,
+            role: "member",
+            jobTitle: null,
+            teamId: null,
+          },
+        }),
+      },
+    },
     session: {
       create: {
         // Privacy: never persist visitor IP addresses or user agents.

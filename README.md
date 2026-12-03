@@ -12,6 +12,8 @@ Moonlight CRM is a full-stack demo CRM for **Brightwave Solar**, a fictional sol
 
 Dana Whitfield is the seeded Super Admin. The login screen also has a one-click demo login button.
 
+A public `/signup` page creates email + password accounts with the **Member** role only. Elevated roles are assigned by a Super Admin in Settings → Users & Teams; the server enforces the member role at registration.
+
 ## Requirements
 
 - [Bun](https://bun.sh) 1.4 or newer

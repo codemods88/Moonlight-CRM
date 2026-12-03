@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, LockKeyhole, Mail } from "lucide-react";
 import { SprocketLogo } from "../components/Logo";
 import { Button, Field, TextInput } from "../components/ui";
@@ -125,6 +125,10 @@ export default function LoginPage() {
             Log in
           </Button>
         </form>
+
+        <div className="login-switch">
+          New to Moonlight CRM? <Link to="/signup">Create an account</Link>
+        </div>
 
         <div className="login-demo">
           <h4>Demo portal: Brightwave Solar</h4>
