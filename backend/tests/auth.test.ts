@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, it } from "bun:test";
-import { getTestServer, login, ORIGIN, request } from "./helpers";
+import { apiJson, getTestServer, login, ORIGIN, request } from "./helpers";
 
 const DANA = "dana.whitfield@brightwavesolar.example";
 const PRIYA = "priya.raman@brightwavesolar.example";
@@ -118,10 +118,22 @@ describe("authentication", () => {
 
     const me = await fetch(`${url}/api/me`, { headers: { Cookie: cookie } });
     expect(me.status).toBe(200);
-    const body = (await me.json()) as { user: { email: string; name: string; role: string } };
+    const body = (await me.json()) as { user: { id: string; email: string; name: string; role: string } };
     expect(body.user.email).toBe(email);
     expect(body.user.name).toBe("Rae Alvarez");
     expect(body.user.role).toBe("member");
+
+    const admin = await login(DANA);
+    const settings = await apiJson<{
+      auditLogs: { action: string; summary: string; entityId: string | null; actor: { name: string } | null }[];
+    }>(admin, "/api/settings");
+    const signupLog = settings.auditLogs.find(
+      (entry) => entry.action === "user.signup" && entry.entityId === body.user.id,
+    );
+    expect(signupLog).toBeTruthy();
+    expect(signupLog?.summary).toContain(email);
+    expect(signupLog?.summary).toContain("Rae Alvarez");
+    expect(signupLog?.actor?.name).toBe("Rae Alvarez");
 
     const reset = await fetch(`${url}/api/settings/reset-demo`, {
       method: "POST",

@@ -2,6 +2,7 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import "./env";
 import { prisma } from "./prisma";
+import { audit } from "../services/recordWrite";
 
 const configuredOrigins = (process.env.TRUSTED_ORIGINS ?? "")
   .split(",")
@@ -61,6 +62,15 @@ export const auth = betterAuth({
             teamId: null,
           },
         }),
+        after: async (user) => {
+          await audit(
+            user.id,
+            "user.signup",
+            "user",
+            user.id,
+            `New member ${user.name} signed up (${user.email})`,
+          );
+        },
       },
     },
     session: {
