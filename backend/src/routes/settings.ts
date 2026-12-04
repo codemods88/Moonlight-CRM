@@ -1,9 +1,8 @@
 import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../lib/prisma";
-import { handleRouteError, HttpError, isAdminRole, jsonError, requireAdmin, requireUser } from "../lib/http";
+import { prisma, prismaUnscoped } from "../lib/prisma";
+import { handleRouteError, HttpError, isAdminRole, jsonError, requireAdmin, requireWorkspace } from "../lib/http";
 import { audit } from "../services/recordWrite";
-import { seedDatabase } from "../seed";
 import { optionalString, requiredString } from "../lib/validate";
 import { csvResponse, toCsv } from "../lib/csv";
 
@@ -75,8 +74,8 @@ function serialiseAudit(row: {
 
 settings.get("/settings", async (c) => {
   try {
-    const { user: viewer } = await requireUser(c);
-    const [users, teams, pipelines, contacts, companies, deals, tickets, seedDate, seedVersion] = await Promise.all([
+    const { user: viewer, workspaceId } = await requireWorkspace(c);
+    const [users, teams, pipelines, contacts, companies, deals, tickets, workspace] = await Promise.all([
       prisma.user.findMany({
         include: { team: { select: { id: true, name: true } } },
         orderBy: { name: "asc" },
@@ -87,8 +86,7 @@ settings.get("/settings", async (c) => {
       prisma.company.count({ where: { deletedAt: null } }),
       prisma.deal.count({ where: { deletedAt: null } }),
       prisma.ticket.count({ where: { deletedAt: null } }),
-      prisma.appSetting.findUnique({ where: { key: "seed.date" } }),
-      prisma.appSetting.findUnique({ where: { key: "seed.version" } }),
+      prismaUnscoped.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, name: true, slug: true, teamScoping: true } }),
     ]);
     const canManage = isAdminRole(viewer.role);
     const auditLogs = canManage
@@ -115,11 +113,7 @@ settings.get("/settings", async (c) => {
       counts: { contacts, companies, deals, tickets },
       auditLogs,
       canManage,
-      demo: {
-        description: "This portal is filled with fictional sample data for Brightwave Solar.",
-        seedDate: seedDate?.value ?? null,
-        seedVersion: seedVersion?.value ?? null,
-      },
+      workspace,
     });
   } catch (error) {
     return handleRouteError(c, error);
@@ -178,6 +172,22 @@ settings.get("/settings/audit/export", async (c) => {
       })),
     );
     return csvResponse(csv, "moonlight-audit-log.csv");
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.post("/settings/teams", async (c) => {
+  try {
+    const { user: actor } = await requireAdmin(c);
+    const body = await c.req.json().catch(() => ({}));
+    const name = requiredString(body.name, "Team name", 80);
+    const description = optionalString(body.description, "Description", 200);
+    const existing = await prisma.team.findFirst({ where: { name } });
+    if (existing) return jsonError(c, 400, "A team with that name already exists.");
+    const team = await prisma.team.create({ data: { name, description } });
+    await audit(actor.id, "team.created", "team", team.id, `Created team ${team.name}`);
+    return c.json({ team }, 201);
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -330,6 +340,23 @@ settings.delete("/settings/users/:id", async (c) => {
   }
 });
 
+settings.patch("/settings/workspace", async (c) => {
+  try {
+    const { user: actor, workspaceId } = await requireAdmin(c);
+    const body = await c.req.json().catch(() => ({}));
+    if (typeof body.teamScoping !== "boolean") return jsonError(c, 400, "teamScoping must be true or false.");
+    const workspace = await prismaUnscoped.workspace.update({
+      where: { id: workspaceId },
+      data: { teamScoping: body.teamScoping },
+      select: { id: true, name: true, slug: true, teamScoping: true },
+    });
+    await audit(actor.id, "workspace.updated", "workspace", workspaceId, `${body.teamScoping ? "Enabled" : "Disabled"} team record scoping`);
+    return c.json({ workspace });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 settings.patch("/settings/pipelines/:id", async (c) => {
   try {
     const { user: actor } = await requireAdmin(c);
@@ -380,17 +407,6 @@ settings.patch("/settings/pipelines/:id", async (c) => {
     });
     await audit(actor.id, "pipeline.updated", "pipeline", pipeline.id, `Updated stages for ${pipeline.name}`);
     return c.json({ pipeline: updated });
-  } catch (error) {
-    return handleRouteError(c, error);
-  }
-});
-
-settings.post("/settings/reset-demo", async (c) => {
-  try {
-    const { user: actor } = await requireAdmin(c);
-    const result = await seedDatabase({ reset: true });
-    await audit(actor.id, "demo.reset", "portal", null, "Reset demo data");
-    return c.json({ ok: true, ...result });
   } catch (error) {
     return handleRouteError(c, error);
   }

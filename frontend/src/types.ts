@@ -7,7 +7,7 @@ export type AuthUser = {
   jobTitle: string | null;
   teamId: string | null;
   team?: { id: string; name: string } | null;
-  company?: string;
+  workspace?: { id: string; name: string; slug: string } | null;
 };
 
 export type MetaUser = {
@@ -69,6 +69,9 @@ export type Contact = {
   companyId: string | null;
   lastActivityAt: string | null;
   createdAt: string;
+  tags?: string | null;
+  customFields?: string | null;
+  leadScore?: number;
   owner?: OwnerRef;
   primaryCompany?: { id: string; name: string; city?: string } | null;
 };

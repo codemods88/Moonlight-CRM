@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
 import { audit } from "../services/recordWrite";
 import { createActivity } from "../services/activity";
+import { publishWorkspaceEvent } from "../lib/events";
 import { enumValue, optionalString, requiredString } from "../lib/validate";
 
 const conversations = new Hono();

@@ -166,7 +166,7 @@ deals.get("/deals/export", async (c) => {
   try {
     const context = await getListContext(c, "deal", { sort: "closeDate", dir: "asc" });
     const where = applyIdFilter(await buildWhere(context), c.req.query("ids"));
-    // Exports are intentionally capped so a demo instance cannot be asked for an unbounded response.
+    // Exports are intentionally capped so a single instance cannot be asked for an unbounded response.
     const rows = await prisma.deal.findMany({
       where,
       include,

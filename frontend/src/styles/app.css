@@ -75,7 +75,7 @@ ul, ol { margin: 0; padding-left: 20px; }
 .rail.collapsed { width: 64px; min-width: 64px; }
 .rail-section { padding: 15px 0 4px; }
 .rail-section-label {
-  font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #8fa6bd;
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #a3b8cc;
   padding: 0 16px 6px; font-weight: 600; white-space: nowrap;
 }
 .rail.collapsed .rail-section-label { visibility: hidden; height: 12px; padding: 0; }

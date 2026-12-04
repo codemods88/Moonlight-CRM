@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: file:./dev.db
+      BETTER_AUTH_URL: http://localhost:3000
+      BETTER_AUTH_SECRET: ci-secret-ci-secret-ci-secret-1234
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run db:validate
+      - run: bun run db:generate
+      - run: bunx prisma migrate deploy --schema backend/prisma/schema.prisma
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run test
+      - run: bun run build
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: moonlight
+          POSTGRES_USER: moonlight
+          POSTGRES_PASSWORD: moonlight
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U moonlight -d moonlight"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_PROVIDER: postgresql
+      DATABASE_URL: postgresql://moonlight:moonlight@localhost:5432/moonlight?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run db:validate
+      - run: bun run db:generate:postgres
+      - run: bun run db:deploy:postgres
+      - run: bun run db:smoke:postgres
+
+  e2e:
+    runs-on: ubuntu-latest
+    env:
+      BETTER_AUTH_SECRET: e2e-secret-e2e-secret-e2e-secret-1234
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run db:generate
+      - run: bunx playwright install --with-deps chromium
+      - run: bun run test:e2e

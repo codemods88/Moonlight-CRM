@@ -91,7 +91,7 @@ describe("authentication", () => {
     expect(roleChange.status).toBe(403);
 
     const reset = await request(member, "/api/settings/reset-demo", { method: "POST", json: {} });
-    expect(reset.status).toBe(403);
+    expect(reset.status).toBe(404);
 
     const pipeline = await request(member, "/api/settings/pipelines/seed_pipeline_sales", {
       method: "PATCH",
@@ -130,10 +130,10 @@ describe("authentication", () => {
     const signupLog = settings.auditLogs.find(
       (entry) => entry.action === "user.signup" && entry.entityId === body.user.id,
     );
-    expect(signupLog).toBeTruthy();
-    expect(signupLog?.summary).toContain(email);
-    expect(signupLog?.summary).toContain("Rae Alvarez");
-    expect(signupLog?.actor?.name).toBe("Rae Alvarez");
+    expect(signupLog).toBeUndefined();
+
+    const blocked = await fetch(`${url}/api/contacts`, { headers: { Cookie: cookie } });
+    expect(blocked.status).toBe(403);
 
     const reset = await fetch(`${url}/api/settings/reset-demo`, {
       method: "POST",

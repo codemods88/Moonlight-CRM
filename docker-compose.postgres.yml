@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: moonlight
+      POSTGRES_USER: moonlight
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - moonlight-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U moonlight -d moonlight"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      args:
+        DATABASE_PROVIDER: postgresql
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      NODE_ENV: production
+      DATABASE_PROVIDER: postgresql
+      DATABASE_URL: postgresql://moonlight:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/moonlight?schema=public
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8787}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:8787}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      SEQUENCE_SCHEDULER: ${SEQUENCE_SCHEDULER:-on}
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  moonlight-postgres:

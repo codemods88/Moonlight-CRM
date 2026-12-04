@@ -24,7 +24,7 @@ const SAMPLE_VALUES = {
   firstName: "Avery",
   lastName: "Ramirez",
   city: "Sacramento",
-  company: "Brightwave Solar",
+  company: "Northwind Ltd",
   amount: 48200,
   closeDate: "Nov 30, 2026",
 };

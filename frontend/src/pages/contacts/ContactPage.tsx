@@ -33,7 +33,12 @@ export default function ContactPage() {
   const toast = useToast();
   const { meta } = useMeta();
   const { data, loading, error, reload } = useApi<ContactDetail>(id ? `/contacts/${id}` : null);
+  const metaData = useApi<{ meta: { tags: string[]; customFields: Record<string, unknown>; leadScore: number } }>(
+    id ? `/records/contact/${id}/meta` : null,
+  );
   const [tab, setTab] = useState<"overview" | "activities">("overview");
+  const [tagDraft, setTagDraft] = useState("");
+  const [scoreBusy, setScoreBusy] = useState(false);
   const [composer, setComposer] = useState<ComposerKind | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -67,6 +72,44 @@ export default function ContactPage() {
   const openTasks = record.tasks ?? [];
   const deals = record.deals ?? [];
   const tickets = record.tickets ?? [];
+  const tags = metaData.data?.meta.tags ?? [];
+  const customValues = metaData.data?.meta.customFields ?? {};
+  const leadScore = metaData.data?.meta.leadScore ?? record.leadScore ?? 0;
+
+  const addTag = async () => {
+    const tag = tagDraft.trim();
+    if (!tag) return;
+    try {
+      await api.patch(`/records/contact/${record.id}/meta`, { tags: [...new Set([...tags, tag])] });
+      setTagDraft("");
+      metaData.reload();
+      toast.success("Tag added.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not add the tag.");
+    }
+  };
+
+  const removeTag = async (tag: string) => {
+    try {
+      await api.patch(`/records/contact/${record.id}/meta`, { tags: tags.filter((item) => item !== tag) });
+      metaData.reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not remove the tag.");
+    }
+  };
+
+  const recalculateScore = async () => {
+    setScoreBusy(true);
+    try {
+      await api.post(`/contacts/${record.id}/score`, {});
+      metaData.reload();
+      toast.success("Lead score recalculated.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not score this contact.");
+    } finally {
+      setScoreBusy(false);
+    }
+  };
 
   const overview = (
     <div className="record-tab-content">
@@ -80,6 +123,10 @@ export default function ContactPage() {
           <div>
             <div className="detail-item-label">Lead status</div>
             <div className="detail-item-value">{record.leadStatus}</div>
+          </div>
+          <div>
+            <div className="detail-item-label">Lead score</div>
+            <div className="detail-item-value">{leadScore} / 100</div>
           </div>
           <div>
             <div className="detail-item-label">Open pipeline</div>
@@ -289,6 +336,53 @@ export default function ContactPage() {
         }
         right={
           <>
+            <div className="summary-card">
+              <div className="summary-title">
+                <Sparkles size={15} strokeWidth={1.75} /> Lead score
+              </div>
+              <div className="row-between" style={{ marginTop: 8 }}>
+                <div className="strong" style={{ fontSize: 24 }}>{leadScore}<span className="small muted"> / 100</span></div>
+                <Button size="sm" variant="outline" loading={scoreBusy} onClick={() => void recalculateScore()}>
+                  Recalculate
+                </Button>
+              </div>
+              <div className="inline" style={{ gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+                {tags.map((tag) => (
+                  <button key={tag} type="button" className="badge badge-outline" onClick={() => void removeTag(tag)} title="Remove tag">
+                    <Tags size={12} /> {tag} ×
+                  </button>
+                ))}
+                {!tags.length ? <span className="small muted">No tags yet.</span> : null}
+              </div>
+              <div className="inline" style={{ gap: 6, marginTop: 10 }}>
+                <input
+                  className="input"
+                  value={tagDraft}
+                  placeholder="Add a tag"
+                  aria-label="Add a tag"
+                  onChange={(event) => setTagDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void addTag();
+                    }
+                  }}
+                />
+                <Button size="sm" variant="primary" onClick={() => void addTag()}>
+                  Add
+                </Button>
+              </div>
+              {Object.keys(customValues).length ? (
+                <div className="stack gap-8" style={{ marginTop: 12 }}>
+                  {Object.entries(customValues).map(([key, value]) => (
+                    <div key={key} className="row-between">
+                      <span className="small muted">{key.replace(/_/g, " ")}</span>
+                      <span className="small">{String(value)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
             <div className="summary-card">
               <div className="summary-title">
                 <Sparkles size={15} strokeWidth={1.75} /> Record summary

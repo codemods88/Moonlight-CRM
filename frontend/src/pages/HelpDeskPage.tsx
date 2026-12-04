@@ -124,7 +124,7 @@ export default function HelpDeskPage() {
             <Badge tone="neutral">{countsQuery.data ? `${counts.all} tickets` : "…"}</Badge>
             <Badge tone="warning">{counts.waitingOnUs} waiting on us</Badge>
           </div>
-          <p className="page-subtitle">Support pipeline across Brightwave Solar. Every number is calculated from saved tickets.</p>
+          <p className="page-subtitle">Support pipeline for your workspace. Every number is calculated from saved tickets.</p>
         </div>
         <div className="page-actions">
           <Button variant="outline" icon={<RefreshCw size={15} />} onClick={() => { countsQuery.reload(); if (listPath) list.reload(); }}>

@@ -131,7 +131,7 @@ contacts.get("/contacts/export", async (c) => {
   try {
     const context = await getListContext(c, "contact", { sort: "lastActivity", dir: "desc" });
     const where = applyIdFilter(await buildWhere(context), c.req.query("ids"));
-    // Exports are intentionally capped so a demo instance cannot be asked for an unbounded response.
+    // Exports are intentionally capped so a single instance cannot be asked for an unbounded response.
     const rows = await prisma.contact.findMany({
       where,
       include,

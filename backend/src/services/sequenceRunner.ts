@@ -1,6 +1,7 @@
-import { prisma } from "../lib/prisma";
+import { currentWorkspaceId, prisma } from "../lib/prisma";
 import { audit } from "./recordWrite";
 import { createActivity } from "./activity";
+import { queueEmail } from "./emailOutbox";
 
 const DAY_MS = 86400000;
 
@@ -58,6 +59,11 @@ export async function advanceDueSequence(
   });
   if (!sequence) return null;
 
+  const run = await prisma.sequenceRun.create({
+    data: { workspaceId: currentWorkspaceId(), sequenceId: sequence.id },
+  });
+
+  try {
   const lastOrder = sequence.steps.at(-1)?.order ?? 0;
   let advanced = 0;
   let completed = 0;
@@ -95,6 +101,18 @@ export async function advanceDueSequence(
       meta: { sequenceId: sequence.id, stepId: step.id, stepOrder: step.order, simulated: true },
       associations: [{ recordType: "contact", recordId: enrollment.contactId }],
     });
+
+    if (step.type === "automated_email") {
+      await queueEmail({
+        toEmail: enrollment.contact.email,
+        subject: title,
+        body: step.body ?? step.notes ?? `Simulated sequence email for ${name}.`,
+        kind: "sequence",
+        sequenceId: sequence.id,
+        contactId: enrollment.contactId,
+        createdById: sequence.ownerId,
+      });
+    }
 
     if (isTaskStep) {
       await prisma.task.create({
@@ -138,5 +156,20 @@ export async function advanceDueSequence(
     );
   }
 
+  await prisma.sequenceRun.update({
+    where: { id: run.id },
+    data: { finishedAt: new Date(), advanced, completed, status: "success" },
+  });
   return { advanced, completed, enrollments: advanced };
+  } catch (error) {
+    await prisma.sequenceRun.update({
+      where: { id: run.id },
+      data: {
+        finishedAt: new Date(),
+        status: "failed",
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+    });
+    throw error;
+  }
 }

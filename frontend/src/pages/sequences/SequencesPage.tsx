@@ -105,7 +105,7 @@ export default function SequencesPage() {
           <h1 className="page-title">
             <Send size={22} strokeWidth={1.75} style={{ color: "var(--muted)" }} /> Sequences
           </h1>
-          <div className="page-subtitle">Automated and manual follow-up cadences for Brightwave Solar.</div>
+          <div className="page-subtitle">Automated and manual follow-up cadences for your team.</div>
         </div>
         <div className="page-actions">
           <Button variant="primary" icon={<Plus size={16} strokeWidth={2} />} onClick={() => { setForm({ name: "", description: "" }); setCreateOpen(true); }}>

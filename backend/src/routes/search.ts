@@ -1,29 +1,70 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
-import { handleRouteError, requireUser } from "../lib/http";
+import { isPostgres } from "../lib/database";
+import { handleRouteError, requireWorkspace } from "../lib/http";
 
 const search = new Hono();
 
 search.get("/search", async (c) => {
   try {
-    await requireUser(c);
+    const { workspaceId } = await requireWorkspace(c);
     const q = (c.req.query("q") ?? "").trim();
     if (q.length < 1) {
       return c.json({ contacts: [], companies: [], deals: [], tickets: [], total: 0 });
     }
 
+    let contactIds: string[] | null = null;
+    try {
+      if (isPostgres()) {
+        const hits = await prisma.$queryRawUnsafe<{ contactId: string }[]>(
+          `SELECT c.id AS "contactId"
+           FROM "Contact" c
+           LEFT JOIN "Company" co ON co.id = c."companyId"
+           WHERE c."workspaceId" = $1
+             AND c."deletedAt" IS NULL
+             AND (to_tsvector('simple', coalesce(c."firstName", '') || ' ' || coalesce(c."lastName", '') || ' ' || coalesce(c.email, ''))
+                    @@ websearch_to_tsquery('simple', $2)
+                  OR co.name ILIKE $3)
+           LIMIT 20`,
+          workspaceId,
+          q,
+          `%${q}%`,
+        );
+        contactIds = hits.map((row) => row.contactId);
+      } else {
+        const match = q
+          .split(/\s+/)
+          .map((token) => token.replace(/["*]/g, ""))
+          .filter(Boolean)
+          .map((token) => `"${token}"*`)
+          .join(" ");
+        if (match) {
+          const hits = await prisma.$queryRawUnsafe<{ contactId: string }[]>(
+            "SELECT contactId FROM ContactFts WHERE ContactFts MATCH ? AND workspaceId = ? LIMIT 20",
+            match,
+            workspaceId,
+          );
+          contactIds = hits.map((row) => row.contactId);
+        }
+      }
+    } catch {
+      contactIds = null;
+    }
+
     const [contacts, companies, deals, tickets] = await Promise.all([
       prisma.contact.findMany({
-        where: {
-          deletedAt: null,
-          OR: [
-            { firstName: { contains: q } },
-            { lastName: { contains: q } },
-            { email: { contains: q } },
-            { phone: { contains: q } },
-            { primaryCompany: { name: { contains: q } } },
-          ],
-        },
+        where: contactIds
+          ? { id: { in: contactIds }, deletedAt: null }
+          : {
+              deletedAt: null,
+              OR: [
+                { firstName: { contains: q } },
+                { lastName: { contains: q } },
+                { email: { contains: q } },
+                { phone: { contains: q } },
+                { primaryCompany: { name: { contains: q } } },
+              ],
+            },
         select: {
           id: true,
           firstName: true,

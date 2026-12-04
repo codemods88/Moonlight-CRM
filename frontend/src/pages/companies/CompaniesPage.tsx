@@ -242,7 +242,7 @@ export default function CompaniesPage() {
         )}
       />
 
-      <Drawer open={createOpen} title="Create company" subtitle="Add a company to Brightwave Solar" onClose={() => setCreateOpen(false)} wide>
+      <Drawer open={createOpen} title="Create company" subtitle="Add a company to your workspace" onClose={() => setCreateOpen(false)} wide>
         <CompanyForm
           onCancel={() => setCreateOpen(false)}
           onSaved={() => {

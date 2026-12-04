@@ -21,9 +21,18 @@ async function signup(name: string, email: string, password: string) {
   return login(email, password);
 }
 
+
 beforeAll(async () => {
   dana = await login(DANA);
+  await apiJson(dana, "/api/workspaces/invites", {
+    method: "POST",
+    json: { email: memberEmail, role: "member" },
+  });
   member = await signup("Settings QA", memberEmail, memberPassword);
+  const invite = await apiJson<{ invites: { email: string; token: string }[] }>(dana, "/api/workspaces/invites");
+  const pending = invite.invites.find((item) => item.email === memberEmail);
+  if (!pending) throw new Error("invite missing");
+  await apiJson(member, "/api/workspaces/accept", { method: "POST", json: { token: pending.token } });
 });
 
 afterAll(async () => {
@@ -49,10 +58,10 @@ describe("settings administration", () => {
       total: number;
       page: number;
       pageSize: number;
-    }>(dana, `/api/settings/audit?q=${encodeURIComponent(memberEmail)}&action=user.signup&pageSize=25`);
+    }>(dana, `/api/settings/audit?q=${encodeURIComponent(memberEmail)}&action=workspace.joined&pageSize=25`);
     expect(filtered.pageSize).toBe(25);
     expect(filtered.total).toBeGreaterThan(0);
-    const signup = filtered.rows.find((row) => row.action === "user.signup" && row.summary.includes(memberEmail));
+    const signup = filtered.rows.find((row) => row.action === "workspace.joined" && row.summary.includes(memberEmail));
     expect(signup).toBeTruthy();
     expect(signup?.actor?.name).toBe("Settings QA");
 
@@ -60,12 +69,12 @@ describe("settings administration", () => {
     expect(paged.page).toBe(2);
     expect(paged.rows.length).toBeLessThanOrEqual(25);
 
-    const exported = await request(dana, `/api/settings/audit/export?action=user.signup`);
+    const exported = await request(dana, `/api/settings/audit/export?action=workspace.joined`);
     expect(exported.status).toBe(200);
     expect(exported.headers.get("content-type")).toContain("text/csv");
     const csv = await exported.text();
     expect(csv).toContain("Created at,Action,Actor");
-    expect(csv).toContain("user.signup");
+    expect(csv).toContain("workspace.joined");
   });
 
   it("records before/after metadata on access changes", async () => {
@@ -79,6 +88,31 @@ describe("settings administration", () => {
     const entry = audit.rows.find((row) => row.metadata?.after?.jobTitle === "QA engineer");
     expect(entry).toBeTruthy();
     expect(entry?.metadata?.before?.jobTitle).not.toBe("QA engineer");
+  });
+
+  it("creates a team and assigns a member to it", async () => {
+    const created = await apiJson<{ team: { id: string; name: string } }>(dana, "/api/settings/teams", {
+      method: "POST",
+      json: { name: `QA Team ${unique}`, description: "Settings verification" },
+    });
+    expect(created.team.name).toBe(`QA Team ${unique}`);
+
+    await apiJson(dana, `/api/settings/users/${member.userId}`, {
+      method: "PATCH",
+      json: { teamId: created.team.id },
+    });
+    const settings = await apiJson<{ teams: { id: string }[]; users: { id: string; team: { name: string } | null }[] }>(
+      dana,
+      "/api/settings",
+    );
+    expect(settings.teams.some((team) => team.id === created.team.id)).toBe(true);
+    expect(settings.users.find((user) => user.id === member.userId)?.team?.name).toBe(`QA Team ${unique}`);
+
+    const duplicate = await request(dana, "/api/settings/teams", {
+      method: "POST",
+      json: { name: `QA Team ${unique}` },
+    });
+    expect(duplicate.status).toBe(400);
   });
 
   it("suspends a member, revokes their cookie and prevents a usable session", async () => {

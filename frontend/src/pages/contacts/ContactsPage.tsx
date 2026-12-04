@@ -259,7 +259,7 @@ export default function ContactsPage() {
         )}
       />
 
-      <Drawer open={createOpen} title="Create contact" subtitle="Add a person to Brightwave Solar" onClose={() => setCreateOpen(false)} wide>
+      <Drawer open={createOpen} title="Create contact" subtitle="Add a person to your workspace" onClose={() => setCreateOpen(false)} wide>
         <ContactForm
           onCancel={() => setCreateOpen(false)}
           onSaved={() => {

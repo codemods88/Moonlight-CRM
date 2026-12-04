@@ -1,88 +1,208 @@
 # Moonlight CRM
 
-Moonlight CRM is a full-stack demo CRM for **Brightwave Solar**, a fictional solar and home-battery installer in Sacramento, California. All people, companies, emails, phone numbers and messages are fictional; every email address uses a reserved `.example` domain. Emails and sequence steps are **logged to timelines only** — nothing is ever sent.
+Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets an isolated workspace with its own users, contacts, companies, deals, tickets, tasks, activities, inbox, sequences, templates, reports, custom fields and audit history. The application ships with an empty database: there is no seeded demo portal, demo login, or demo reset path.
 
-## Demo login
+## What is included
 
-| | |
-| --- | --- |
-| URL | http://localhost:3000 |
-| Email | `dana.whitfield@brightwavesolar.example` |
-| Password | `hubspot-demo` |
-
-Dana Whitfield is the seeded Super Admin. The login screen also has a one-click demo login button.
-
-A public `/signup` page creates email + password accounts with the **Member** role only. Elevated roles are assigned by a Super Admin in Settings → Users & Teams; the server enforces the member role at registration.
+- **Workspace isolation** — every business table carries a `workspaceId`. A Prisma client extension injects the current workspace on writes and constrains reads, updates and deletes through `AsyncLocalStorage`, so route code cannot accidentally query another tenant.
+- **Onboarding** — create an account and a company workspace, or join with an emailed invitation. The first member of a workspace becomes its Super Admin.
+- **Team access** — Super Admin, Admin and Member roles; admins can invite teammates, change roles, assign teams, suspend accounts, revoke sessions, issue one-time reset links and transfer ownership before deleting a user. An optional workspace setting limits Members to records owned by their own team.
+- **Daily CRM** — contacts, companies, deals with pipelines and stages, tickets, tasks, notes and activity timelines, an inbox, email templates, sequences and reports with CSV export.
+- **Safer imports** — CSV import validation, row-level errors, create/update modes and an import history.
+- **Trash and restore** — deleting contacts, companies, deals or tickets soft-deletes them. Workspace users can restore them from Settings → Trash; admins can permanently remove them.
+- **Custom fields, tags and lead scoring** — workspace-defined contact fields, per-record tags and a recalculated 0–100 lead score.
+- **Email outbox** — email and sequence steps are written to an auditable outbox and timeline. Moonlight never sends mail by itself.
+- **Sequence scheduler** — due sequence steps advance on a five-minute in-process schedule. Runs are recorded with counts and failures; admins can also trigger a run from the API.
+- **Full-text search** — SQLite FTS5 for local development, or a PostgreSQL GIN index in production, with workspace filtering and the existing cross-object search.
+- **Realtime inbox events** — authenticated server-sent events notify connected workspace clients about new messages and reminders.
+- **Operational basics** — request IDs, structured request logs, health/readiness checks, security headers, origin checks for mutations, audit log export, SQLite backup/restore scripts, PostgreSQL dump guidance, CI, Docker and Playwright checks.
 
 ## Requirements
 
-- [Bun](https://bun.sh) 1.4 or newer
-- No external database or email provider is required
+- [Bun](https://bun.sh) 1.2 or newer
+- SQLite for local development (built in)
+- PostgreSQL 16 for a multi-instance production deployment (optional; SQLite remains supported)
+- Node-compatible tooling is not required at runtime
 
-## Run locally
+## Local setup
 
 ```bash
 bun install
+cp .env.example backend/.env
+# Set BETTER_AUTH_SECRET to a random value of at least 32 characters:
+# openssl rand -base64 32
+bun run db:generate
+bun run db:deploy
 bun run dev
 ```
 
-`bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`. Vite proxies `/api` to the API. The SQLite database is committed at `backend/prisma/dev.db`, so the demo portal is populated on first start. If the database has no pipelines, the deterministic Brightwave Solar seed runs automatically.
+`bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`. Open the app, choose **Create an account**, enter a company name, and the first account becomes the workspace Super Admin. There are no built-in credentials.
 
-To use a fresh database:
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `APP_ORIGIN` | Public browser origin, e.g. `https://crm.example.com` |
+| `BETTER_AUTH_URL` | Better Auth base URL; normally the same as `APP_ORIGIN` |
+| `BETTER_AUTH_SECRET` | Session signing secret, at least 32 characters |
+| `DATABASE_URL` | `file:./dev.db` for SQLite, or `postgresql://user:pass@host:5432/db?schema=public` |
+| `DATABASE_PROVIDER` | Optional `sqlite` or `postgresql`; inferred from the URL scheme when omitted |
+| `POSTGRES_PASSWORD` | Password used by `docker-compose.postgres.yml`; set in the root `.env` |
+| `TRUSTED_ORIGINS` | Optional comma-separated extra allowed origins |
+| `SIGNUP_ALLOWED_DOMAINS` | Optional comma-separated email domains allowed to self-register |
+| `SEQUENCE_SCHEDULER` | Set to `off` to disable the in-process scheduler |
+| `API_PORT` | API port (default `8787`) |
+
+## Commands
 
 ```bash
-bun run db:migrate
-bun run db:seed -- --reset
+bun run dev            # API + Vite dev servers
+bun run dev:api        # API only
+bun run dev:web        # Vite only
+bun run typecheck      # frontend and backend TypeScript
+bun run lint           # oxlint
+bun run test           # backend integration tests on a temporary database
+bun run test:e2e       # Playwright browser suite
+bun run build          # build the frontend into dist/
+bun run start          # production API/static server
+bun run db:generate    # regenerate the SQLite Prisma client
+bun run db:deploy      # apply committed SQLite migrations
+bun run db:validate    # validate both schemas and check PostgreSQL schema sync
+bun run db:generate:postgres  # regenerate the PostgreSQL Prisma client
+bun run db:deploy:postgres    # apply committed PostgreSQL migrations
+bun run db:smoke:postgres     # verify PostgreSQL tables, writes and search
+bun run db:backup      # write a consistent SQLite backup to backups/
+bun run db:restore backups/<file>.db --force
 ```
 
-## Scripts
+The backend integration suite copies the schema database to a temporary file and seeds the deterministic **test fixture** explicitly. The fixture is never loaded by the production server.
 
-| Command | Purpose |
-| --- | --- |
-| `bun run dev` | API + web dev servers |
-| `bun run dev:api` | API only (port 8787) |
-| `bun run dev:web` | Vite only (port 3000) |
-| `bun run build` | Production frontend build |
-| `bun run typecheck` | Frontend and backend TypeScript |
-| `bun run lint` | oxlint over frontend and backend source |
-| `bun run test` | Auth, authorization, migrations, seed, list, mutation, audit, export and notification tests (isolated per file) |
-| `bun run test:e2e` | Playwright smoke, keyboard and axe accessibility checks (run `bunx playwright install chromium` once) |
-| `bun run db:backup` | Write a consistent SQLite backup into `backups/` |
-| `bun run db:seed -- --reset` | Recreate the deterministic demo data |
-| `bun run db:migrate` | Apply Prisma migrations |
+## Production
 
-## Stack
+### Docker
 
-- **Frontend:** Vite, React 19, TypeScript, React Router, custom CSS design system, Lucide icons, Recharts, dnd-kit.
-- **Backend:** Bun, Hono, TypeScript, Prisma 6, SQLite, Better Auth (email + password, persistent sessions, server-side authorization).
-- **Data:** one SQLite file (`backend/prisma/dev.db`) holding users, teams, CRM records, saved views, activities, conversations, sequences, templates, imports and settings.
+```bash
+cp .env.example .env
+# set BETTER_AUTH_SECRET and APP_ORIGIN
+docker compose up --build
+```
 
-## Demo data
+The container applies migrations on startup, stores SQLite data in the `moonlight-data` volume, serves the built frontend from `dist/`, and exposes port `8787`.
 
-The seed creates 6 users, 3 teams, 120 companies, 400 contacts (230 company / 170 homeowner), 80 deals with the required stage distribution, 60 tickets, 110 tasks, 2,000 activities, 24 conversations, 4 sequences, 90 enrollments, 8 templates and one 42-row CSV import. Seeded dates are generated relative to the seed run and shift forward on startup for records the user has not modified. `Settings → Demo data → Reset demo data` recreates the seed and preserves the signed-in administrator.
+Use one application process per SQLite database. For horizontal scaling, use the PostgreSQL path below.
 
-## Accounts, access and audit
+### PostgreSQL (recommended for multiple companies and concurrent writers)
 
-- Public signup always creates a **Member**; only admins can change roles or teams. Admins can suspend an account (which revokes its sessions), force a sign-out, or delete a member; owned records transfer to the acting admin before deletion.
-- Password resets are admin-issued because this demo never sends email. An admin uses **Settings → Users & Teams → Reset link** and sends the generated one-time link manually. The link lands on `/reset-password`; `/profile` covers changing a password, reviewing/revoking sessions and self-deletion (records transfer to a Super Admin).
-- Audit entries are admin-only. Settings supports text/action filters, pagination and CSV export. Signups, sign-ins (including failures), sign-outs, role changes, record mutations and demo resets are recorded; access changes store before/after metadata.
-- Public auth endpoints are rate-limited (Better Auth), and `SIGNUP_ALLOWED_DOMAINS` can restrict registration to approved email domains.
+The repository ships a separate PostgreSQL schema and migration history under
+`backend/prisma/postgresql/`. The model schema is copied from
+`backend/prisma/schema.prisma`; only the datasource provider changes. Run
+`bun run db:sync:postgres` after changing models, and commit the generated
+`schema.prisma` and migration. CI fails when the copy drifts.
 
-## Exports and automation
+Manual deployment:
 
-- Contacts, companies, deals and tickets export the current filtered view as CSV; the reports page exports its underlying deal rows.
-- **Process due steps** on a sequence advances each active enrollment at most one step per call, logs a simulated timeline activity, creates a task for manual steps and writes an audit entry. Nothing is ever emailed.
-- Notifications include one deduplicated reminder per overdue task and refresh in the top bar every minute while the tab is visible.
+```bash
+export DATABASE_PROVIDER=postgresql
+export DATABASE_URL='postgresql://moonlight:strong-password@db:5432/moonlight?schema=public'
+bun run db:validate
+bun run db:generate:postgres
+bun run db:deploy:postgres
+bun run start
+```
 
-## Operations
+Or use the PostgreSQL Compose path, which builds the image with the PostgreSQL
+Prisma client and starts a health-checked database:
 
-- `GET /api/health` checks SQLite and returns 503 when the database is unavailable. Responses carry `X-Request-Id`, and one structured log line is written per request.
-- The API stops accepting connections, closes the server and disconnects Prisma on `SIGTERM`/`SIGINT`.
-- `bun run db:backup` checkpoints the WAL and writes a verified copy under `backups/` (gitignored).
+```bash
+POSTGRES_PASSWORD='replace-with-a-strong-password' \
+BETTER_AUTH_SECRET='replace-with-a-32-character-secret' \
+docker compose -f docker-compose.postgres.yml up --build
+```
 
-## Notes
+The Docker image accepts `DATABASE_PROVIDER` as a build argument. The default
+remains SQLite, so `docker compose up` is unchanged for local evaluation.
 
-- Sessions are stored in SQLite; IP addresses and user agents are explicitly blanked before persistence.
-- Authentication secrets are generated once into `backend/.env` if missing and are never printed.
-- Money is stored as integer dollars; timestamps are stored in UTC and displayed in `America/Los_Angeles`.
-- The application identifies itself as Moonlight CRM and is not affiliated with HubSpot.
+#### PostgreSQL backups
+
+Use the PostgreSQL client tools against the database container; do not use the
+SQLite backup script for PostgreSQL:
+
+```bash
+docker compose -f docker-compose.postgres.yml exec -T db \
+  pg_dump -U moonlight -d moonlight -Fc > backups/moonlight-$(date -u +%Y%m%dT%H%M%SZ).dump
+
+docker compose -f docker-compose.postgres.yml exec -T db \
+  pg_restore -U moonlight -d moonlight --clean --if-exists < backups/<file>.dump
+```
+
+Upload dumps off the host and schedule them outside the application process.
+
+### Concurrency limits
+
+- **SQLite** is a single-writer database and this project runs the scheduler in
+the API process. Run exactly one API process per SQLite file.
+- **PostgreSQL** is the multi-instance path. Normal API reads and writes from
+multiple replicas are safe because every business query is tenant-scoped and
+PostgreSQL handles concurrent writers.
+- The sequence scheduler has no distributed lease yet. Enable
+`SEQUENCE_SCHEDULER` on **one** replica and set `SEQUENCE_SCHEDULER=off` on the
+others; otherwise two replicas can advance the same sequence twice.
+- Realtime inbox events use an in-memory subscriber set. With multiple replicas,
+a client receives only events published by the replica it is connected to
+unless the load balancer uses sticky sessions; cross-replica inbox delivery
+needs a shared pub/sub layer.
+- Auth and API rate limits are process-local. Effective limits multiply with
+the number of replicas; put a shared limiter at the edge if that matters.
+- Prisma opens a per-process connection pool (default roughly `2 × CPU + 1`).
+For many replicas, set `connection_limit` in `DATABASE_URL` or put PgBouncer in
+transaction mode in front of PostgreSQL so the database is not overloaded.
+- Migrations are applied with Prisma's migration lock. Run them once as a
+deploy step (or let the container's startup command run them) before starting
+additional replicas, rather than from every replica at the same instant.
+
+### Backups and restore
+
+```bash
+bun run db:backup
+# outputs something like backups/moonlight-2026-12-04T12-00-00Z.db
+bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.db --force
+```
+
+`db:restore` runs `PRAGMA integrity_check`, verifies required tables, keeps a `.pre-restore-*.db` safety copy, and refuses to overwrite without `--force`. Schedule backups outside the app process and store them off the host.
+
+### Security notes
+
+- Sessions are cookie-based; mutating API requests from an unexpected `Origin` are rejected.
+- Security headers are set on every response. A strict CSP is enabled when `NODE_ENV=production`.
+- Auth rate limits are enabled in Better Auth.
+- Every tenant query is workspace-scoped by the Prisma extension; add the same assertion to any raw SQL you introduce.
+- Admin-issued password reset links are held only in memory for the issuing request. Tokens are never written to the audit log or another database row, and an Admin cannot reset a Super Admin.
+- Emails are never sent. Inspect Settings → Email outbox for queued messages.
+
+## Testing
+
+```bash
+bun run test          # 80+ backend integration tests on a fresh migrated database
+bun run test:e2e      # requires Chromium system libraries
+```
+
+The backend suite creates a disposable SQLite database from the committed migrations and seeds it explicitly; it never reads local `dev.db` data. The Playwright server uses the same fresh-database approach. CI in `.github/workflows/ci.yml` runs install, both schema validations, SQLite Prisma generation and migrations, typecheck, lint, the backend suite and a production build. A separate job starts PostgreSQL 16, applies the PostgreSQL migrations and runs `bun scripts/postgres-smoke.ts`, which checks the schema, tenant writes and PostgreSQL full-text search. A third job runs Playwright.
+
+## Project layout
+
+```text
+backend/src/routes        HTTP endpoints (Hono)
+backend/src/lib/prisma.ts tenant scoping + AsyncLocalStorage context
+backend/src/services      audit, activities, sequences, outbox, scheduler
+backend/prisma            SQLite schema/migrations and the empty SQLite database
+backend/prisma/postgresql PostgreSQL schema and migration history
+frontend/src              React/Vite application
+e2e                       Playwright smoke, accessibility, keyboard and visual checks
+scripts                   dev runner, E2E server, backup and restore
+```
+
+## Limitations
+
+- SQLite with in-process scheduling is intended for a single application instance. PostgreSQL removes the single-writer limit, but the scheduler still needs one designated replica (or an external queue) and realtime delivery needs shared pub/sub for multiple replicas.
+- Email delivery is deliberately simulated through the outbox.
+- Team record scoping is opt-in and applies to Members only (Admins and Super Admins always see everything). Records without an owner field, such as pipelines and workspace settings, remain workspace-wide. Email verification, MFA and a hosted queue for scheduled email are not included.

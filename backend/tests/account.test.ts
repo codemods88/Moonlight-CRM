@@ -2,10 +2,11 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { apiJson, getTestServer, login, request } from "./helpers";
 
 const DEMO_EMAIL = "dana.whitfield@brightwavesolar.example";
+const ADMIN_EMAIL = "marcus.oyelaran@brightwavesolar.example";
 const created: string[] = [];
 const run = Date.now().toString(36);
 
-async function signup(label: string, password = "demo-pass-123") {
+async function signup(label: string, password = "demo-pass-123", joinWorkspace = false) {
   const email = `qa.${label}.${run}@brightwavesolar.example`.toLowerCase();
   const response = await request(null, "/api/auth/sign-up/email", {
     method: "POST",
@@ -20,7 +21,21 @@ async function signup(label: string, password = "demo-pass-123") {
     user: { id: string };
   };
   created.push(email);
-  return { email, password, cookie, id: me.user.id };
+  const result = { email, password, cookie, id: me.user.id };
+  if (joinWorkspace) {
+    const admin = await login(DEMO_EMAIL);
+    const invite = await apiJson<{ invite: { token: string } }>(admin, "/api/workspaces/invites", {
+      method: "POST",
+      json: { email, role: "member" },
+    });
+    const joined = await fetch(`${(await getTestServer()).url}/api/workspaces/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000", Cookie: cookie },
+      body: JSON.stringify({ token: invite.invite.token }),
+    });
+    if (!joined.ok) throw new Error(`Join failed: ${joined.status} ${await joined.text()}`);
+  }
+  return result;
 }
 
 async function cleanup() {
@@ -55,7 +70,7 @@ describe("account security", () => {
 
   it("lets an admin issue a working password reset link", async () => {
     await getTestServer();
-    const member = await signup("reset");
+    const member = await signup("reset", "demo-pass-123", true);
     const admin = await login(DEMO_EMAIL);
 
     const link = await apiJson<{ token: string; url: string; email: string }>(
@@ -90,7 +105,26 @@ describe("account security", () => {
       where: { action: "auth.password_reset_requested", entityId: member.id },
       orderBy: { createdAt: "desc" },
     });
-    expect(audit?.metadata).toContain(link.token);
+    expect(audit?.metadata ?? "").not.toContain(link.token);
+    expect(audit?.metadata ?? "").not.toContain("reset-password?token");
+  });
+
+  it("does not let an admin issue a reset link for a Super Admin", async () => {
+    await getTestServer();
+    const admin = await login(ADMIN_EMAIL);
+    const dana = await login(DEMO_EMAIL);
+    const response = await request(admin, `/api/account/reset-link/${dana.userId}`, {
+      method: "POST",
+      json: {},
+    });
+    expect(response.status).toBe(403);
+
+    const allowed = await apiJson<{ token: string; url: string }>(dana, `/api/account/reset-link/${admin.userId}`, {
+      method: "POST",
+      json: {},
+    });
+    expect(allowed.url).toContain("/reset-password?token=");
+    expect(allowed.token.length).toBeGreaterThan(10);
   });
 
   it("changes a password and revokes the other session", async () => {

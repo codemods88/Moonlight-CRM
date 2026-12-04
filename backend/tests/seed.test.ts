@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { readOnlyCopy } from "./helpers";
+import { getTestServer, readOnlyCopy } from "./helpers";
 
 let db: Database;
 let copy: ReturnType<typeof readOnlyCopy>;
@@ -17,7 +17,8 @@ function asDate(value: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-beforeAll(() => {
+beforeAll(async () => {
+  await getTestServer();
   copy = readOnlyCopy();
   db = new Database(copy.path, { readonly: true });
 });

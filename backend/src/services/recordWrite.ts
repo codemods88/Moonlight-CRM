@@ -1,4 +1,4 @@
-import { prisma } from "../lib/prisma";
+import { prisma, prismaUnscoped, workspaceContext } from "../lib/prisma";
 import { HttpError } from "../lib/http";
 
 export async function audit(
@@ -9,8 +9,14 @@ export async function audit(
   summary: string,
   metadata?: Record<string, unknown>,
 ) {
+  let workspaceId = workspaceContext.getStore()?.workspaceId ?? null;
+  if (!workspaceId && actorId) {
+    const actor = await prismaUnscoped.user.findUnique({ where: { id: actorId }, select: { workspaceId: true } });
+    workspaceId = actor?.workspaceId ?? null;
+  }
   await prisma.auditLog.create({
     data: {
+      workspaceId,
       actorId,
       action,
       entityType,

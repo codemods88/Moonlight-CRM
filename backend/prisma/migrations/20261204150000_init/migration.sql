@@ -1,6 +1,30 @@
 -- CreateTable
+CREATE TABLE "Workspace" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "name" TEXT NOT NULL,
+    "slug" TEXT NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL
+);
+
+-- CreateTable
+CREATE TABLE "WorkspaceInvite" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT NOT NULL,
+    "email" TEXT NOT NULL,
+    "role" TEXT NOT NULL DEFAULT 'member',
+    "token" TEXT NOT NULL,
+    "invitedById" TEXT,
+    "expiresAt" DATETIME NOT NULL,
+    "acceptedAt" DATETIME,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "WorkspaceInvite_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+-- CreateTable
 CREATE TABLE "User" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "email" TEXT NOT NULL,
     "emailVerified" BOOLEAN NOT NULL DEFAULT false,
@@ -9,11 +33,13 @@ CREATE TABLE "User" (
     "jobTitle" TEXT,
     "teamId" TEXT,
     "lastActiveAt" DATETIME,
+    "disabledAt" DATETIME,
     "isSeed" BOOLEAN NOT NULL DEFAULT false,
     "seedKey" TEXT,
     "seedDate" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "User_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "User_teamId_fkey" FOREIGN KEY ("teamId") REFERENCES "Team" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
@@ -61,15 +87,18 @@ CREATE TABLE "Verification" (
 -- CreateTable
 CREATE TABLE "Team" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "description" TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Team_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 -- CreateTable
 CREATE TABLE "Company" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "domain" TEXT NOT NULL,
     "phone" TEXT,
@@ -87,12 +116,14 @@ CREATE TABLE "Company" (
     "deletedAt" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Company_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Company_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
 -- CreateTable
 CREATE TABLE "Contact" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "firstName" TEXT NOT NULL,
     "lastName" TEXT NOT NULL,
     "email" TEXT NOT NULL,
@@ -105,6 +136,7 @@ CREATE TABLE "Contact" (
     "lifecycleStage" TEXT NOT NULL,
     "leadStatus" TEXT NOT NULL,
     "ownerId" TEXT NOT NULL,
+    "companyId" TEXT,
     "lastActivityAt" DATETIME,
     "isSeed" BOOLEAN NOT NULL DEFAULT false,
     "seedKey" TEXT,
@@ -113,7 +145,9 @@ CREATE TABLE "Contact" (
     "deletedAt" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
-    CONSTRAINT "Contact_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    CONSTRAINT "Contact_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT "Contact_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "Contact_companyId_fkey" FOREIGN KEY ("companyId") REFERENCES "Company" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 -- CreateTable
@@ -130,11 +164,13 @@ CREATE TABLE "ContactCompany" (
 -- CreateTable
 CREATE TABLE "Pipeline" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "objectType" TEXT NOT NULL,
     "isDefault" BOOLEAN NOT NULL DEFAULT false,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Pipeline_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 -- CreateTable
@@ -152,6 +188,7 @@ CREATE TABLE "PipelineStage" (
 -- CreateTable
 CREATE TABLE "Deal" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "amount" INTEGER NOT NULL,
     "pipelineId" TEXT NOT NULL,
@@ -162,6 +199,7 @@ CREATE TABLE "Deal" (
     "priority" TEXT NOT NULL,
     "ownerId" TEXT NOT NULL,
     "primaryContactId" TEXT NOT NULL,
+    "companyId" TEXT,
     "description" TEXT,
     "isSeed" BOOLEAN NOT NULL DEFAULT false,
     "seedKey" TEXT,
@@ -170,10 +208,12 @@ CREATE TABLE "Deal" (
     "deletedAt" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Deal_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Deal_pipelineId_fkey" FOREIGN KEY ("pipelineId") REFERENCES "Pipeline" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT "Deal_stageId_fkey" FOREIGN KEY ("stageId") REFERENCES "PipelineStage" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT "Deal_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
-    CONSTRAINT "Deal_primaryContactId_fkey" FOREIGN KEY ("primaryContactId") REFERENCES "Contact" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    CONSTRAINT "Deal_primaryContactId_fkey" FOREIGN KEY ("primaryContactId") REFERENCES "Contact" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT "Deal_companyId_fkey" FOREIGN KEY ("companyId") REFERENCES "Company" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 -- CreateTable
@@ -201,6 +241,7 @@ CREATE TABLE "DealCompany" (
 -- CreateTable
 CREATE TABLE "Ticket" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "description" TEXT,
     "status" TEXT NOT NULL,
@@ -209,6 +250,7 @@ CREATE TABLE "Ticket" (
     "source" TEXT NOT NULL,
     "category" TEXT NOT NULL,
     "primaryContactId" TEXT,
+    "companyId" TEXT,
     "closedAt" DATETIME,
     "isSeed" BOOLEAN NOT NULL DEFAULT false,
     "seedKey" TEXT,
@@ -217,8 +259,10 @@ CREATE TABLE "Ticket" (
     "deletedAt" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Ticket_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Ticket_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
-    CONSTRAINT "Ticket_primaryContactId_fkey" FOREIGN KEY ("primaryContactId") REFERENCES "Contact" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    CONSTRAINT "Ticket_primaryContactId_fkey" FOREIGN KEY ("primaryContactId") REFERENCES "Contact" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT "Ticket_companyId_fkey" FOREIGN KEY ("companyId") REFERENCES "Company" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 -- CreateTable
@@ -246,6 +290,7 @@ CREATE TABLE "TicketCompany" (
 -- CreateTable
 CREATE TABLE "Activity" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "type" TEXT NOT NULL,
     "title" TEXT NOT NULL,
     "body" TEXT,
@@ -262,6 +307,7 @@ CREATE TABLE "Activity" (
     "userModified" BOOLEAN NOT NULL DEFAULT false,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Activity_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Activity_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
@@ -290,14 +336,17 @@ CREATE TABLE "ActivityComment" (
 -- CreateTable
 CREATE TABLE "TaskQueue" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "description" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "TaskQueue_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 -- CreateTable
 CREATE TABLE "Task" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "title" TEXT NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'open',
     "dueDate" DATETIME NOT NULL,
@@ -316,6 +365,7 @@ CREATE TABLE "Task" (
     "userModified" BOOLEAN NOT NULL DEFAULT false,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Task_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Task_queueId_fkey" FOREIGN KEY ("queueId") REFERENCES "TaskQueue" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "Task_assigneeId_fkey" FOREIGN KEY ("assigneeId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "Task_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
@@ -325,6 +375,7 @@ CREATE TABLE "Task" (
 -- CreateTable
 CREATE TABLE "Conversation" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "subject" TEXT NOT NULL,
     "channel" TEXT NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'open',
@@ -338,6 +389,7 @@ CREATE TABLE "Conversation" (
     "userModified" BOOLEAN NOT NULL DEFAULT false,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Conversation_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Conversation_assigneeId_fkey" FOREIGN KEY ("assigneeId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT "Conversation_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
@@ -345,6 +397,7 @@ CREATE TABLE "Conversation" (
 -- CreateTable
 CREATE TABLE "Message" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "conversationId" TEXT NOT NULL,
     "direction" TEXT NOT NULL,
     "kind" TEXT NOT NULL DEFAULT 'email',
@@ -355,6 +408,7 @@ CREATE TABLE "Message" (
     "seedKey" TEXT,
     "seedDate" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Message_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Message_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "Conversation" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Message_authorId_fkey" FOREIGN KEY ("authorId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
@@ -362,6 +416,7 @@ CREATE TABLE "Message" (
 -- CreateTable
 CREATE TABLE "Sequence" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "description" TEXT,
     "status" TEXT NOT NULL DEFAULT 'active',
@@ -372,6 +427,7 @@ CREATE TABLE "Sequence" (
     "seedDate" DATETIME,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "Sequence_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Sequence_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
@@ -393,6 +449,7 @@ CREATE TABLE "SequenceStep" (
 -- CreateTable
 CREATE TABLE "Enrollment" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "sequenceId" TEXT NOT NULL,
     "contactId" TEXT NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'active',
@@ -403,6 +460,7 @@ CREATE TABLE "Enrollment" (
     "seedKey" TEXT,
     "seedDate" DATETIME,
     "userModified" BOOLEAN NOT NULL DEFAULT false,
+    CONSTRAINT "Enrollment_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Enrollment_sequenceId_fkey" FOREIGN KEY ("sequenceId") REFERENCES "Sequence" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Enrollment_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
@@ -410,6 +468,7 @@ CREATE TABLE "Enrollment" (
 -- CreateTable
 CREATE TABLE "EmailTemplate" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "subject" TEXT NOT NULL,
     "body" TEXT NOT NULL,
@@ -419,12 +478,14 @@ CREATE TABLE "EmailTemplate" (
     "seedKey" TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "EmailTemplate_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "EmailTemplate_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 -- CreateTable
 CREATE TABLE "SavedView" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "objectType" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "filters" TEXT NOT NULL DEFAULT '[]',
@@ -438,12 +499,14 @@ CREATE TABLE "SavedView" (
     "seedKey" TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
+    CONSTRAINT "SavedView_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "SavedView_ownerId_fkey" FOREIGN KEY ("ownerId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 -- CreateTable
 CREATE TABLE "Import" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "name" TEXT NOT NULL,
     "objectType" TEXT NOT NULL,
     "fileName" TEXT,
@@ -456,6 +519,7 @@ CREATE TABLE "Import" (
     "isSeed" BOOLEAN NOT NULL DEFAULT false,
     "seedKey" TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Import_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Import_importedById_fkey" FOREIGN KEY ("importedById") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
@@ -472,34 +536,56 @@ CREATE TABLE "ImportRowError" (
 -- CreateTable
 CREATE TABLE "Notification" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "userId" TEXT NOT NULL,
     "type" TEXT NOT NULL,
     "title" TEXT NOT NULL,
     "body" TEXT,
     "link" TEXT,
+    "dedupeKey" TEXT,
     "read" BOOLEAN NOT NULL DEFAULT false,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "Notification_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "Notification_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 -- CreateTable
 CREATE TABLE "AuditLog" (
     "id" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT,
     "actorId" TEXT,
     "action" TEXT NOT NULL,
     "entityType" TEXT NOT NULL,
     "entityId" TEXT,
     "summary" TEXT NOT NULL,
+    "metadata" TEXT,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "AuditLog_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "AuditLog_actorId_fkey" FOREIGN KEY ("actorId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
 
 -- CreateTable
 CREATE TABLE "AppSetting" (
-    "key" TEXT NOT NULL PRIMARY KEY,
+    "workspaceId" TEXT NOT NULL,
+    "key" TEXT NOT NULL,
     "value" TEXT NOT NULL,
-    "updatedAt" DATETIME NOT NULL
+    "updatedAt" DATETIME NOT NULL,
+
+    PRIMARY KEY ("workspaceId", "key"),
+    CONSTRAINT "AppSetting_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+-- CreateIndex
+CREATE UNIQUE INDEX "Workspace_slug_key" ON "Workspace"("slug");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "WorkspaceInvite_token_key" ON "WorkspaceInvite"("token");
+
+-- CreateIndex
+CREATE INDEX "WorkspaceInvite_workspaceId_idx" ON "WorkspaceInvite"("workspaceId");
+
+-- CreateIndex
+CREATE INDEX "WorkspaceInvite_email_idx" ON "WorkspaceInvite"("email");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
@@ -509,6 +595,9 @@ CREATE UNIQUE INDEX "User_seedKey_key" ON "User"("seedKey");
 
 -- CreateIndex
 CREATE INDEX "User_teamId_idx" ON "User"("teamId");
+
+-- CreateIndex
+CREATE INDEX "User_workspaceId_idx" ON "User"("workspaceId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Session_token_key" ON "Session"("token");
@@ -523,7 +612,10 @@ CREATE INDEX "Account_userId_idx" ON "Account"("userId");
 CREATE INDEX "Verification_identifier_idx" ON "Verification"("identifier");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Team_name_key" ON "Team"("name");
+CREATE INDEX "Team_workspaceId_idx" ON "Team"("workspaceId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "Team_workspaceId_name_key" ON "Team"("workspaceId", "name");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Company_seedKey_key" ON "Company"("seedKey");
@@ -541,10 +633,16 @@ CREATE INDEX "Company_city_idx" ON "Company"("city");
 CREATE INDEX "Company_deletedAt_idx" ON "Company"("deletedAt");
 
 -- CreateIndex
+CREATE INDEX "Company_workspaceId_idx" ON "Company"("workspaceId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Contact_seedKey_key" ON "Contact"("seedKey");
 
 -- CreateIndex
 CREATE INDEX "Contact_ownerId_idx" ON "Contact"("ownerId");
+
+-- CreateIndex
+CREATE INDEX "Contact_companyId_idx" ON "Contact"("companyId");
 
 -- CreateIndex
 CREATE INDEX "Contact_email_idx" ON "Contact"("email");
@@ -562,13 +660,16 @@ CREATE INDEX "Contact_leadStatus_idx" ON "Contact"("leadStatus");
 CREATE INDEX "Contact_deletedAt_idx" ON "Contact"("deletedAt");
 
 -- CreateIndex
+CREATE INDEX "Contact_workspaceId_idx" ON "Contact"("workspaceId");
+
+-- CreateIndex
 CREATE INDEX "ContactCompany_companyId_idx" ON "ContactCompany"("companyId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ContactCompany_contactId_companyId_key" ON "ContactCompany"("contactId", "companyId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Pipeline_name_key" ON "Pipeline"("name");
+CREATE INDEX "Pipeline_workspaceId_idx" ON "Pipeline"("workspaceId");
 
 -- CreateIndex
 CREATE INDEX "PipelineStage_pipelineId_idx" ON "PipelineStage"("pipelineId");
@@ -589,10 +690,16 @@ CREATE INDEX "Deal_stageId_idx" ON "Deal"("stageId");
 CREATE INDEX "Deal_pipelineId_idx" ON "Deal"("pipelineId");
 
 -- CreateIndex
+CREATE INDEX "Deal_companyId_idx" ON "Deal"("companyId");
+
+-- CreateIndex
 CREATE INDEX "Deal_closeDate_idx" ON "Deal"("closeDate");
 
 -- CreateIndex
 CREATE INDEX "Deal_deletedAt_idx" ON "Deal"("deletedAt");
+
+-- CreateIndex
+CREATE INDEX "Deal_workspaceId_idx" ON "Deal"("workspaceId");
 
 -- CreateIndex
 CREATE INDEX "DealContact_contactId_idx" ON "DealContact"("contactId");
@@ -619,7 +726,13 @@ CREATE INDEX "Ticket_status_idx" ON "Ticket"("status");
 CREATE INDEX "Ticket_priority_idx" ON "Ticket"("priority");
 
 -- CreateIndex
+CREATE INDEX "Ticket_companyId_idx" ON "Ticket"("companyId");
+
+-- CreateIndex
 CREATE INDEX "Ticket_deletedAt_idx" ON "Ticket"("deletedAt");
+
+-- CreateIndex
+CREATE INDEX "Ticket_workspaceId_idx" ON "Ticket"("workspaceId");
 
 -- CreateIndex
 CREATE INDEX "TicketContact_contactId_idx" ON "TicketContact"("contactId");
@@ -646,6 +759,9 @@ CREATE INDEX "Activity_type_idx" ON "Activity"("type");
 CREATE INDEX "Activity_ownerId_idx" ON "Activity"("ownerId");
 
 -- CreateIndex
+CREATE INDEX "Activity_workspaceId_idx" ON "Activity"("workspaceId");
+
+-- CreateIndex
 CREATE INDEX "ActivityAssociation_recordType_recordId_idx" ON "ActivityAssociation"("recordType", "recordId");
 
 -- CreateIndex
@@ -655,7 +771,7 @@ CREATE UNIQUE INDEX "ActivityAssociation_activityId_recordType_recordId_key" ON 
 CREATE INDEX "ActivityComment_activityId_idx" ON "ActivityComment"("activityId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "TaskQueue_name_key" ON "TaskQueue"("name");
+CREATE INDEX "TaskQueue_workspaceId_idx" ON "TaskQueue"("workspaceId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Task_seedKey_key" ON "Task"("seedKey");
@@ -673,6 +789,9 @@ CREATE INDEX "Task_dueDate_idx" ON "Task"("dueDate");
 CREATE INDEX "Task_contactId_idx" ON "Task"("contactId");
 
 -- CreateIndex
+CREATE INDEX "Task_workspaceId_idx" ON "Task"("workspaceId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Conversation_seedKey_key" ON "Conversation"("seedKey");
 
 -- CreateIndex
@@ -685,16 +804,25 @@ CREATE INDEX "Conversation_status_idx" ON "Conversation"("status");
 CREATE INDEX "Conversation_lastMessageAt_idx" ON "Conversation"("lastMessageAt");
 
 -- CreateIndex
+CREATE INDEX "Conversation_workspaceId_idx" ON "Conversation"("workspaceId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Message_seedKey_key" ON "Message"("seedKey");
 
 -- CreateIndex
 CREATE INDEX "Message_conversationId_idx" ON "Message"("conversationId");
 
 -- CreateIndex
+CREATE INDEX "Message_workspaceId_idx" ON "Message"("workspaceId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Sequence_seedKey_key" ON "Sequence"("seedKey");
 
 -- CreateIndex
 CREATE INDEX "Sequence_ownerId_idx" ON "Sequence"("ownerId");
+
+-- CreateIndex
+CREATE INDEX "Sequence_workspaceId_idx" ON "Sequence"("workspaceId");
 
 -- CreateIndex
 CREATE INDEX "SequenceStep_sequenceId_idx" ON "SequenceStep"("sequenceId");
@@ -712,10 +840,16 @@ CREATE INDEX "Enrollment_sequenceId_idx" ON "Enrollment"("sequenceId");
 CREATE INDEX "Enrollment_contactId_idx" ON "Enrollment"("contactId");
 
 -- CreateIndex
+CREATE INDEX "Enrollment_workspaceId_idx" ON "Enrollment"("workspaceId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Enrollment_sequenceId_contactId_key" ON "Enrollment"("sequenceId", "contactId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EmailTemplate_seedKey_key" ON "EmailTemplate"("seedKey");
+
+-- CreateIndex
+CREATE INDEX "EmailTemplate_workspaceId_idx" ON "EmailTemplate"("workspaceId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "SavedView_seedKey_key" ON "SavedView"("seedKey");
@@ -724,16 +858,34 @@ CREATE UNIQUE INDEX "SavedView_seedKey_key" ON "SavedView"("seedKey");
 CREATE INDEX "SavedView_objectType_idx" ON "SavedView"("objectType");
 
 -- CreateIndex
+CREATE INDEX "SavedView_workspaceId_idx" ON "SavedView"("workspaceId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Import_seedKey_key" ON "Import"("seedKey");
 
 -- CreateIndex
 CREATE INDEX "Import_objectType_idx" ON "Import"("objectType");
 
 -- CreateIndex
+CREATE INDEX "Import_workspaceId_idx" ON "Import"("workspaceId");
+
+-- CreateIndex
 CREATE INDEX "ImportRowError_importId_idx" ON "ImportRowError"("importId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "Notification_dedupeKey_key" ON "Notification"("dedupeKey");
 
 -- CreateIndex
 CREATE INDEX "Notification_userId_idx" ON "Notification"("userId");
 
 -- CreateIndex
+CREATE INDEX "Notification_workspaceId_idx" ON "Notification"("workspaceId");
+
+-- CreateIndex
 CREATE INDEX "AuditLog_createdAt_idx" ON "AuditLog"("createdAt");
+
+-- CreateIndex
+CREATE INDEX "AuditLog_action_idx" ON "AuditLog"("action");
+
+-- CreateIndex
+CREATE INDEX "AuditLog_workspaceId_idx" ON "AuditLog"("workspaceId");

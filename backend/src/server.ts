@@ -3,8 +3,8 @@ import { prisma } from "./lib/prisma";
 import { handleRouteError } from "./lib/http";
 import { handleAuthRequest } from "./lib/authHandler";
 import api from "./routes";
-import { seedIfEmpty } from "./seed";
-import { scheduleDateShift, shiftSeedDates } from "./services/dateShift";
+import { startSequenceScheduler } from "./services/sequenceScheduler";
+import { activeSchemaPath } from "./lib/database";
 
 async function ensureSchema() {
   try {
@@ -12,7 +12,7 @@ async function ensureSchema() {
     return;
   } catch {
     console.log("[db] schema missing — applying Prisma migrations");
-    const proc = Bun.spawn(["bunx", "prisma", "migrate", "deploy", "--schema", "backend/prisma/schema.prisma"], {
+    const proc = Bun.spawn(["bunx", "prisma", "migrate", "deploy", "--schema", activeSchemaPath()], {
       stdout: "inherit",
       stderr: "inherit",
     });
@@ -24,19 +24,46 @@ async function ensureSchema() {
 export async function startServer() {
   await ensureSchema();
 
-  const seeded = await seedIfEmpty();
-  if (seeded) {
-    console.log(
-      `[seed] created demo portal with ${seeded.counts.contacts} contacts, ${seeded.counts.deals} deals, ${seeded.counts.activities} activities`,
-    );
-  }
-  const shift = await shiftSeedDates();
-  if (shift.days > 0) {
-    console.log(`[seed] shifted demo dates by ${shift.days} day(s)`);
-  }
-  scheduleDateShift();
-
   const app = new Hono();
+
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    c.header("Cross-Origin-Opener-Policy", "same-origin");
+    if (process.env.NODE_ENV === "production") {
+      c.header(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+      );
+    }
+  });
+
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (!["GET", "HEAD", "OPTIONS"].includes(method) && !c.req.path.startsWith("/api/auth/")) {
+      const origin = c.req.header("origin");
+      const site = c.req.header("sec-fetch-site");
+      const allowed = new Set(
+        [process.env.APP_ORIGIN, process.env.BETTER_AUTH_URL]
+          .filter(Boolean)
+          .map((value) => String(value).replace(/\/+$/, "")),
+      );
+      const host = c.req.header("host");
+      if (host) {
+        // A TLS-terminating proxy may forward the public Host without an
+        // x-forwarded-proto header. Both schemes for that same host are safe.
+        allowed.add(`http://${host}`);
+        allowed.add(`https://${host}`);
+      }
+      if (site === "cross-site" || (origin && !allowed.has(origin.replace(/\/+$/, "")))) {
+        return c.json({ error: "Request origin is not allowed." }, 403);
+      }
+    }
+    await next();
+  });
 
   app.use("*", async (c, next) => {
     const supplied = c.req.header("x-request-id");
@@ -77,6 +104,24 @@ export async function startServer() {
 
   app.route("/api", api);
 
+  app.get("*", async (c) => {
+    if (c.req.path.startsWith("/api/")) return c.json({ error: "Not found" }, 404);
+    let requested = c.req.path === "/" ? "/index.html" : c.req.path;
+    try {
+      requested = decodeURIComponent(requested);
+    } catch {
+      return c.json({ error: "Not found" }, 404);
+    }
+    if (requested.includes("..") || requested.includes("\\") || requested.includes("\0")) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    const candidate = Bun.file(`${process.cwd()}/dist${requested}`);
+    if (await candidate.exists()) return new Response(candidate);
+    const index = Bun.file(`${process.cwd()}/dist/index.html`);
+    if (await index.exists()) return new Response(index);
+    return c.json({ error: "Not found" }, 404);
+  });
+
   app.notFound((c) => c.json({ error: "Not found" }, 404));
   app.onError((error, c) => handleRouteError(c, error));
 
@@ -87,6 +132,7 @@ export async function startServer() {
     fetch: app.fetch,
     maxRequestBodySize: 32 * 1024 * 1024,
   });
+  startSequenceScheduler();
   console.log(`[api] Moonlight CRM API listening on http://0.0.0.0:${port}`);
   return server;
 }

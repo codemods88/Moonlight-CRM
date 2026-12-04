@@ -7,24 +7,21 @@ import { useAuth } from "../lib/auth";
 import { useTitle } from "../lib/hooks";
 import { useToast } from "../lib/toast";
 
-const DEMO_EMAIL = "dana.whitfield@brightwavesolar.example";
-const DEMO_PASSWORD = "hubspot-demo";
-
 export default function LoginPage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   useTitle("Log in");
 
-  const [email, setEmail] = useState(DEMO_EMAIL);
-  const [password, setPassword] = useState(DEMO_PASSWORD);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [forgot, setForgot] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  if (user) return <Navigate to="/contacts" replace />;
+  if (user?.workspace) return <Navigate to="/contacts" replace />;
 
   const submit = async (nextEmail = email, nextPassword = password) => {
     setError(null);
@@ -111,7 +108,7 @@ export default function LoginPage() {
 
           {forgot ? (
             <div className="inline-note" role="note">
-              Ask a portal administrator to issue a one-time reset link from Settings → Users. This demo never sends email.
+              Ask a workspace administrator to issue a one-time reset link from Settings → Users.
             </div>
           ) : null}
 
@@ -130,38 +127,7 @@ export default function LoginPage() {
           New to Moonlight CRM? <Link to="/signup">Create an account</Link>
         </div>
 
-        <div className="login-demo">
-          <h4>Demo portal: Brightwave Solar</h4>
-          <p className="muted" style={{ marginBottom: 8 }}>
-            Sample data for a fictional solar installation company.
-          </p>
-          <div className="small">
-            <div>
-              Email: <span className="login-demo-code">{DEMO_EMAIL}</span>
-            </div>
-            <div>
-              Password: <span className="login-demo-code">{DEMO_PASSWORD}</span>
-            </div>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            style={{ marginTop: 12, width: "100%" }}
-            onClick={() => {
-              setEmail(DEMO_EMAIL);
-              setPassword(DEMO_PASSWORD);
-              void submit(DEMO_EMAIL, DEMO_PASSWORD);
-            }}
-            loading={loading}
-          >
-            Log in as Dana Whitfield
-          </Button>
-        </div>
-
-        <div className="login-footer">
-          Moonlight CRM is an independent demonstration inspired by modern CRM workflows. It is not affiliated with
-          HubSpot. Emails are logged to the timeline and never delivered.
-        </div>
+        <div className="login-footer">Moonlight CRM · secure workspace access</div>
       </div>
     </div>
   );

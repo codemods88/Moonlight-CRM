@@ -364,7 +364,7 @@ export function TopNav() {
               </div>
               <div className="popover-footer">
                 <div className="tiny muted">
-                  Moonlight CRM is an independent demo. Emails and sequences are logged, never delivered.
+                  Emails and sequences are recorded in the workspace outbox, never delivered.
                 </div>
               </div>
             </div>
@@ -465,9 +465,9 @@ export function TopNav() {
               </div>
               <div className="account-demo">
                 <div className="strong" style={{ fontSize: 12 }}>
-                  Brightwave Solar
+                  {user.workspace?.name ?? "Workspace"}
                 </div>
-                Demo portal for a fictional solar installation company.
+                Your isolated CRM workspace.
               </div>
               <div style={{ padding: 6 }}>
                 <Link to="/settings" className="menu-item" onClick={close}>

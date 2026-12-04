@@ -1,6 +1,6 @@
 import { hashPassword } from "better-auth/crypto";
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../lib/prisma";
+import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { TEAMS, TASK_QUEUES } from "./dataset";
 import {
   CONVERSATION_SUBJECTS,
@@ -100,11 +100,10 @@ async function ensureUsers(seedDate: Date): Promise<{ users: SeedUser[]; teamIds
   const teamIds: Record<string, string> = {};
   for (const [index, team] of TEAMS.entries()) {
     const id = `seed_team_${pad(index + 1, 2)}`;
-    const saved = await prisma.team.upsert({
-      where: { name: team.name },
-      create: { id, name: team.name, description: team.description },
-      update: { description: team.description },
-    });
+    const existing = await prisma.team.findFirst({ where: { name: team.name } });
+    const saved = existing
+      ? await prisma.team.update({ where: { id: existing.id }, data: { description: team.description } })
+      : await prisma.team.create({ data: { id, name: team.name, description: team.description } });
     teamIds[team.name] = saved.id;
   }
 
@@ -189,6 +188,9 @@ async function clearDemoData() {
   await prisma.pipelineStage.deleteMany();
   await prisma.pipeline.deleteMany();
   await prisma.appSetting.deleteMany();
+  await prisma.emailOutbox.deleteMany();
+  await prisma.sequenceRun.deleteMany();
+  await prisma.customField.deleteMany();
 
   // Seed users are recreated. Any account the operator created is preserved,
   // including the currently authenticated administrator.
@@ -197,7 +199,20 @@ async function clearDemoData() {
   });
 }
 
-export async function seedDatabase(options: { reset?: boolean } = {}): Promise<SeedResult> {
+async function ensureDemoWorkspace() {
+  const existing = await prismaUnscoped.workspace.findFirst({ where: { slug: "brightwave-solar" } });
+  if (existing) return existing;
+  return prismaUnscoped.workspace.create({ data: { name: "Brightwave Solar", slug: "brightwave-solar" } });
+}
+
+export async function seedDatabase(options: { reset?: boolean; workspaceId?: string } = {}): Promise<SeedResult> {
+  const workspace = options.workspaceId
+    ? { id: options.workspaceId }
+    : await ensureDemoWorkspace();
+  return runWithWorkspace(workspace.id, () => seedDatabaseInWorkspace(workspace.id, options));
+}
+
+async function seedDatabaseInWorkspace(workspaceId: string, options: { reset?: boolean } = {}): Promise<SeedResult> {
   if (options.reset) {
     await clearDemoData();
   }
@@ -655,9 +670,9 @@ export async function seedDatabase(options: { reset?: boolean } = {}): Promise<S
 
   await prisma.appSetting.createMany({
     data: [
-      { key: "seed.date", value: seedDate.toISOString() },
-      { key: "seed.version", value: SEED_VERSION },
-      { key: "seed.lastShift", value: seedDate.toISOString() },
+      { workspaceId, key: "seed.date", value: seedDate.toISOString() },
+      { workspaceId, key: "seed.version", value: SEED_VERSION },
+      { workspaceId, key: "seed.lastShift", value: seedDate.toISOString() },
     ],
   });
 

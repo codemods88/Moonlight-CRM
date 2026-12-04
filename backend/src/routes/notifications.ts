@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
+import { publishWorkspaceEvent } from "../lib/events";
 
 const notifications = new Hono();
 
@@ -41,6 +42,9 @@ notifications.get("/notifications", async (c) => {
             dedupeKey: `overdue:${task.id}`,
           },
           update: {},
+        }).then((notification) => {
+          if (user.workspaceId) publishWorkspaceEvent(user.workspaceId, "notification", { id: notification.id });
+          return notification;
         });
       }),
     );

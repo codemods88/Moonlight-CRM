@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureAuthSecret } from "../src/lib/authSecret";
@@ -12,22 +12,44 @@ type TestServer = {
 
 let state: TestServer | null = null;
 
+async function migrateTestDatabase(dbPath: string): Promise<void> {
+  const root = join(import.meta.dir, "..", "..");
+  const proc = Bun.spawn(
+    [process.execPath, "scripts/prisma-cli.ts", "migrate", "deploy", "--schema", "backend/prisma/schema.prisma"],
+    {
+      cwd: root,
+      env: { ...process.env, DATABASE_URL: `file:${dbPath}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+  if (exitCode !== 0) throw new Error(`Could not migrate the test database: ${stderr}`);
+}
+
 /**
- * Boots the real API against a throwaway copy of the demo database.
- * The tracked dev.db is never opened for writing by the test suite.
+ * Boots the real API against a throwaway database created from the committed
+ * migrations and seeded explicitly with the deterministic test fixture. Local
+ * development data and uncommitted browser workspaces cannot affect tests.
  */
 export async function getTestServer(): Promise<TestServer> {
   if (state) return state;
-  const tempDir = mkdtempSync(join(tmpdir(), "moonlight-tests-"));
-  const dbPath = join(tempDir, "test.db");
-  copyFileSync(join(import.meta.dir, "..", "prisma", "dev.db"), dbPath);
+  const prepared = (globalThis as typeof globalThis & { __moonlightTestDb?: { dbPath: string; tempDir: string } })
+    .__moonlightTestDb;
+  const tempDir = prepared?.tempDir ?? mkdtempSync(join(tmpdir(), "moonlight-tests-"));
+  const dbPath = prepared?.dbPath ?? join(tempDir, "test.db");
+  if (!prepared) await migrateTestDatabase(dbPath);
 
   process.env.DATABASE_URL = `file:${dbPath}`;
+  process.env.DATABASE_PROVIDER = "sqlite";
   process.env.BETTER_AUTH_URL = "http://localhost:3000";
   // Better Auth relaxes CSRF/origin checks under NODE_ENV=test; use the real behaviour.
   process.env.NODE_ENV = "development";
   process.env.API_PORT = "0";
   ensureAuthSecret();
+
+  const { seedDatabase } = await import("../src/seed");
+  await seedDatabase({ reset: true });
 
   const { startServer } = await import("../src/server");
   const server = await startServer();
@@ -97,10 +119,14 @@ export function filtersParam(filters: { field: string; op: string; value: string
   return encodeURIComponent(JSON.stringify(filters));
 }
 
-/** Copies the demo database to a read-only temp location for direct SQL inspection. */
+/** Copies the seeded test database and its WAL sidecars for direct SQL inspection. */
 export function readOnlyCopy() {
+  if (!state) throw new Error("Call getTestServer() before readOnlyCopy().");
   const dir = mkdtempSync(join(tmpdir(), "moonlight-seed-"));
   const path = join(dir, "seed.db");
-  copyFileSync(join(import.meta.dir, "..", "prisma", "dev.db"), path);
+  copyFileSync(state.dbPath, path);
+  for (const suffix of ["-wal", "-shm"]) {
+    if (existsSync(`${state.dbPath}${suffix}`)) copyFileSync(`${state.dbPath}${suffix}`, `${path}${suffix}`);
+  }
   return { path, dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }

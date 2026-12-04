@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   Building2,
   Copy,
-  Database,
   Download,
   GitBranch,
   KeyRound,
@@ -13,6 +12,8 @@ import {
   Save,
   Settings,
   ShieldAlert,
+  SlidersHorizontal,
+  Mail,
   Trash2,
   Users,
 } from "lucide-react";
@@ -32,8 +33,9 @@ import { api, qs } from "../lib/api";
 import { useApi, useDebounced, useTitle } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../lib/toast";
-import { formatDate, formatDateTime } from "../lib/format";
+import { formatDateTime } from "../lib/format";
 import type { Pipeline, Stage } from "../types";
+import { CustomFieldsSection, OutboxSection, TrashSection } from "../components/settings/WorkspaceTools";
 
 type SettingsUser = {
   id: string;
@@ -53,7 +55,16 @@ type SettingsData = {
   pipelines: Pipeline[];
   counts: { contacts: number; companies: number; deals: number; tickets: number };
   canManage?: boolean;
-  demo: { description: string; seedDate: string | null; seedVersion: string | null };
+  workspace: { id: string; name: string; slug: string; teamScoping: boolean } | null;
+};
+
+type WorkspaceInvite = {
+  id: string;
+  email: string;
+  role: string;
+  token: string;
+  expiresAt: string;
+  createdAt: string;
 };
 
 type AuditEntry = {
@@ -71,7 +82,10 @@ const SECTIONS = [
   { key: "users", label: "Users & Teams", icon: <Users size={15} strokeWidth={1.75} /> },
   { key: "teams", label: "Teams", icon: <Building2 size={15} strokeWidth={1.75} /> },
   { key: "pipelines", label: "Deal pipelines", icon: <GitBranch size={15} strokeWidth={1.75} /> },
-  { key: "demo", label: "Demo data", icon: <Database size={15} strokeWidth={1.75} /> },
+  { key: "workspace", label: "Workspace & access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
+  { key: "fields", label: "Custom fields", icon: <SlidersHorizontal size={15} strokeWidth={1.75} /> },
+  { key: "outbox", label: "Email outbox", icon: <Mail size={15} strokeWidth={1.75} /> },
+  { key: "trash", label: "Trash", icon: <Trash2 size={15} strokeWidth={1.75} /> },
 ];
 
 function roleLabel(role: string) {
@@ -87,9 +101,13 @@ export default function SettingsPage() {
   const toast = useToast();
   const [section, setSection] = useState("users");
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
-  const [resetOpen, setResetOpen] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [resetResult, setResetResult] = useState<{ counts: Record<string, number>; seedDate: string } | null>(null);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState("member");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [scopeBusy, setScopeBusy] = useState(false);
+  const [teamName, setTeamName] = useState("");
+  const [teamDescription, setTeamDescription] = useState("");
+  const [teamBusy, setTeamBusy] = useState(false);
   const isAdmin = currentUser?.role === "super_admin" || currentUser?.role === "admin";
   const [auditQuery, setAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState("");
@@ -98,14 +116,21 @@ export default function SettingsPage() {
   const debouncedAuditAction = useDebounced(auditAction, 300);
   const auditParams = { q: debouncedAuditQuery, action: debouncedAuditAction, page: auditPage, pageSize: 25 };
   const audit = useApi<AuditData>(isAdmin ? `/settings/audit${qs(auditParams)}` : null);
+  const invites = useApi<{ invites: WorkspaceInvite[] }>(isAdmin ? "/workspaces/invites" : null);
   const [deleteTarget, setDeleteTarget] = useState<SettingsUser | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [resetLink, setResetLink] = useState<{ name: string; email: string; url: string } | null>(null);
+  const [resetLinkOpener, setResetLinkOpener] = useState<HTMLElement | null>(null);
   const [resetLinkLoading, setResetLinkLoading] = useState<string | null>(null);
 
   useEffect(() => {
-    const hash = window.location.hash.replace("#", "");
-    if (SECTIONS.some((item) => item.key === hash)) setSection(hash);
+    const applyHash = () => {
+      const hash = window.location.hash.replace("#", "");
+      if (SECTIONS.some((item) => item.key === hash)) setSection(hash);
+    };
+    applyHash();
+    window.addEventListener("hashchange", applyHash);
+    return () => window.removeEventListener("hashchange", applyHash);
   }, []);
 
   const changeSection = (key: string) => {
@@ -152,6 +177,7 @@ export default function SettingsPage() {
   };
 
   const createResetLink = async (user: SettingsUser) => {
+    setResetLinkOpener(document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setResetLinkLoading(user.id);
     try {
       const result = await api.post<{ url: string; email: string }>(`/account/reset-link/${user.id}`, {});
@@ -198,18 +224,72 @@ export default function SettingsPage() {
     }
   };
 
-  const resetDemo = async () => {
-    setResetting(true);
+  const setTeamScoping = async (teamScoping: boolean) => {
+    setScopeBusy(true);
     try {
-      const result = await api.post<{ counts: Record<string, number>; seedDate: string }>("/settings/reset-demo", {});
-      setResetResult({ counts: result.counts, seedDate: result.seedDate });
-      setResetOpen(false);
-      toast.success("Demo data recreated. Reloading the portal…");
-      window.setTimeout(() => window.location.reload(), 1800);
+      await api.patch("/settings/workspace", { teamScoping });
+      toast.success(teamScoping ? "Team record scoping enabled." : "Team record scoping disabled.");
+      reload();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not reset the demo data.");
+      toast.error(err instanceof Error ? err.message : "Could not update workspace settings.");
     } finally {
-      setResetting(false);
+      setScopeBusy(false);
+    }
+  };
+
+  const createTeam = async () => {
+    if (teamName.trim().length < 2) {
+      toast.error("Enter a team name.");
+      return;
+    }
+    setTeamBusy(true);
+    try {
+      await api.post("/settings/teams", {
+        name: teamName.trim(),
+        description: teamDescription.trim() || null,
+      });
+      setTeamName("");
+      setTeamDescription("");
+      toast.success("Team created.");
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create the team.");
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  const createInvite = async () => {
+    setInviteBusy(true);
+    try {
+      await api.post("/workspaces/invites", { email: inviteEmail.trim(), role: inviteRole });
+      setInviteEmail("");
+      toast.success("Invitation created.");
+      invites.reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create the invitation.");
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const revokeInvite = async (invite: WorkspaceInvite) => {
+    try {
+      await api.del(`/workspaces/invites/${invite.id}`);
+      toast.success("Invitation revoked.");
+      invites.reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not revoke the invitation.");
+    }
+  };
+
+  const copyInvite = async (invite: WorkspaceInvite) => {
+    const url = `${window.location.origin}/signup?invite=${invite.token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Invitation link copied.");
+    } catch {
+      toast.error("Copy failed. Select the link and copy it manually.");
     }
   };
 
@@ -270,9 +350,9 @@ export default function SettingsPage() {
               <div className="row-between" style={{ marginBottom: 4 }}>
                 <div>
                   <h2 className="section-title">Users &amp; Teams</h2>
-                  <p className="small muted">Roles and team membership for the Brightwave Solar portal.</p>
+                  <p className="small muted">Roles and team membership for your workspace.</p>
                 </div>
-                <Badge tone="neutral">{data.users.length} users</Badge>
+                <Badge tone="neutral">{data.users.length} {data.users.length === 1 ? "user" : "users"}</Badge>
               </div>
               {data.users.map((user) => (
                 <div className="user-row" key={user.id} style={{ flexWrap: "wrap" }}>
@@ -372,6 +452,32 @@ export default function SettingsPage() {
               <p className="small muted" style={{ marginBottom: 14 }}>
                 Teams group users for ownership, reporting and routing.
               </p>
+              {isAdmin ? (
+                <div className="inline" style={{ gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+                  <TextInput
+                    value={teamName}
+                    placeholder="Team name"
+                    aria-label="New team name"
+                    style={{ minWidth: 200, flex: 1 }}
+                    onChange={(event) => setTeamName(event.target.value)}
+                  />
+                  <TextInput
+                    value={teamDescription}
+                    placeholder="Description (optional)"
+                    aria-label="New team description"
+                    style={{ minWidth: 220, flex: 1 }}
+                    onChange={(event) => setTeamDescription(event.target.value)}
+                  />
+                  <Button variant="primary" icon={<Plus size={14} />} loading={teamBusy} onClick={() => void createTeam()}>
+                    Create team
+                  </Button>
+                </div>
+              ) : null}
+              {!data.teams.length ? (
+                <div className="small muted" style={{ marginBottom: 14 }}>
+                  No teams yet. Create one, then assign members from Users &amp; Teams.
+                </div>
+              ) : null}
               <div className="report-grid">
                 {data.teams.map((team) => {
                   const members = data.users.filter((user) => user.team?.id === team.id);
@@ -379,7 +485,7 @@ export default function SettingsPage() {
                     <div key={team.id} className="card card-pad">
                       <div className="row-between">
                         <div className="strong">{team.name}</div>
-                        <Badge tone="info">{members.length} members</Badge>
+                        <Badge tone="info">{members.length} {members.length === 1 ? "member" : "members"}</Badge>
                       </div>
                       <p className="small muted" style={{ marginTop: 4 }}>
                         {team.description ?? "No description."}
@@ -414,65 +520,120 @@ export default function SettingsPage() {
             </div>
           ) : null}
 
-          {section === "demo" ? (
-            <div className="settings-card">
-              <h2 className="section-title">Demo data</h2>
-              <div className="info-box" style={{ marginTop: 10 }}>
-                This portal is filled with fictional sample data for Brightwave Solar.
+          {section === "fields" ? <CustomFieldsSection isAdmin={isAdmin} /> : null}
+          {section === "outbox" ? <OutboxSection isAdmin={isAdmin} /> : null}
+          {section === "trash" ? <TrashSection isAdmin={isAdmin} /> : null}
+
+          {section === "workspace" ? (
+            <div className="stack gap-16">
+              <div className="settings-card">
+                <div className="row-between">
+                  <div>
+                    <h2 className="section-title">Workspace</h2>
+                    <p className="small muted">This company has its own isolated CRM data and users.</p>
+                  </div>
+                  <Badge tone="info">{data.workspace?.name ?? "Workspace"}</Badge>
+                </div>
+                <div className="detail-grid" style={{ marginTop: 16 }}>
+                  <div>
+                    <div className="detail-item-label">Workspace name</div>
+                    <div className="detail-item-value">{data.workspace?.name ?? "--"}</div>
+                  </div>
+                  <div>
+                    <div className="detail-item-label">Workspace slug</div>
+                    <div className="detail-item-value">{data.workspace?.slug ?? "--"}</div>
+                  </div>
+                  <div>
+                    <div className="detail-item-label">Contacts</div>
+                    <div className="detail-item-value">{data.counts.contacts.toLocaleString("en-US")}</div>
+                  </div>
+                  <div>
+                    <div className="detail-item-label">Deals</div>
+                    <div className="detail-item-value">{data.counts.deals.toLocaleString("en-US")}</div>
+                  </div>
+                </div>
+                <div className="row-between" style={{ marginTop: 18, gap: 12, flexWrap: "wrap" }}>
+                  <div>
+                    <div className="strong">Team record scoping</div>
+                    <div className="small muted">
+                      When enabled, Members only see records owned by their team. Admins and Super Admins always see everything.
+                    </div>
+                  </div>
+                  <label className="inline" style={{ gap: 7, cursor: isAdmin ? "pointer" : "default" }}>
+                    <input
+                      type="checkbox"
+                      className="checkbox"
+                      checked={Boolean(data.workspace?.teamScoping)}
+                      disabled={!isAdmin || scopeBusy}
+                      onChange={(event) => void setTeamScoping(event.target.checked)}
+                    />
+                    <span className="small">{data.workspace?.teamScoping ? "Enabled" : "Disabled"}</span>
+                  </label>
+                </div>
               </div>
-              <p className="small muted" style={{ marginTop: 12 }}>
-                Resetting removes the current demo records and recreates the deterministic seed. The authenticated
-                administrator is preserved. Emails and sequences are simulation-only.
-              </p>
-              <div className="detail-grid" style={{ marginTop: 16 }}>
-                <div>
-                  <div className="detail-item-label">Seed date</div>
-                  <div className="detail-item-value">{data.demo.seedDate ? formatDate(data.demo.seedDate) : "--"}</div>
-                </div>
-                <div>
-                  <div className="detail-item-label">Seed version</div>
-                  <div className="detail-item-value">{data.demo.seedVersion ?? "--"}</div>
-                </div>
-                <div>
-                  <div className="detail-item-label">Contacts</div>
-                  <div className="detail-item-value">{data.counts.contacts.toLocaleString("en-US")}</div>
-                </div>
-                <div>
-                  <div className="detail-item-label">Deals</div>
-                  <div className="detail-item-value">{data.counts.deals.toLocaleString("en-US")}</div>
-                </div>
-              </div>
-              {resetResult ? (
-                <div className="success-box" style={{ marginTop: 14 }}>
-                  Recreated {resetResult.counts.contacts ?? 0} contacts, {resetResult.counts.companies ?? 0} companies,{" "}
-                  {resetResult.counts.deals ?? 0} deals, {resetResult.counts.tickets ?? 0} tickets and{" "}
-                  {resetResult.counts.activities ?? 0} activities. Reloading…
-                </div>
-              ) : null}
-              <div className="inline" style={{ gap: 8, marginTop: 16 }}>
-                <Button
-                  variant="danger"
-                  icon={<Trash2 size={15} strokeWidth={1.75} />}
-                  disabled={!isAdmin}
-                  onClick={() => setResetOpen(true)}
-                >
-                  Reset demo data
-                </Button>
-                {!isAdmin ? <span className="small muted">Only administrators can reset the demo portal.</span> : null}
+
+              <div className="settings-card">
+                <h2 className="section-title">Invite teammates</h2>
+                <p className="small muted" style={{ marginBottom: 14 }}>
+                  Invitations are tied to the invitee&apos;s email address and expire after seven days.
+                </p>
+                {isAdmin ? (
+                  <>
+                    <div className="inline" style={{ gap: 8, flexWrap: "wrap" }}>
+                      <TextInput
+                        value={inviteEmail}
+                        placeholder="teammate@company.com"
+                        aria-label="Invite email address"
+                        style={{ minWidth: 240, flex: 1 }}
+                        onChange={(event) => setInviteEmail(event.target.value)}
+                      />
+                      <Select
+                        aria-label="Invite role"
+                        value={inviteRole}
+                        style={{ width: 130, flex: "0 0 130px" }}
+                        onChange={(event) => setInviteRole(event.target.value)}
+                      >
+                        <option value="member">Member</option>
+                        <option value="admin">Admin</option>
+                      </Select>
+                      <Button variant="primary" icon={<Plus size={14} />} loading={inviteBusy} onClick={() => void createInvite()}>
+                        Create invite
+                      </Button>
+                    </div>
+                    {invites.error ? <div className="danger-box" style={{ marginTop: 10 }}>{invites.error}</div> : null}
+                    <div style={{ marginTop: 16 }}>
+                      {invites.loading ? <LoadingState label="Loading invitations" /> : null}
+                      {invites.data?.invites.map((invite) => (
+                        <div className="recent-activity" key={invite.id}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="truncate">{invite.email}</div>
+                            <div className="tiny muted">
+                              {roleLabel(invite.role)} · expires {formatDateTime(invite.expiresAt)}
+                            </div>
+                          </div>
+                          <Button size="sm" variant="ghost" icon={<Copy size={14} />} onClick={() => void copyInvite(invite)}>
+                            Copy link
+                          </Button>
+                          <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => void revokeInvite(invite)}>
+                            Revoke
+                          </Button>
+                        </div>
+                      ))}
+                      {invites.data && !invites.loading && !invites.data.invites.length ? (
+                        <div className="small muted" style={{ padding: "10px 0" }}>No pending invitations.</div>
+                      ) : null}
+                    </div>
+                  </>
+                ) : (
+                  <div className="info-box">Only administrators can invite teammates.</div>
+                )}
               </div>
 
               {isAdmin ? (
-                <div style={{ marginTop: 24 }}>
+                <div className="settings-card">
                   <div className="row-between" style={{ marginBottom: 8 }}>
-                    <h3 className="section-title" style={{ fontSize: 14, margin: 0 }}>
-                      Audit log
-                    </h3>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Download size={14} />}
-                      onClick={() => void exportAudit()}
-                    >
+                    <h2 className="section-title" style={{ margin: 0 }}>Audit log</h2>
+                    <Button size="sm" variant="outline" icon={<Download size={14} />} onClick={() => void exportAudit()}>
                       Export CSV
                     </Button>
                   </div>
@@ -533,16 +694,6 @@ export default function SettingsPage() {
       </div>
 
       <ConfirmDialog
-        open={resetOpen}
-        title="Reset demo data?"
-        message="This deletes the current demo records and recreates the deterministic Brightwave Solar seed. The authenticated administrator is preserved. This cannot be undone."
-        confirmLabel="Reset demo data"
-        loading={resetting}
-        onCancel={() => setResetOpen(false)}
-        onConfirm={() => void resetDemo()}
-      />
-
-      <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={`Delete ${deleteTarget?.name ?? "this member"}?`}
         message={
@@ -561,7 +712,8 @@ export default function SettingsPage() {
       <Modal
         open={Boolean(resetLink)}
         title="Password reset link"
-        subtitle="This demo does not send email. Copy the link and share it with the member manually."
+        subtitle="Copy the one-time link and share it with the member."
+        returnFocus={resetLinkOpener}
         onClose={() => setResetLink(null)}
         footer={
           <>

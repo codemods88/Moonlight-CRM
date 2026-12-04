@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
-import { auth } from "../lib/auth";
+import { auth, clearPasswordResetLink, takePasswordResetLink } from "../lib/auth";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireAdmin, requireUser } from "../lib/http";
 import { audit } from "../services/recordWrite";
@@ -38,26 +38,19 @@ account.post("/account/reset-link/:id", async (c) => {
     const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
     if (!target) return jsonError(c, 404, "That user could not be found.");
     if (target.disabledAt) return jsonError(c, 400, "This account is suspended. Re-enable it before issuing a reset link.");
+    if (target.role === "super_admin" && actor.role !== "super_admin") {
+      return jsonError(c, 403, "Only a Super Admin can issue a reset link for another Super Admin.");
+    }
 
     const origin = appOrigin(c.req.header("origin"));
+    clearPasswordResetLink(target.id);
     await auth.api.requestPasswordReset({
       body: { email: target.email, redirectTo: `${origin}/reset-password` },
       headers: c.req.raw.headers,
     });
 
-    const entry = await prisma.auditLog.findFirst({
-      where: { action: "auth.password_reset_requested", entityId: target.id },
-      orderBy: { createdAt: "desc" },
-    });
-    let token: string | null = null;
-    if (entry?.metadata) {
-      try {
-        token = (JSON.parse(entry.metadata) as { token?: string }).token ?? null;
-      } catch {
-        token = null;
-      }
-    }
-    if (!token) return jsonError(c, 500, "Could not create a reset link. Try again.");
+    const reset = takePasswordResetLink(target.id);
+    if (!reset) return jsonError(c, 500, "Could not create a reset link. Try again.");
 
     await audit(actor.id, "user.reset_link_issued", "user", target.id, `Issued a password reset link for ${target.name}`, {
       targetEmail: target.email,
@@ -65,9 +58,9 @@ account.post("/account/reset-link/:id", async (c) => {
 
     return c.json({
       email: target.email,
-      token,
-      url: `${origin}/reset-password?token=${encodeURIComponent(token)}`,
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      token: reset.token,
+      url: `${origin}/reset-password?token=${encodeURIComponent(reset.token)}`,
+      expiresAt: new Date(reset.expiresAt).toISOString(),
     });
   } catch (error) {
     return handleRouteError(c, error);

@@ -244,14 +244,15 @@ function focusableItems(container: HTMLElement | null): HTMLElement[] {
   );
 }
 
-function useDialogFocus(open: boolean, onClose: () => void) {
+function useDialogFocus(open: boolean, onClose: () => void, returnFocus?: HTMLElement | null) {
   const containerRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener =
+      returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const container = containerRef.current;
     const focusTimer = window.requestAnimationFrame(() => {
       const preferred =
@@ -290,9 +291,13 @@ function useDialogFocus(open: boolean, onClose: () => void) {
     return () => {
       window.cancelAnimationFrame(focusTimer);
       document.removeEventListener("keydown", onKeyDown, true);
-      if (opener?.isConnected) opener.focus();
+      // Restore after React removes the dialog; focusing the opener while the
+      // dialog is still mounted can be undone by the browser's focus cleanup.
+      window.requestAnimationFrame(() => {
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      });
     };
-  }, [open]);
+  }, [open, returnFocus]);
 
   return containerRef;
 }
@@ -305,6 +310,7 @@ export function Modal({
   children,
   footer,
   size = "md",
+  returnFocus,
 }: {
   open: boolean;
   title: ReactNode;
@@ -313,8 +319,9 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
+  returnFocus?: HTMLElement | null;
 }) {
-  const containerRef = useDialogFocus(open, onClose);
+  const containerRef = useDialogFocus(open, onClose, returnFocus);
   const titleId = useId();
   const subtitleId = useId();
 

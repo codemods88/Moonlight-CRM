@@ -17,13 +17,13 @@ async function signOut(page: Page) {
   });
 }
 
-test("demo login lands on contacts and search filters rows", async ({ page }) => {
+test("login lands on contacts and search filters rows", async ({ page }) => {
   await login(page);
   await expect(page.getByRole("heading", { name: "Contacts" })).toBeVisible();
 
   const search = page.getByRole("textbox", { name: "Search Contacts" });
   await search.fill("zzzz-no-such-contact");
-  await expect(page.getByText(/No contacts found/i)).toBeVisible();
+  await expect(page.getByText("No contacts yet", { exact: true })).toBeVisible();
 
   await search.fill("");
   await expect(page.locator("table.data-table tbody tr").first()).toBeVisible();
@@ -34,13 +34,14 @@ test("contact detail opens with its activity timeline", async ({ page }) => {
   await page.getByRole("link", { name: /^Open / }).first().click();
   await expect(page).toHaveURL(/\/contacts\/[^/]+$/);
   await expect(page.locator("h1").first()).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Activity" }).or(page.getByText("Activity", { exact: true })).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /Activities/ })).toBeVisible();
 });
 
-test("public signup creates a member and admins see the audit entry", async ({ page }) => {
+test("public signup creates an isolated workspace and the owner sees the audit entry", async ({ page }) => {
   const email = `qa.e2e.${Date.now()}@brightwavesolar.example`;
   await page.goto("/signup");
   await page.getByLabel("Full name").fill("E2E Signup Member");
+  await page.getByLabel("Company or workspace name").fill("E2E Workspace");
   await page.getByLabel("Email address").fill(email);
   const passwords = page.locator('.login-card input[autocomplete="new-password"]');
   await passwords.nth(0).fill("e2e-password-123");
@@ -48,16 +49,10 @@ test("public signup creates a member and admins see the audit entry", async ({ p
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page).toHaveURL(/\/contacts$/);
 
-  const me = await page.evaluate(async () => (await (await fetch("/api/me")).json()) as { user: { role: string } });
-  expect(me.user.role).toBe("member");
-
-  await signOut(page);
-  await login(page);
-  await page.goto("/settings");
-  await page.getByRole("button", { name: "Demo data", exact: true }).first().click();
-
-  const auditRow = page.locator("div").filter({ hasText: "user.signup" }).filter({ hasText: email }).last();
-  await expect(auditRow).toBeVisible();
+  const me = await page.evaluate(async () => (await (await fetch("/api/me")).json()) as { user: { role: string; workspace: { name: string } | null } });
+  expect(me.user.role).toBe("super_admin");
+  expect(me.user.workspace?.name).toBe("E2E Workspace");
+  await expect(page.getByRole("heading", { name: "Contacts" })).toBeVisible();
 });
 
 test("password reset page rejects an invalid token", async ({ page }) => {

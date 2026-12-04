@@ -1,29 +1,55 @@
-import { useState } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Building2, Eye, EyeOff, LockKeyhole, Mail, UserRound } from "lucide-react";
 import { SprocketLogo } from "../components/Logo";
 import { Button, Field } from "../components/ui";
+import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useTitle } from "../lib/hooks";
 import { useToast } from "../lib/toast";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+type InviteInfo = { workspace: string; email: string; role: string };
+
 export default function SignupPage() {
-  const { user, signup } = useAuth();
+  const { user, signup, refresh } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
+  const [params] = useSearchParams();
+  const inviteToken = params.get("invite") ?? "";
   useTitle("Sign up");
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [inviteInfo, setInviteInfo] = useState<InviteInfo | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  if (user) return <Navigate to="/contacts" replace />;
+  useEffect(() => {
+    if (!inviteToken) return;
+    let cancelled = false;
+    void api
+      .get<InviteInfo>(`/workspaces/invite/${encodeURIComponent(inviteToken)}`)
+      .then((info) => {
+        if (cancelled) return;
+        setInviteInfo(info);
+        setEmail(info.email);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setInviteError(err instanceof Error ? err.message : "This invitation is invalid.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inviteToken]);
+
+  if (user?.workspace) return <Navigate to="/contacts" replace />;
 
   const submit = async () => {
     setError(null);
@@ -35,28 +61,43 @@ export default function SignupPage() {
       setError("Enter a valid email address.");
       return;
     }
-    if (password.length < 6) {
-      setError("Use a password with at least 6 characters.");
+    if (password.length < 8) {
+      setError("Use a password with at least 8 characters.");
       return;
     }
     if (password !== confirm) {
       setError("The two passwords do not match.");
       return;
     }
+    if (!inviteToken && workspaceName.trim().length < 2) {
+      setError("Enter your company or workspace name.");
+      return;
+    }
 
     setLoading(true);
     try {
       await signup(name.trim(), email.trim(), password);
-      toast.success("Account created. Welcome to Moonlight CRM.");
+      if (inviteToken) {
+        await api.post("/workspaces/accept", { token: inviteToken });
+      } else {
+        await api.post("/workspaces", { name: workspaceName.trim() });
+      }
+      // The signup response has no workspace yet. Refresh before navigating so
+      // ProtectedLayout does not bounce the new user back to onboarding.
+      await refresh();
+      toast.success(inviteToken ? "You joined the workspace." : "Workspace created.");
       navigate("/contacts", { replace: true });
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
       if (/already exists|user_already_exists/i.test(message)) {
         setError("An account with this email already exists. Log in instead, or use a different email.");
       } else if (/too short|minimum/i.test(message)) {
-        setError("Use a password with at least 6 characters.");
+        setError("Use a password with at least 8 characters.");
       } else if (/invalid email/i.test(message)) {
         setError("Enter a valid email address.");
+      } else if (user || /workspace/i.test(message)) {
+        setError(message || "Your account was created. Finish setting up your workspace.");
+        navigate("/onboarding", { replace: true });
       } else {
         setError(message || "We could not create your account. Please try again.");
       }
@@ -72,6 +113,16 @@ export default function SignupPage() {
           <SprocketLogo size={30} /> Moonlight CRM
         </div>
         <h1 className="login-title">Create your Moonlight CRM account</h1>
+        {inviteInfo ? (
+          <div className="info-box" style={{ marginBottom: 14 }}>
+            You are joining <span className="strong">{inviteInfo.workspace}</span> as {inviteInfo.role}.
+          </div>
+        ) : null}
+        {inviteError ? (
+          <div className="danger-box" style={{ marginBottom: 14 }} role="alert">
+            {inviteError}
+          </div>
+        ) : null}
 
         <form
           className="form-stack"
@@ -95,6 +146,23 @@ export default function SignupPage() {
             </div>
           </Field>
 
+          {!inviteToken ? (
+            <Field label="Company or workspace name" required>
+              <div style={{ position: "relative" }}>
+                <Building2 size={16} className="search-strip-icon" style={{ top: 10 }} strokeWidth={1.75} />
+                <input
+                  className="input"
+                  type="text"
+                  value={workspaceName}
+                  onChange={(event) => setWorkspaceName(event.target.value)}
+                  style={{ paddingLeft: 34 }}
+                  placeholder="Acme Ltd"
+                  required
+                />
+              </div>
+            </Field>
+          ) : null}
+
           <Field label="Email address" required>
             <div style={{ position: "relative" }}>
               <Mail size={16} className="search-strip-icon" style={{ top: 10 }} strokeWidth={1.75} />
@@ -104,13 +172,14 @@ export default function SignupPage() {
                 autoComplete="email"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
+                readOnly={Boolean(inviteInfo)}
                 style={{ paddingLeft: 34 }}
                 required
               />
             </div>
           </Field>
 
-          <Field label="Password" hint="At least 6 characters." required>
+          <Field label="Password" hint="At least 8 characters." required>
             <div style={{ position: "relative" }}>
               <LockKeyhole size={16} className="search-strip-icon" style={{ top: 10 }} strokeWidth={1.75} />
               <input
@@ -150,7 +219,9 @@ export default function SignupPage() {
           </Field>
 
           <div className="inline-note" role="note">
-            New accounts are created with the Member role. An administrator can grant additional access.
+            {inviteToken
+              ? "Your account will join the workspace that invited you."
+              : "You will be the first Super Admin of a new, isolated workspace."}
           </div>
 
           {error ? (
@@ -168,10 +239,7 @@ export default function SignupPage() {
           Already have an account? <Link to="/login">Log in</Link>
         </div>
 
-        <div className="login-footer">
-          Moonlight CRM is an independent demonstration inspired by modern CRM workflows. It is not affiliated with
-          HubSpot. Emails are logged to the timeline and never delivered.
-        </div>
+        <div className="login-footer">Moonlight CRM · secure workspace access</div>
       </div>
     </div>
   );

@@ -649,14 +649,14 @@ export default function ImportNewPage() {
                 style={{ marginTop: 2 }}
               />
               <span className="small">
-                I have consent to import these records into Brightwave Solar&apos;s demo portal. I understand that this
-                data is fictional, that emails are never sent, and that duplicate or invalid rows will be reported.
+                I have permission to import these records into this workspace. Emails are never sent
+                automatically, and duplicate or invalid rows will be reported for review.
               </span>
             </label>
 
             <div className="info-box">
-              Importing {mappedCount} mapped column{mappedCount === 1 ? "" : "s"}. Demo records use reserved .example
-              email domains only. Supported objects are contacts and companies.
+              Importing {mappedCount} mapped column{mappedCount === 1 ? "" : "s"}. Use reserved .example email
+              domains for test records. Supported objects are contacts and companies.
             </div>
 
             {submitError ? <div className="danger-box">{submitError}</div> : null}

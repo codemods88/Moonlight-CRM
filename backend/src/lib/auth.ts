@@ -1,7 +1,8 @@
 import { betterAuth, APIError } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import "./env";
-import { prisma } from "./prisma";
+import { prismaUnscoped as prisma } from "./prisma";
+import { databaseProvider } from "./database";
 import { audit } from "../services/recordWrite";
 
 const allowedSignupDomains = (process.env.SIGNUP_ALLOWED_DOMAINS ?? "")
@@ -13,6 +14,21 @@ const configuredOrigins = (process.env.TRUSTED_ORIGINS ?? "")
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
+
+type PasswordResetLink = { token: string; expiresAt: number };
+const passwordResetLinks = new Map<string, PasswordResetLink>();
+
+/** Takes the one-time link issued by the latest reset request without persisting it. */
+export function takePasswordResetLink(userId: string): PasswordResetLink | null {
+  const link = passwordResetLinks.get(userId);
+  passwordResetLinks.delete(userId);
+  if (!link || link.expiresAt <= Date.now()) return null;
+  return link;
+}
+
+export function clearPasswordResetLink(userId: string): void {
+  passwordResetLinks.delete(userId);
+}
 
 export const trustedOrigins = [
   "http://localhost:3000",
@@ -31,21 +47,27 @@ export const auth = betterAuth({
   baseURL: process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
   basePath: "/api/auth",
   trustedOrigins,
-  database: prismaAdapter(prisma, { provider: "sqlite" }),
+  database: prismaAdapter(prisma, { provider: databaseProvider() }),
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: false,
     minPasswordLength: 6,
     autoSignIn: true,
     resetPasswordTokenExpiresIn: 60 * 60,
-    sendResetPassword: async ({ user, url, token }) => {
+    sendResetPassword: async ({ user, token }) => {
+      // The token is a credential. Keep it in memory for the admin who
+      // requested it and never put it in the audit log or another database row.
+      passwordResetLinks.set(user.id, {
+        token,
+        expiresAt: Date.now() + 60 * 60 * 1000,
+      });
       await audit(
         user.id,
         "auth.password_reset_requested",
         "user",
         user.id,
         `Password reset link issued for ${user.email}`,
-        { email: user.email, token, resetUrl: url },
+        { email: user.email },
       );
     },
   },

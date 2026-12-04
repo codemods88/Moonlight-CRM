@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import type { User as DbUser } from "@prisma/client";
 import { auth } from "./auth";
-import { prisma } from "./prisma";
+import { prismaUnscoped } from "./prisma";
 
 export type SafeUser = {
   id: string;
@@ -11,12 +11,16 @@ export type SafeUser = {
   role: string;
   jobTitle: string | null;
   teamId: string | null;
+  workspaceId: string | null;
 };
+
+export type SessionUser = { user: DbUser; sessionId: string };
 
 export type AppEnv = {
   Variables: {
     user: SafeUser;
     sessionId: string;
+    sessionUser: SessionUser | null;
   };
 };
 
@@ -29,6 +33,7 @@ export function toSafeUser(user: DbUser): SafeUser {
     role: user.role,
     jobTitle: user.jobTitle,
     teamId: user.teamId,
+    workspaceId: user.workspaceId,
   };
 }
 
@@ -45,18 +50,32 @@ export function jsonError(c: Context, status: number, message: string) {
 }
 
 /** Resolves the Better Auth session and loads the app user row. */
-export async function getSessionUser(c: Context): Promise<{ user: DbUser; sessionId: string } | null> {
+export async function getSessionUser(c: Context): Promise<SessionUser | null> {
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!session?.user?.id) return null;
-  const user = await prisma.user.findUnique({ where: { id: session.user.id } });
+  const user = await prismaUnscoped.user.findUnique({ where: { id: session.user.id } });
   if (!user || user.disabledAt) return null;
   return { user, sessionId: session.session?.id ?? "" };
 }
 
-export async function requireUser(c: Context): Promise<{ user: DbUser; sessionId: string }> {
-  const result = await getSessionUser(c);
+export function cachedSession(c: Context): SessionUser | null | undefined {
+  const getter = (c as unknown as { get: (key: string) => unknown }).get;
+  return getter.call(c, "sessionUser") as SessionUser | null | undefined;
+}
+
+export async function requireUser(c: Context): Promise<SessionUser> {
+  const cached = cachedSession(c);
+  const result = cached === undefined ? await getSessionUser(c) : cached;
   if (!result) throw new HttpError(401, "You must be signed in to do that.");
   return result;
+}
+
+export async function requireWorkspace(c: Context): Promise<SessionUser & { workspaceId: string }> {
+  const result = await requireUser(c);
+  if (!result.user.workspaceId) {
+    throw new HttpError(403, "Create or join a workspace before using the CRM.");
+  }
+  return { ...result, workspaceId: result.user.workspaceId };
 }
 
 export function isAdminRole(role: string) {
@@ -64,7 +83,7 @@ export function isAdminRole(role: string) {
 }
 
 export async function requireAdmin(c: Context) {
-  const result = await requireUser(c);
+  const result = await requireWorkspace(c);
   if (!isAdminRole(result.user.role)) {
     throw new HttpError(403, "You do not have permission to do that.");
   }

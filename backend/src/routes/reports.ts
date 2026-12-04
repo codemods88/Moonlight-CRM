@@ -71,7 +71,7 @@ reports.get("/reports", async (c) => {
         where: pipelineId ? { id: pipelineId } : { objectType: "deal", isDefault: true },
         include: { stages: { orderBy: { order: "asc" } } },
       }),
-      prisma.appSetting.findUnique({ where: { key: `report.visibility.${user.id}` } }),
+      prisma.appSetting.findUnique({ where: { workspaceId_key: { workspaceId: user.workspaceId!, key: `report.visibility.${user.id}` } } }),
     ]);
 
     const visibility = visibilityRow
@@ -313,8 +313,8 @@ reports.post("/reports/visibility", async (c) => {
       forecast: body.forecast !== false,
     };
     await prisma.appSetting.upsert({
-      where: { key: `report.visibility.${user.id}` },
-      create: { key: `report.visibility.${user.id}`, value: JSON.stringify(visibility) },
+      where: { workspaceId_key: { workspaceId: user.workspaceId!, key: `report.visibility.${user.id}` } },
+      create: { workspaceId: user.workspaceId!, key: `report.visibility.${user.id}`, value: JSON.stringify(visibility) },
       update: { value: JSON.stringify(visibility) },
     });
     return c.json({ visibility });

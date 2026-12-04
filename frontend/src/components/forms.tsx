@@ -305,7 +305,7 @@ export function CompanyForm({ onSaved, onCancel }: FormProps) {
         <TextInput value={form.name} onChange={(event) => update("name", event.target.value)} required autoFocus />
       </Field>
       <div className="form-grid">
-        <Field label="Website / domain" hint="Use a .example domain for demo data.">
+        <Field label="Website / domain" hint="Use a .example domain for test records.">
           <TextInput value={form.domain} onChange={(event) => update("domain", event.target.value)} placeholder="company.example" />
         </Field>
         <Field label="Phone number">

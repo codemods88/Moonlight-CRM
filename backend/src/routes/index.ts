@@ -16,16 +16,61 @@ import reports from "./reports";
 import settings from "./settings";
 import imports from "./imports";
 import account from "./account";
-import { getSessionUser, toSafeUser } from "../lib/http";
-import { prisma } from "../lib/prisma";
+import workspaces from "./workspaces";
+import customFields from "./customFields";
+import trash from "./trash";
+import outbox from "./outbox";
+import events from "./events";
+import { getSessionUser, toSafeUser, type AppEnv } from "../lib/http";
+import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 
-const api = new Hono();
+const api = new Hono<AppEnv>();
 
-api.get("/health", (c) => c.json({ ok: true, app: "Moonlight CRM" }));
+api.use("*", async (c, next) => {
+  const session = await getSessionUser(c);
+  c.set("sessionUser", session);
+  const path = c.req.path.replace(/^\/api/, "") || "/";
+  const allowedWithoutWorkspace = path === "/health" || path === "/me" || path.startsWith("/account") || path.startsWith("/workspaces");
+  if (session && !session.user.workspaceId && !allowedWithoutWorkspace) {
+    return c.json({ error: "Create or join a workspace before using the CRM." }, 403);
+  }
+  if (session?.user.workspaceId) {
+    const workspace = await prismaUnscoped.workspace.findUnique({
+      where: { id: session.user.workspaceId },
+      select: { teamScoping: true },
+    });
+    let visibleOwnerIds: string[] | undefined;
+    if (workspace?.teamScoping && !["super_admin", "admin"].includes(session.user.role)) {
+      const members = await prismaUnscoped.user.findMany({
+        where: { workspaceId: session.user.workspaceId, teamId: session.user.teamId ?? session.user.id },
+        select: { id: true },
+      });
+      visibleOwnerIds = members.map((member) => member.id);
+      if (!visibleOwnerIds.length) visibleOwnerIds = [session.user.id];
+    }
+    return runWithWorkspace(session.user.workspaceId, next, { visibleOwnerIds });
+  }
+  return next();
+});
+
+api.get("/health", async (c) => {
+  try {
+    await prismaUnscoped.$queryRawUnsafe("SELECT 1");
+    return c.json({ ok: true, app: "Moonlight CRM", db: "ok" });
+  } catch {
+    return c.json({ ok: false, app: "Moonlight CRM", db: "unavailable" }, 503);
+  }
+});
 
 api.get("/me", async (c) => {
   const session = await getSessionUser(c);
   if (!session) return c.json({ user: null }, 401);
+  const workspace = session.user.workspaceId
+    ? await prismaUnscoped.workspace.findUnique({
+        where: { id: session.user.workspaceId },
+        select: { id: true, name: true, slug: true },
+      })
+    : null;
   const team = session.user.teamId
     ? await prisma.team.findUnique({ where: { id: session.user.teamId }, select: { id: true, name: true } })
     : null;
@@ -33,12 +78,17 @@ api.get("/me", async (c) => {
     user: {
       ...toSafeUser(session.user),
       team,
-      company: "Brightwave Solar",
+      workspace,
     },
   });
 });
 
 api.route("/", meta);
+api.route("/", workspaces);
+api.route("/", customFields);
+api.route("/", trash);
+api.route("/", outbox);
+api.route("/", events);
 api.route("/", views);
 api.route("/", contacts);
 api.route("/", companies);

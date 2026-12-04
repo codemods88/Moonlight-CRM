@@ -7,10 +7,66 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ────────────────────────────── Workspaces ──────────────────────────────
+
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  slug        String   @unique
+  teamScoping Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users         User[]
+  teams         Team[]
+  pipelines     Pipeline[]
+  companies     Company[]
+  contacts      Contact[]
+  deals         Deal[]
+  tickets       Ticket[]
+  tasks         Task[]
+  taskQueues    TaskQueue[]
+  activities    Activity[]
+  conversations Conversation[]
+  messages      Message[]
+  sequences     Sequence[]
+  enrollments   Enrollment[]
+  templates     EmailTemplate[]
+  savedViews    SavedView[]
+  imports       Import[]
+  notifications Notification[]
+  auditLogs     AuditLog[]
+  appSettings   AppSetting[]
+  invites       WorkspaceInvite[]
+  customFields  CustomField[]
+  emailOutbox   EmailOutbox[]
+  sequenceRuns  SequenceRun[]
+}
+
+model WorkspaceInvite {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  email        String
+  role         String    @default("member")
+  token        String    @unique
+  invitedById  String?
+  expiresAt    DateTime
+  acceptedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([email])
+}
+
 // ────────────────────────────── Auth (Better Auth) ──────────────────────────────
 
 model User {
   id            String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name          String
   email         String    @unique
   emailVerified Boolean   @default(false)
@@ -46,6 +102,9 @@ model User {
   comments      ActivityComment[]
 
   @@index([teamId])
+
+  @@index([workspaceId])
+
 }
 
 model Session {
@@ -98,18 +157,27 @@ model Verification {
 
 model Team {
   id          String   @id @default(cuid())
-  name        String   @unique
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
   description String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   users User[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
 }
 
 // ────────────────────────────── CRM core ──────────────────────────────
 
 model Company {
   id            String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name          String
   domain        String
   phone         String?
@@ -125,6 +193,9 @@ model Company {
   seedDate      DateTime?
   userModified  Boolean   @default(false)
   deletedAt     DateTime?
+  tags          String?
+  customFields  String?
+  leadScore     Int       @default(0)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -141,10 +212,16 @@ model Company {
   @@index([name])
   @@index([city])
   @@index([deletedAt])
+
+  @@index([workspaceId])
+
 }
 
 model Contact {
   id             String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   firstName      String
   lastName       String
   email          String
@@ -164,6 +241,9 @@ model Contact {
   seedDate       DateTime?
   userModified   Boolean   @default(false)
   deletedAt      DateTime?
+  tags          String?
+  customFields  String?
+  leadScore     Int       @default(0)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -185,6 +265,9 @@ model Contact {
   @@index([lifecycleStage])
   @@index([leadStatus])
   @@index([deletedAt])
+
+  @@index([workspaceId])
+
 }
 
 model ContactCompany {
@@ -203,7 +286,10 @@ model ContactCompany {
 
 model Pipeline {
   id         String          @id @default(cuid())
-  name       String          @unique
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name       String
   objectType String
   isDefault  Boolean         @default(false)
   createdAt  DateTime        @default(now())
@@ -211,6 +297,9 @@ model Pipeline {
 
   stages PipelineStage[]
   deals  Deal[]
+
+  @@index([workspaceId])
+
 }
 
 model PipelineStage {
@@ -231,6 +320,9 @@ model PipelineStage {
 
 model Deal {
   id               String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name             String
   amount           Int
   pipelineId       String
@@ -248,6 +340,9 @@ model Deal {
   seedDate         DateTime?
   userModified     Boolean   @default(false)
   deletedAt        DateTime?
+  tags          String?
+  customFields  String?
+  leadScore     Int       @default(0)
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -265,6 +360,9 @@ model Deal {
   @@index([companyId])
   @@index([closeDate])
   @@index([deletedAt])
+
+  @@index([workspaceId])
+
 }
 
 model DealContact {
@@ -297,6 +395,9 @@ model DealCompany {
 
 model Ticket {
   id               String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name             String
   description      String?
   status           String
@@ -312,6 +413,9 @@ model Ticket {
   seedDate         DateTime?
   userModified     Boolean   @default(false)
   deletedAt        DateTime?
+  tags          String?
+  customFields  String?
+  leadScore     Int       @default(0)
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -326,6 +430,9 @@ model Ticket {
   @@index([priority])
   @@index([companyId])
   @@index([deletedAt])
+
+  @@index([workspaceId])
+
 }
 
 model TicketContact {
@@ -360,6 +467,9 @@ model TicketCompany {
 
 model Activity {
   id          String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   type        String
   title       String
   body        String?
@@ -384,6 +494,9 @@ model Activity {
   @@index([occurredAt])
   @@index([type])
   @@index([ownerId])
+
+  @@index([workspaceId])
+
 }
 
 model ActivityAssociation {
@@ -417,15 +530,24 @@ model ActivityComment {
 
 model TaskQueue {
   id          String   @id @default(cuid())
-  name        String   @unique
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
   description String?
   createdAt   DateTime @default(now())
 
   tasks Task[]
+
+  @@index([workspaceId])
+
 }
 
 model Task {
   id          String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   title       String
   status      String    @default("open")
   dueDate     DateTime
@@ -454,12 +576,18 @@ model Task {
   @@index([status])
   @@index([dueDate])
   @@index([contactId])
+
+  @@index([workspaceId])
+
 }
 
 // ────────────────────────────── Inbox ──────────────────────────────
 
 model Conversation {
   id            String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   subject       String
   channel       String
   status        String    @default("open")
@@ -481,10 +609,16 @@ model Conversation {
   @@index([assigneeId])
   @@index([status])
   @@index([lastMessageAt])
+
+  @@index([workspaceId])
+
 }
 
 model Message {
   id             String   @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   conversationId String
   direction      String
   kind           String   @default("email")
@@ -500,12 +634,18 @@ model Message {
   author       User?        @relation(fields: [authorId], references: [id])
 
   @@index([conversationId])
+
+  @@index([workspaceId])
+
 }
 
 // ────────────────────────────── Sequences ──────────────────────────────
 
 model Sequence {
   id          String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name        String
   description String?
   status      String    @default("active")
@@ -522,6 +662,9 @@ model Sequence {
   enrollments Enrollment[]
 
   @@index([ownerId])
+
+  @@index([workspaceId])
+
 }
 
 model SequenceStep {
@@ -544,6 +687,9 @@ model SequenceStep {
 
 model Enrollment {
   id             String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   sequenceId     String
   contactId      String
   status         String    @default("active")
@@ -561,10 +707,16 @@ model Enrollment {
   @@unique([sequenceId, contactId])
   @@index([sequenceId])
   @@index([contactId])
+
+  @@index([workspaceId])
+
 }
 
 model EmailTemplate {
   id        String   @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name      String
   subject   String
   body      String
@@ -576,12 +728,18 @@ model EmailTemplate {
   updatedAt DateTime @updatedAt
 
   owner User? @relation(fields: [ownerId], references: [id])
+
+  @@index([workspaceId])
+
 }
 
 // ────────────────────────────── Views / saves ──────────────────────────────
 
 model SavedView {
   id          String   @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   objectType  String
   name        String
   filters     String   @default("[]")
@@ -599,10 +757,16 @@ model SavedView {
   owner User? @relation(fields: [ownerId], references: [id])
 
   @@index([objectType])
+
+  @@index([workspaceId])
+
 }
 
 model Import {
   id             String    @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name           String
   objectType     String
   fileName       String?
@@ -620,6 +784,9 @@ model Import {
   rowErrors  ImportRowError[]
 
   @@index([objectType])
+
+  @@index([workspaceId])
+
 }
 
 model ImportRowError {
@@ -636,6 +803,9 @@ model ImportRowError {
 
 model Notification {
   id        String   @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   userId    String
   type      String
   title     String
@@ -648,10 +818,16 @@ model Notification {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+
+  @@index([workspaceId])
+
 }
 
 model AuditLog {
   id         String   @id @default(cuid())
+
+  workspaceId   String?
+  workspace     Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   actorId    String?
   action     String
   entityType String
@@ -664,10 +840,71 @@ model AuditLog {
 
   @@index([createdAt])
   @@index([action])
+
+  @@index([workspaceId])
+
 }
 
 model AppSetting {
-  key       String   @id
-  value     String
-  updatedAt DateTime @updatedAt
+  workspaceId String
+  key         String
+  value       String
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, key])
+}
+
+
+model CustomField {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  objectType  String
+  key         String
+  label       String
+  type        String   @default("text")
+  options     String?
+  required    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([workspaceId, objectType, key])
+  @@index([workspaceId])
+}
+
+model EmailOutbox {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  toEmail     String
+  subject     String
+  body        String
+  status      String    @default("queued")
+  kind        String    @default("sequence")
+  sequenceId  String?
+  contactId   String?
+  createdById String?
+  error       String?
+  sentAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, status])
+  @@index([contactId])
+}
+
+model SequenceRun {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sequenceId  String
+  startedAt   DateTime @default(now())
+  finishedAt  DateTime?
+  advanced    Int      @default(0)
+  completed   Int      @default(0)
+  status      String   @default("success")
+  error       String?
+
+  @@index([workspaceId, sequenceId])
 }

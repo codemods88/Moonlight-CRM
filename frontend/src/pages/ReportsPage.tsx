@@ -232,7 +232,7 @@ export default function ReportsPage() {
             <BarChart3 size={22} strokeWidth={1.75} style={{ color: "var(--muted)" }} /> Dashboards
           </h1>
           <p className="page-subtitle">
-            Live metrics for Brightwave Solar · generated {Date.now() - new Date(data.generatedAt).getTime() < 60000 ? "just now" : formatDate(data.generatedAt)}
+            Live metrics for your workspace · generated {Date.now() - new Date(data.generatedAt).getTime() < 60000 ? "just now" : formatDate(data.generatedAt)}
           </p>
         </div>
         <div className="page-actions">

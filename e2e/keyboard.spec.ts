@@ -8,12 +8,11 @@ test("dialogs trap focus and return it to the trigger on Escape", async ({ page 
   await expect(page).toHaveURL(/\/contacts$/);
 
   await page.goto("/settings");
-  await page.getByRole("button", { name: "Demo data", exact: true }).first().click();
-  const trigger = page.getByRole("button", { name: "Reset demo data", exact: true }).first();
+  const trigger = page.getByRole("button", { name: "Reset link", exact: true }).first();
   await trigger.focus();
   await trigger.click();
 
-  const dialog = page.getByRole("dialog", { name: "Reset demo data?" });
+  const dialog = page.getByRole("dialog", { name: "Password reset link" });
   await expect(dialog).toBeVisible();
   await expect(dialog.locator(":focus")).toHaveCount(1);
 

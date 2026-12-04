@@ -77,7 +77,7 @@ describe("database migrations", () => {
       migration_name: string;
       finished_at: string | null;
     }[];
-    expect(migrations.length).toBeGreaterThanOrEqual(2);
+    expect(migrations.length).toBeGreaterThanOrEqual(1);
     expect(migrations.every((row) => row.finished_at !== null)).toBe(true);
     db.close();
   });

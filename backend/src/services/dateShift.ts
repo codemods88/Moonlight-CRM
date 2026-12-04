@@ -1,4 +1,4 @@
-import { prisma } from "../lib/prisma";
+import { prisma, workspaceContext } from "../lib/prisma";
 
 const DAY_MS = 86400000;
 
@@ -16,8 +16,14 @@ export function buildDateShiftAssignment(
     : `${column} = datetime(${column}, '+${days} days')`;
 }
 
+function currentWorkspaceId(): string {
+  const id = workspaceContext.getStore()?.workspaceId;
+  if (!id) throw new Error("Date shifting must run inside a workspace context.");
+  return id;
+}
+
 async function setting(key: string): Promise<string | null> {
-  const row = await prisma.appSetting.findUnique({ where: { key } });
+  const row = await prisma.appSetting.findUnique({ where: { workspaceId_key: { workspaceId: currentWorkspaceId(), key } } });
   return row?.value ?? null;
 }
 
@@ -83,8 +89,8 @@ export async function shiftSeedDates(now = new Date()): Promise<{ days: number; 
       changed += await tx.$executeRawUnsafe(statement);
     }
     await tx.appSetting.upsert({
-      where: { key: "seed.lastShift" },
-      create: { key: "seed.lastShift", value: now.toISOString() },
+      where: { workspaceId_key: { workspaceId: currentWorkspaceId(), key: "seed.lastShift" } },
+      create: { workspaceId: currentWorkspaceId(), key: "seed.lastShift", value: now.toISOString() },
       update: { value: now.toISOString() },
     });
   });

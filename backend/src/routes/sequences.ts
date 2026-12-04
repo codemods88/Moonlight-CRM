@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
 import { audit } from "../services/recordWrite";
 import { advanceDueSequence } from "../services/sequenceRunner";
+import { runDueSequences } from "../services/sequenceScheduler";
 import { enumValue, idList, optionalString, requiredString } from "../lib/validate";
 
 const sequences = new Hono();
@@ -237,6 +238,15 @@ sequences.post("/sequences/:id/enroll", async (c) => {
     }
     await audit(user.id, "sequence.enrolled", "sequence", sequence.id, `Enrolled ${created} contacts in ${sequence.name}`);
     return c.json({ created });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+sequences.post("/sequences/run-due", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    return c.json(await runDueSequences(user.id));
   } catch (error) {
     return handleRouteError(c, error);
   }

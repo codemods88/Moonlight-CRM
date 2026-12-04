@@ -305,7 +305,7 @@ export function ActivityComposer({
 
         {kind === "email" ? (
           <>
-            <div className="info-box">Demo portal: emails are logged to the timeline, not delivered.</div>
+            <div className="info-box">Emails are recorded in the workspace outbox and timeline; nothing is delivered.</div>
             <div className="form-grid">
               <Field label="To" required>
                 <TextInput value={email.to} onChange={(event) => setEmail({ ...email, to: event.target.value })} placeholder="name@example" />

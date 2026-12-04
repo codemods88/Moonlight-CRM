@@ -1,16 +1,21 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { buildDateShiftAssignment } from "../src/services/dateShift";
+import { getTestServer } from "./helpers";
 
 const DAY_MS = 86400000;
 const repo = join(import.meta.dir, "..");
 const tempDir = mkdtempSync(join(tmpdir(), "moonlight-dateshift-"));
 const dbPath = join(tempDir, "shift.db");
 const scriptPath = join(repo, ".tmp-date-shift-check.ts");
-copyFileSync(join(repo, "prisma", "dev.db"), dbPath);
+const seededServer = await getTestServer();
+copyFileSync(seededServer.dbPath, dbPath);
+for (const suffix of ["-wal", "-shm"]) {
+  if (existsSync(`${seededServer.dbPath}${suffix}`)) copyFileSync(`${seededServer.dbPath}${suffix}`, `${dbPath}${suffix}`);
+}
 
 afterAll(() => {
   rmSync(tempDir, { recursive: true, force: true });
@@ -42,11 +47,13 @@ describe("date shift SQL", () => {
     writeFileSync(
       scriptPath,
       `
-import { prisma } from "./src/lib/prisma";
+import { prisma, prismaUnscoped, runWithWorkspace } from "./src/lib/prisma";
 import { shiftSeedDates } from "./src/services/dateShift";
 
 const now = new Date("2026-12-04T12:00:00.000Z");
 const lastShift = new Date("2026-12-01T12:00:00.000Z");
+const workspace = await prismaUnscoped.workspace.findFirstOrThrow();
+await runWithWorkspace(workspace.id, async () => {
 const seeded = await prisma.contact.findFirst({
   where: { isSeed: true, userModified: false, lastActivityAt: { not: null } },
   select: { id: true, lastActivityAt: true, createdAt: true },
@@ -57,7 +64,7 @@ const modified = await prisma.contact.findFirst({
 });
 if (!seeded || !modified) throw new Error("seed contacts missing");
 await prisma.contact.update({ where: { id: modified.id }, data: { userModified: true } });
-await prisma.appSetting.update({ where: { key: "seed.lastShift" }, data: { value: lastShift.toISOString() } });
+await prisma.appSetting.update({ where: { workspaceId_key: { workspaceId: workspace.id, key: "seed.lastShift" } }, data: { value: lastShift.toISOString() } });
 
 const first = await shiftSeedDates(now);
 const seededAfter = await prisma.contact.findUnique({ where: { id: seeded.id }, select: { lastActivityAt: true, createdAt: true } });
@@ -76,6 +83,7 @@ console.log("RESULT" + JSON.stringify({
   modifiedAfter: modifiedAfter?.lastActivityAt?.getTime(),
   afterSecond: seededAfterSecond?.lastActivityAt?.getTime(),
 }));
+});
 await prisma.$disconnect();
 `,
     );
@@ -88,7 +96,7 @@ await prisma.$disconnect();
       stderr: "pipe",
     });
     const output = child.stdout.toString() + child.stderr.toString();
-    expect(child.exitCode).toBe(0);
+    expect(child.exitCode, output).toBe(0);
     const line = output.split("\n").find((item) => item.startsWith("RESULT"));
     expect(line).toBeTruthy();
     const result = JSON.parse(line!.slice("RESULT".length)) as {

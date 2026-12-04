@@ -1,24 +1,44 @@
 /**
- * Boots an isolated demo API + Vite server for Playwright.
- * The tracked dev.db is copied to a disposable e2e.db so tests can mutate freely.
+ * Boots an isolated demo API + Vite server for Playwright. A disposable e2e.db
+ * is created from the committed migrations, so local data cannot leak into E2E.
  */
-import { copyFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
 const e2eDb = join(root, "backend", "prisma", "e2e.db");
-const sourceDb = join(root, "backend", "prisma", "dev.db");
 
-copyFileSync(sourceDb, e2eDb);
-for (const suffix of ["-wal", "-shm"]) rmSync(`${e2eDb}${suffix}`, { force: true });
+for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(`${e2eDb}${suffix}`, { force: true });
+const migrate = Bun.spawn(
+  [process.execPath, "scripts/prisma-cli.ts", "migrate", "deploy", "--schema", "backend/prisma/schema.prisma"],
+  {
+    cwd: root,
+    env: { ...process.env, DATABASE_URL: `file:${e2eDb}` },
+    stdout: "inherit",
+    stderr: "inherit",
+  },
+);
+const migrateCode = await migrate.exited;
+if (migrateCode !== 0) {
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) rmSync(`${e2eDb}${suffix}`, { force: true });
+  process.exit(migrateCode ?? 1);
+}
 
 const env = {
   ...process.env,
   DATABASE_URL: `file:${e2eDb}`,
+  DATABASE_PROVIDER: "sqlite",
   API_PORT: "8787",
   BETTER_AUTH_URL: "http://127.0.0.1:3000",
   NODE_ENV: "development",
+  BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? "e2e-secret-e2e-secret-e2e-secret-1234",
 };
+
+// E2E runs against an explicit deterministic fixture; the app itself ships empty.
+process.env.DATABASE_URL = env.DATABASE_URL;
+process.env.DATABASE_PROVIDER = "sqlite";
+const { seedDatabase } = await import("../backend/src/seed");
+await seedDatabase({ reset: true });
 
 const api = Bun.spawn(["bun", "backend/src/index.ts"], {
   cwd: root,

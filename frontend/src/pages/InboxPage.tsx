@@ -124,6 +124,17 @@ export default function InboxPage() {
   const contact = conversation?.contact;
   const messages = conversation?.messages ?? [];
 
+  useEffect(() => {
+    const source = new EventSource("/api/events");
+    const refresh = () => {
+      list.reload();
+      if (selectedId) detail.reload();
+    };
+    source.addEventListener("message", refresh);
+    source.addEventListener("notification", refresh);
+    return () => source.close();
+  }, [list.reload, detail.reload, selectedId]);
+
   const selectConversation = (id: string) => {
     setSelectedId(id);
     setMobileMode("thread");
@@ -590,7 +601,7 @@ export default function InboxPage() {
               <div className="row-between wrap" style={{ gap: 8 }}>
                 <span className="tiny muted">
                   <Lock size={11} style={{ display: "inline", marginRight: 4 }} />
-                  Demo portal: replies are logged to the timeline and never delivered.
+                  Replies are recorded in the workspace outbox and timeline; no email is delivered.
                 </span>
                 <Button
                   variant="primary"

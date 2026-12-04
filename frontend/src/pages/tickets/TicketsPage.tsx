@@ -272,7 +272,7 @@ export default function TicketsPage() {
 
   const overlays = (
     <>
-      <Drawer open={createOpen} title="Create ticket" subtitle="Log a support request for Brightwave Solar" onClose={() => setCreateOpen(false)} wide>
+      <Drawer open={createOpen} title="Create ticket" subtitle="Log a support request for your workspace" onClose={() => setCreateOpen(false)} wide>
         <TicketForm
           onCancel={() => setCreateOpen(false)}
           onSaved={() => {
@@ -448,7 +448,7 @@ export default function TicketsPage() {
             </h1>
             <Badge tone="neutral">{data ? `${totalTickets} tickets` : "…"}</Badge>
           </div>
-          <div className="page-subtitle">Brightwave Solar support pipeline. Status changes are logged to each ticket timeline.</div>
+          <div className="page-subtitle">Support pipeline for your workspace. Status changes are logged to each ticket timeline.</div>
         </div>
         <div className="page-actions">
           {viewToggle}
