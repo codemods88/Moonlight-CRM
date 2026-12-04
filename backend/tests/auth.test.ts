@@ -1,5 +1,5 @@
-import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, it } from "bun:test";
+import { prismaUnscoped } from "../src/lib/prisma";
 import { apiJson, getTestServer, login, ORIGIN, request } from "./helpers";
 
 const DANA = "dana.whitfield@brightwavesolar.example";
@@ -71,10 +71,9 @@ describe("authentication", () => {
 
   it("never stores IP addresses or user agents on sessions", async () => {
     await login(DANA);
-    const { dbPath } = await getTestServer();
-    const db = new Database(dbPath, { readonly: true });
-    const rows = db.query("SELECT ipAddress, userAgent FROM Session").all() as { ipAddress: string | null; userAgent: string | null }[];
-    db.close();
+    const rows = await prismaUnscoped.session.findMany({
+      select: { ipAddress: true, userAgent: true },
+    });
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.ipAddress === null && row.userAgent === null)).toBe(true);
   });

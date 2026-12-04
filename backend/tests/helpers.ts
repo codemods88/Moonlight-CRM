@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureAuthSecret } from "../src/lib/authSecret";
 
+type PreparedDatabase =
+  | { provider: "sqlite"; dbPath: string; tempDir: string }
+  | { provider: "postgresql"; tempDir: string; databaseName: string };
+
 type TestServer = {
   url: string;
   dbPath: string;
@@ -34,14 +38,15 @@ async function migrateTestDatabase(dbPath: string): Promise<void> {
  */
 export async function getTestServer(): Promise<TestServer> {
   if (state) return state;
-  const prepared = (globalThis as typeof globalThis & { __moonlightTestDb?: { dbPath: string; tempDir: string } })
-    .__moonlightTestDb;
+  const prepared = (globalThis as typeof globalThis & { __moonlightTestDb?: PreparedDatabase }).__moonlightTestDb;
   const tempDir = prepared?.tempDir ?? mkdtempSync(join(tmpdir(), "moonlight-tests-"));
-  const dbPath = prepared?.dbPath ?? join(tempDir, "test.db");
+  const dbPath = prepared?.provider === "sqlite" ? prepared.dbPath : join(tempDir, "test.db");
   if (!prepared) await migrateTestDatabase(dbPath);
 
-  process.env.DATABASE_URL = `file:${dbPath}`;
-  process.env.DATABASE_PROVIDER = "sqlite";
+  if (prepared?.provider !== "postgresql") {
+    process.env.DATABASE_URL = `file:${dbPath}`;
+    process.env.DATABASE_PROVIDER = "sqlite";
+  }
   process.env.BETTER_AUTH_URL = "http://localhost:3000";
   // Better Auth relaxes CSRF/origin checks under NODE_ENV=test; use the real behaviour.
   process.env.NODE_ENV = "development";
@@ -122,6 +127,7 @@ export function filtersParam(filters: { field: string; op: string; value: string
 /** Copies the seeded test database and its WAL sidecars for direct SQL inspection. */
 export function readOnlyCopy() {
   if (!state) throw new Error("Call getTestServer() before readOnlyCopy().");
+  if (!state.dbPath) throw new Error("readOnlyCopy() is only available for SQLite tests.");
   const dir = mkdtempSync(join(tmpdir(), "moonlight-seed-"));
   const path = join(dir, "seed.db");
   copyFileSync(state.dbPath, path);

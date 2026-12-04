@@ -37,6 +37,7 @@ test.describe("workspace onboarding and team access", () => {
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const workspace = `Verification Co ${stamp}`;
     const teamName = `Support ${stamp}`;
+    const renamedTeam = `Success ${stamp}`;
     const adminEmail = `ui.admin.${stamp}@example.com`;
     const memberEmail = `ui.member.${stamp}@example.com`;
     const memberName = "UI Member";
@@ -167,6 +168,27 @@ test.describe("workspace onboarding and team access", () => {
       await expect(member.getByText("Only administrators can invite teammates.")).toBeVisible();
       await member.getByRole("button", { name: "Users & Teams", exact: true }).click();
       await expect(member.getByText(/Sign in as a Super Admin or Admin to change roles/)).toBeVisible();
+
+      await admin.goto("/settings#teams");
+      await admin.getByRole("button", { name: `Edit ${teamName}`, exact: true }).click();
+      await admin.getByLabel(`Team name for ${teamName}`).fill(renamedTeam);
+      await admin.getByLabel(`Team description for ${teamName}`).fill("Renamed during browser verification");
+      await admin.getByLabel(`Team lead for ${teamName}`).selectOption({ label: memberName });
+      await admin.getByRole("button", { name: "Save team", exact: true }).click();
+      await expect(admin.getByText(renamedTeam, { exact: true }).first()).toBeVisible();
+      await expect(admin.getByText(`Lead: ${memberName}`, { exact: true })).toBeVisible();
+
+      await admin.getByRole("button", { name: `Delete ${renamedTeam}`, exact: true }).click();
+      await expect(admin.getByRole("dialog")).toContainText(renamedTeam);
+      await admin.getByRole("button", { name: "Delete team", exact: true }).click();
+      await expect(admin.getByText(renamedTeam, { exact: true })).toHaveCount(0);
+      const memberTeam = await admin.evaluate(async (name) => {
+        const settings = (await (await fetch("/api/settings")).json()) as {
+          users: { name: string; team: { name: string } | null }[];
+        };
+        return settings.users.find((user) => user.name === name)?.team;
+      }, memberName);
+      expect(memberTeam).toBeNull();
 
       expect(problems.errors).toEqual([]);
     } finally {

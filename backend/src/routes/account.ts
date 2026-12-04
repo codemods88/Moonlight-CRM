@@ -8,7 +8,7 @@ import { audit } from "../services/recordWrite";
 const account = new Hono();
 
 function appOrigin(requestOrigin?: string) {
-  return (requestOrigin ?? process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(
+  return (process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? requestOrigin ?? "http://localhost:3000").replace(
     /\/+$/,
     "",
   );

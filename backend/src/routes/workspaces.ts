@@ -37,7 +37,7 @@ async function uniqueSlug(name: string) {
 }
 
 function origin(c: { req: { header: (name: string) => string | undefined } }) {
-  return (c.req.header("origin") ?? process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+  return (process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? c.req.header("origin") ?? "http://localhost:3000").replace(/\/+$/, "");
 }
 
 workspaces.get("/workspaces/invite/:token", async (c) => {

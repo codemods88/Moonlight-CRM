@@ -5,7 +5,7 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 ## What is included
 
 - **Workspace isolation** — every business table carries a `workspaceId`. A Prisma client extension injects the current workspace on writes and constrains reads, updates and deletes through `AsyncLocalStorage`, so route code cannot accidentally query another tenant.
-- **Onboarding** — create an account and a company workspace, or join with an emailed invitation. The first member of a workspace becomes its Super Admin.
+- **Onboarding** — create an account and a company workspace, or join with an invitation link. The first member of a workspace becomes its Super Admin.
 - **Team access** — Super Admin, Admin and Member roles; admins can invite teammates, change roles, assign teams, suspend accounts, revoke sessions, issue one-time reset links and transfer ownership before deleting a user. An optional workspace setting limits Members to records owned by their own team.
 - **Daily CRM** — contacts, companies, deals with pipelines and stages, tickets, tasks, notes and activity timelines, an inbox, email templates, sequences and reports with CSV export.
 - **Safer imports** — CSV import validation, row-level errors, create/update modes and an import history.
@@ -43,8 +43,8 @@ bun run dev
 | Variable | Purpose |
 | --- | --- |
 | `APP_ORIGIN` | Public browser origin, e.g. `https://crm.example.com` |
-| `BETTER_AUTH_URL` | Better Auth base URL; normally the same as `APP_ORIGIN` |
-| `BETTER_AUTH_SECRET` | Session signing secret, at least 32 characters |
+| `BETTER_AUTH_URL` | Better Auth base URL; normally the same as `APP_ORIGIN`. Required in production. |
+| `BETTER_AUTH_SECRET` | Session signing secret, at least 32 characters. Required in production. |
 | `DATABASE_URL` | `file:./dev.db` for SQLite, or `postgresql://user:pass@host:5432/db?schema=public` |
 | `DATABASE_PROVIDER` | Optional `sqlite` or `postgresql`; inferred from the URL scheme when omitted |
 | `POSTGRES_PASSWORD` | Password used by `docker-compose.postgres.yml`; set in the root `.env` |
@@ -61,12 +61,13 @@ bun run dev:api        # API only
 bun run dev:web        # Vite only
 bun run typecheck      # frontend and backend TypeScript
 bun run lint           # oxlint
-bun run test           # backend integration tests on a temporary database
+bun run test           # backend integration tests on a temporary SQLite database
+bun run test:postgres  # backend integration tests on throwaway PostgreSQL databases
 bun run test:e2e       # Playwright browser suite
 bun run build          # build the frontend into dist/
 bun run start          # production API/static server
 bun run db:generate    # regenerate the SQLite Prisma client
-bun run db:deploy      # apply committed SQLite migrations
+bun run db:deploy      # apply SQLite migrations; upgrades pre-rewrite databases and writes a backup
 bun run db:validate    # validate both schemas and check PostgreSQL schema sync
 bun run db:generate:postgres  # regenerate the PostgreSQL Prisma client
 bun run db:deploy:postgres    # apply committed PostgreSQL migrations
@@ -75,9 +76,13 @@ bun run db:backup      # write a consistent SQLite backup to backups/
 bun run db:restore backups/<file>.db --force
 ```
 
-The backend integration suite copies the schema database to a temporary file and seeds the deterministic **test fixture** explicitly. The fixture is never loaded by the production server.
+The backend integration suite builds a fresh database from the committed migrations and seeds the deterministic **test fixture** explicitly. The fixture is never loaded by the production server.
+
+A SQLite database created before the migration history was rewritten is upgraded in place by `bun run db:deploy`: existing tables and rows are preserved, the data is assigned to a **Migrated workspace**, and the previous admin becomes its Super Admin. The command writes a `.pre-rewrite-*.bak` backup next to the database before changing it.
 
 ## Production
+
+Set `APP_ORIGIN`, `BETTER_AUTH_URL` and a random `BETTER_AUTH_SECRET` of at least 32 characters. The server refuses to start in production without the auth URL and secret, so a restart cannot silently generate a new signing key and sign everyone out.
 
 ### Docker
 
@@ -182,11 +187,12 @@ bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.db --force
 ## Testing
 
 ```bash
-bun run test          # 80+ backend integration tests on a fresh migrated database
+bun run test          # backend integration tests on a fresh migrated SQLite database
+bun run test:postgres # the same suite against throwaway PostgreSQL databases
 bun run test:e2e      # requires Chromium system libraries
 ```
 
-The backend suite creates a disposable SQLite database from the committed migrations and seeds it explicitly; it never reads local `dev.db` data. The Playwright server uses the same fresh-database approach. CI in `.github/workflows/ci.yml` runs install, both schema validations, SQLite Prisma generation and migrations, typecheck, lint, the backend suite and a production build. A separate job starts PostgreSQL 16, applies the PostgreSQL migrations and runs `bun scripts/postgres-smoke.ts`, which checks the schema, tenant writes and PostgreSQL full-text search. A third job runs Playwright.
+The backend suite creates a disposable database from the committed migrations and seeds it explicitly; it never reads local `dev.db` data. SQLite uses a temporary file per test process, while PostgreSQL creates a throwaway database per test process. The Playwright server uses the same fresh SQLite approach. CI in `.github/workflows/ci.yml` runs install, both schema validations, SQLite Prisma generation and migrations, typecheck, lint, the backend suite and a production build. A separate job starts PostgreSQL 16, applies the PostgreSQL migrations, runs the backend integration suite with `bun run test:postgres` and then runs `bun scripts/postgres-smoke.ts`, which checks the schema, tenant writes and PostgreSQL full-text search. The PostgreSQL suite creates one throwaway database per test process; only SQLite file-format, rewritten-history and date-shift tests are skipped in that mode. A third job runs Playwright.
 
 ## Project layout
 

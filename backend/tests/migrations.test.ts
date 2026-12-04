@@ -46,7 +46,9 @@ const REQUIRED_TABLES = [
   "AuditLog",
 ];
 
-describe("database migrations", () => {
+const isPostgres = process.env.DATABASE_PROVIDER === "postgresql";
+
+describe.skipIf(isPostgres)("database migrations", () => {
   it("applies every migration to a fresh SQLite database", async () => {
     const proc = Bun.spawn(
       ["bunx", "prisma", "migrate", "deploy", "--schema", "backend/prisma/schema.prisma"],

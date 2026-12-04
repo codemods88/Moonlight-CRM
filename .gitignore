@@ -13,8 +13,11 @@ backend/prisma/dev.db-shm
 coverage
 
 backups/
+artifacts/
 test-results/
 playwright-report/
+backend/.auth-secret.lock
+backend/prisma/*.bak
 backend/prisma/e2e.db
 backend/prisma/e2e.db-journal
 backend/prisma/e2e.db-wal

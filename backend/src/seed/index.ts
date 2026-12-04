@@ -156,6 +156,11 @@ async function ensureUsers(seedDate: Date): Promise<{ users: SeedUser[]; teamIds
     });
   }
 
+  for (const teamId of Object.values(teamIds)) {
+    const lead = users.find((user) => user.teamId === teamId);
+    if (lead) await prisma.team.update({ where: { id: teamId }, data: { leadId: lead.id } });
+  }
+
   return { users, teamIds };
 }
 

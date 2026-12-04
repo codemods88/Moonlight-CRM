@@ -83,6 +83,7 @@ model User {
   updatedAt     DateTime  @updatedAt
 
   team          Team?            @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  ledTeams      Team[]           @relation("TeamLead")
   sessions      Session[]
   accounts      Account[]
   contacts      Contact[]
@@ -165,10 +166,13 @@ model Team {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  users User[]
+  leadId      String?
+  lead        User?    @relation("TeamLead", fields: [leadId], references: [id], onDelete: SetNull)
+  users       User[]
 
   @@unique([workspaceId, name])
   @@index([workspaceId])
+  @@index([leadId])
 }
 
 // ────────────────────────────── CRM core ──────────────────────────────

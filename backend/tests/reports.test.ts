@@ -1,6 +1,6 @@
-import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { apiJson, login, readOnlyCopy, type Session } from "./helpers";
+import { prismaUnscoped } from "../src/lib/prisma";
+import { apiJson, getTestServer, login, type Session } from "./helpers";
 
 type Report = {
   generatedAt: string;
@@ -23,65 +23,65 @@ type Report = {
   underlying: { deals: unknown[]; tickets: unknown[] };
 };
 
+type DealRow = {
+  amount: number;
+  closedAt: Date | null;
+  stageId: string;
+  stage: { isClosedWon: boolean; isClosedLost: boolean; probability: number };
+};
+
+type TicketRow = { status: string; priority: string };
+
 let dana: Session;
-let db: Database;
-let copy: ReturnType<typeof readOnlyCopy>;
 let report: Report;
+let deals: DealRow[];
+let tickets: TicketRow[];
 
 beforeAll(async () => {
+  await getTestServer();
   dana = await login("dana.whitfield@brightwavesolar.example");
   report = await apiJson<Report>(dana, "/api/reports?range=all");
-  copy = readOnlyCopy();
-  db = new Database(copy.path, { readonly: true });
+  deals = await prismaUnscoped.deal.findMany({
+    where: { deletedAt: null },
+    select: {
+      amount: true,
+      closedAt: true,
+      stageId: true,
+      stage: { select: { isClosedWon: true, isClosedLost: true, probability: true } },
+    },
+  });
+  tickets = await prismaUnscoped.ticket.findMany({
+    where: { deletedAt: null },
+    select: { status: true, priority: true },
+  });
 });
-
-function number(sql: string): number {
-  const row = db.query(sql).get() as { value: number | bigint | null } | null;
-  return row?.value === null || row?.value === undefined ? 0 : Number(row.value);
-}
 
 describe("reports", () => {
   it("computes closed-won and open pipeline totals from database records", () => {
-    const closed = number(
-      `SELECT SUM(d.amount) value FROM Deal d JOIN PipelineStage s ON s.id = d.stageId
-       WHERE s.isClosedWon = 1 AND d.deletedAt IS NULL`,
-    );
-    const closedCount = number(
-      `SELECT COUNT(*) value FROM Deal d JOIN PipelineStage s ON s.id = d.stageId
-       WHERE s.isClosedWon = 1 AND d.deletedAt IS NULL`,
-    );
-    const open = number(
-      `SELECT SUM(d.amount) value FROM Deal d JOIN PipelineStage s ON s.id = d.stageId
-       WHERE s.isClosedWon = 0 AND s.isClosedLost = 0 AND d.deletedAt IS NULL`,
-    );
-    expect(report.kpis.closedWon.amount).toBe(closed);
-    expect(report.kpis.closedWon.count).toBe(closedCount);
-    expect(report.kpis.openPipeline.amount).toBe(open);
+    const won = deals.filter((deal) => deal.stage.isClosedWon && deal.closedAt);
+    const open = deals.filter((deal) => !deal.closedAt);
+    const closedAmount = won.reduce((sum, deal) => sum + deal.amount, 0);
+    const openAmount = open.reduce((sum, deal) => sum + deal.amount, 0);
+
+    expect(report.kpis.closedWon).toEqual({ count: won.length, amount: closedAmount });
+    expect(report.kpis.openPipeline.amount).toBe(openAmount);
     expect(report.kpis.closedWon.amount).toBeGreaterThan(0);
     expect(report.kpis.openPipeline.amount).toBeGreaterThan(0);
   });
 
   it("computes the weighted pipeline from stage probabilities", () => {
-    const weighted = number(
-      `SELECT ROUND(SUM(d.amount * s.probability / 100.0)) value FROM Deal d
-       JOIN PipelineStage s ON s.id = d.stageId
-       WHERE s.isClosedWon = 0 AND s.isClosedLost = 0 AND d.deletedAt IS NULL`,
-    );
+    const weighted = deals
+      .filter((deal) => !deal.closedAt)
+      .reduce((sum, deal) => sum + Math.round((deal.amount * deal.stage.probability) / 100), 0);
     expect(report.kpis.weightedPipeline).toBe(weighted);
     const stageWeighted = report.sales.pipelineByStage.reduce((sum, stage) => sum + stage.weighted, 0);
     expect(Math.abs(stageWeighted - report.kpis.weightedPipeline)).toBeLessThanOrEqual(5);
   });
 
   it("reports a win rate consistent with closed deals", () => {
-    const won = number(
-      `SELECT COUNT(*) value FROM Deal d JOIN PipelineStage s ON s.id = d.stageId
-       WHERE s.isClosedWon = 1 AND d.deletedAt IS NULL`,
-    );
-    const lost = number(
-      `SELECT COUNT(*) value FROM Deal d JOIN PipelineStage s ON s.id = d.stageId
-       WHERE s.isClosedLost = 1 AND d.deletedAt IS NULL`,
-    );
-    expect(report.kpis.winRate).toBeCloseTo((won / (won + lost)) * 100, 0);
+    const won = deals.filter((deal) => deal.stage.isClosedWon && deal.closedAt).length;
+    const lost = deals.filter((deal) => deal.stage.isClosedLost && deal.closedAt).length;
+    expect(report.kpis.winRate).toBe(Math.round((won / (won + lost)) * 100));
   });
 
   it("returns twelve won-by-month buckets that add up to closed won", () => {
@@ -93,14 +93,14 @@ describe("reports", () => {
   });
 
   it("reports ticket service metrics from database records", () => {
-    const closedTickets = number("SELECT COUNT(*) value FROM Ticket WHERE status = 'Closed' AND deletedAt IS NULL");
+    const closedTickets = tickets.filter((ticket) => ticket.status === "Closed").length;
     const statusRows = report.service.ticketsByStatus as unknown as Record<string, unknown>[];
     const total = statusRows.reduce((sum, row) => sum + Number(row.count), 0);
     expect(total).toBe(60);
     const closedRow = statusRows.find((row) => (row.status ?? row.name) === "Closed");
     expect(Number(closedRow?.count)).toBe(closedTickets);
 
-    const high = number("SELECT COUNT(*) value FROM Ticket WHERE priority = 'High' AND status != 'Closed' AND deletedAt IS NULL");
+    const high = tickets.filter((ticket) => ticket.priority === "High" && ticket.status !== "Closed").length;
     const priorityRows = report.service.openTicketsByPriority as unknown as Record<string, unknown>[];
     const highRow = priorityRows.find((row) => (row.priority ?? row.name) === "High");
     expect(Number(highRow?.count ?? 0)).toBe(high);

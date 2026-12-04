@@ -20,7 +20,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run db:validate
       - run: bun run db:generate
-      - run: bunx prisma migrate deploy --schema backend/prisma/schema.prisma
+      - run: bun run db:deploy
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run test
@@ -45,6 +45,7 @@ jobs:
     env:
       DATABASE_PROVIDER: postgresql
       DATABASE_URL: postgresql://moonlight:moonlight@localhost:5432/moonlight?schema=public
+      BETTER_AUTH_SECRET: pg-secret-pg-secret-pg-secret-1234
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -54,6 +55,7 @@ jobs:
       - run: bun run db:validate
       - run: bun run db:generate:postgres
       - run: bun run db:deploy:postgres
+      - run: bun run test:postgres
       - run: bun run db:smoke:postgres
 
   e2e:

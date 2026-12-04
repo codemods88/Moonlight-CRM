@@ -30,16 +30,20 @@ export function clearPasswordResetLink(userId: string): void {
   passwordResetLinks.delete(userId);
 }
 
-export const trustedOrigins = [
-  "http://localhost:3000",
-  "http://127.0.0.1:3000",
-  "https://*.agent37.app",
-  "https://*.style.dev",
-  "https://*.freebuff.app",
-  "https://*.freebuff.site",
-  "https://*.agent37.app",
-  ...configuredOrigins,
-];
+export const trustedOrigins = Array.from(
+  new Set(
+    [
+      ...(process.env.NODE_ENV === "production"
+        ? []
+        : ["http://localhost:3000", "http://127.0.0.1:3000"]),
+      process.env.APP_ORIGIN,
+      process.env.BETTER_AUTH_URL,
+      ...configuredOrigins,
+    ]
+      .filter((value): value is string => Boolean(value))
+      .map((value) => value.trim().replace(/\/+$/, "")),
+  ),
+);
 
 export const auth = betterAuth({
   appName: "Moonlight CRM",

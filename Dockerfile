@@ -19,4 +19,4 @@ RUN mkdir -p /data
 # this with a PostgreSQL URL and builds with DATABASE_PROVIDER=postgresql.
 ENV DATABASE_URL=file:/data/moonlight.db
 EXPOSE 8787
-CMD ["sh", "-c", "if [ \"$DATABASE_PROVIDER\" = \"postgresql\" ]; then SCHEMA=backend/prisma/postgresql/schema.prisma; else SCHEMA=backend/prisma/schema.prisma; fi; bunx prisma migrate deploy --schema \"$SCHEMA\" && bun backend/src/index.ts"]
+CMD ["sh", "-c", "if [ \"$DATABASE_PROVIDER\" = \"postgresql\" ]; then bun run db:deploy:postgres; else bun scripts/deploy-sqlite.ts; fi && bun backend/src/index.ts"]

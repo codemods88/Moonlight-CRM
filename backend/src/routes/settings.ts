@@ -80,7 +80,10 @@ settings.get("/settings", async (c) => {
         include: { team: { select: { id: true, name: true } } },
         orderBy: { name: "asc" },
       }),
-      prisma.team.findMany({ orderBy: { name: "asc" } }),
+      prisma.team.findMany({
+        include: { lead: { select: { id: true, name: true } } },
+        orderBy: { name: "asc" },
+      }),
       prisma.pipeline.findMany({ include: { stages: { orderBy: { order: "asc" } } }, orderBy: { name: "asc" } }),
       prisma.contact.count({ where: { deletedAt: null } }),
       prisma.company.count({ where: { deletedAt: null } }),
@@ -185,9 +188,85 @@ settings.post("/settings/teams", async (c) => {
     const description = optionalString(body.description, "Description", 200);
     const existing = await prisma.team.findFirst({ where: { name } });
     if (existing) return jsonError(c, 400, "A team with that name already exists.");
-    const team = await prisma.team.create({ data: { name, description } });
+    const team = await prisma.team.create({
+      data: { name, description },
+      include: { lead: { select: { id: true, name: true } } },
+    });
     await audit(actor.id, "team.created", "team", team.id, `Created team ${team.name}`);
     return c.json({ team }, 201);
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.patch("/settings/teams/:id", async (c) => {
+  try {
+    const { user: actor } = await requireAdmin(c);
+    const team = await prisma.team.findUnique({ where: { id: c.req.param("id") } });
+    if (!team) return jsonError(c, 404, "That team could not be found.");
+    const body = await c.req.json().catch(() => ({}));
+    const data: { name?: string; description?: string | null; leadId?: string | null } = {};
+
+    if (body.name !== undefined) {
+      const name = requiredString(body.name, "Team name", 80);
+      const duplicate = await prisma.team.findFirst({ where: { name, id: { not: team.id } } });
+      if (duplicate) return jsonError(c, 400, "A team with that name already exists.");
+      data.name = name;
+    }
+    if (body.description !== undefined) {
+      data.description = optionalString(body.description, "Description", 200);
+    }
+    if (body.leadId !== undefined) {
+      const leadId = body.leadId === null || body.leadId === "" ? null : String(body.leadId);
+      if (leadId) {
+        const lead = await prisma.user.findUnique({
+          where: { id: leadId },
+          select: { id: true, teamId: true, disabledAt: true },
+        });
+        if (!lead) return jsonError(c, 400, "That team lead could not be found.");
+        if (lead.disabledAt) return jsonError(c, 400, "A suspended member cannot lead a team.");
+        if (lead.teamId !== team.id) {
+          return jsonError(c, 400, "A team lead must be a member of that team.");
+        }
+      }
+      data.leadId = leadId;
+    }
+
+    const before = { name: team.name, description: team.description, leadId: team.leadId };
+    const updated = await prisma.team.update({
+      where: { id: team.id },
+      data,
+      include: { lead: { select: { id: true, name: true } } },
+    });
+    await audit(actor.id, "team.updated", "team", team.id, `Updated team ${updated.name}`, {
+      before,
+      after: { name: updated.name, description: updated.description, leadId: updated.leadId },
+    });
+    return c.json({ team: updated });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.delete("/settings/teams/:id", async (c) => {
+  try {
+    const { user: actor } = await requireAdmin(c);
+    const team = await prisma.team.findUnique({
+      where: { id: c.req.param("id") },
+      select: { id: true, name: true, leadId: true },
+    });
+    if (!team) return jsonError(c, 404, "That team could not be found.");
+
+    const membersUnassigned = await prisma.$transaction(async (tx) => {
+      const unassigned = await tx.user.updateMany({ where: { teamId: team.id }, data: { teamId: null } });
+      await tx.team.delete({ where: { id: team.id } });
+      return unassigned.count;
+    });
+    await audit(actor.id, "team.deleted", "team", team.id, `Deleted team ${team.name}`, {
+      membersUnassigned,
+      leadId: team.leadId,
+    });
+    return c.json({ ok: true, membersUnassigned });
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -247,7 +326,14 @@ settings.patch("/settings/users/:id", async (c) => {
         data,
         include: { team: { select: { id: true, name: true } } },
       });
+      if (data.teamId !== undefined && target.teamId && data.teamId !== target.teamId) {
+        await tx.team.updateMany({
+          where: { id: target.teamId, leadId: target.id },
+          data: { leadId: null },
+        });
+      }
       if (data.disabledAt) {
+        await tx.team.updateMany({ where: { leadId: target.id }, data: { leadId: null } });
         await tx.session.deleteMany({ where: { userId: target.id } });
       }
       return next;

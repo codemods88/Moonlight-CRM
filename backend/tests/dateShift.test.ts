@@ -11,10 +11,13 @@ const repo = join(import.meta.dir, "..");
 const tempDir = mkdtempSync(join(tmpdir(), "moonlight-dateshift-"));
 const dbPath = join(tempDir, "shift.db");
 const scriptPath = join(repo, ".tmp-date-shift-check.ts");
-const seededServer = await getTestServer();
-copyFileSync(seededServer.dbPath, dbPath);
-for (const suffix of ["-wal", "-shm"]) {
-  if (existsSync(`${seededServer.dbPath}${suffix}`)) copyFileSync(`${seededServer.dbPath}${suffix}`, `${dbPath}${suffix}`);
+const isPostgres = process.env.DATABASE_PROVIDER === "postgresql";
+if (!isPostgres) {
+  const seededServer = await getTestServer();
+  copyFileSync(seededServer.dbPath, dbPath);
+  for (const suffix of ["-wal", "-shm"]) {
+    if (existsSync(`${seededServer.dbPath}${suffix}`)) copyFileSync(`${seededServer.dbPath}${suffix}`, `${dbPath}${suffix}`);
+  }
 }
 
 afterAll(() => {
@@ -22,7 +25,7 @@ afterAll(() => {
   rmSync(scriptPath, { force: true });
 });
 
-describe("date shift SQL", () => {
+describe.skipIf(isPostgres)("date shift SQL", () => {
   it("builds valid assignments for integer and text timestamps", () => {
     expect(buildDateShiftAssignment("integer", "createdAt", 3)).toBe(
       `createdAt = createdAt + ${3 * DAY_MS}`,

@@ -36,11 +36,17 @@ loadBackendEnv();
 if (!process.env.DATABASE_URL) {
   process.env.DATABASE_URL = `file:${databaseFile}`;
 }
-if (!process.env.BETTER_AUTH_URL) {
-  process.env.BETTER_AUTH_URL = process.env.APP_URL ?? "http://localhost:3000";
-}
 if (!process.env.NODE_ENV) {
   process.env.NODE_ENV = "development";
+}
+if (!process.env.BETTER_AUTH_URL) {
+  const publicOrigin = process.env.APP_ORIGIN ?? process.env.APP_URL;
+  if (!publicOrigin && process.env.NODE_ENV === "production") {
+    throw new Error(
+      "APP_ORIGIN or BETTER_AUTH_URL must be set to the public application origin in production.",
+    );
+  }
+  process.env.BETTER_AUTH_URL = publicOrigin ?? "http://localhost:3000";
 }
 
 export function ensureDatabaseDirectory() {

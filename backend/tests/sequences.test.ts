@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { Database } from "bun:sqlite";
+import { prismaUnscoped } from "../src/lib/prisma";
 import { apiJson, getTestServer, login, request, type Session } from "./helpers";
 
 type Contact = { id: string; firstName: string; lastName: string; email: string };
@@ -11,12 +11,11 @@ type Detail = {
 type Advance = { advanced: number; completed: number; enrollments: number };
 
 let dana: Session;
-let dbPath = "";
 const unique = Date.now().toString(36);
 
 beforeAll(async () => {
   dana = await login("dana.whitfield@brightwavesolar.example");
-  dbPath = (await getTestServer()).dbPath;
+  await getTestServer();
 });
 
 afterAll(() => {
@@ -60,11 +59,11 @@ async function enroll(sequenceId: string, contactId: string) {
   });
 }
 
-function queryDb<T>(sql: string, ...params: string[]): T[] {
-  const db = new Database(dbPath, { readonly: true });
-  const rows = db.query(sql).all(...params) as T[];
-  db.close();
-  return rows;
+async function sequenceTasks(contactId: string) {
+  return prismaUnscoped.task.findMany({
+    where: { contactId },
+    select: { title: true, type: true, status: true },
+  });
 }
 
 describe("sequence execution simulation", () => {
@@ -100,22 +99,19 @@ describe("sequence execution simulation", () => {
     );
     expect(contactDetail.activities.some((activity) => activity.title === "Welcome to Brightwave Solar")).toBe(true);
 
-    const tasks = queryDb<{ title: string; type: string }>(
-      "SELECT title, type FROM Task WHERE contactId = ?",
-      contact.id,
-    );
+    const tasks = await sequenceTasks(contact.id);
     expect(tasks).toHaveLength(0);
 
     const second = await apiJson<Advance>(dana, `/api/sequences/${sequence.id}/advance`, { method: "POST", json: {} });
     expect(second).toEqual({ advanced: 0, completed: 0, enrollments: 0 });
 
-    const audits = queryDb<{ action: string; metadata: string }>(
-      "SELECT action, metadata FROM AuditLog WHERE entityId = ?",
-      sequence.id,
-    );
+    const audits = await prismaUnscoped.auditLog.findMany({
+      where: { entityId: sequence.id },
+      select: { action: true, metadata: true },
+    });
     const processed = audits.find((row) => row.action === "sequence.steps_processed");
     expect(processed).toBeTruthy();
-    expect(JSON.parse(processed!.metadata).advanced).toBe(1);
+    expect(JSON.parse(processed!.metadata!).advanced).toBe(1);
   });
 
   it("creates a follow-up task and completes an enrollment on its final step", async () => {
@@ -138,10 +134,7 @@ describe("sequence execution simulation", () => {
     expect(enrollment.status).toBe("completed");
     expect(enrollment.currentStep).toBe(2);
 
-    const tasks = queryDb<{ title: string; type: string; status: string }>(
-      "SELECT title, type, status FROM Task WHERE contactId = ?",
-      contact.id,
-    );
+    const tasks = await sequenceTasks(contact.id);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ title: "Send the savings summary", type: "To-do", status: "open" });
 

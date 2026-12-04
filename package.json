@@ -20,11 +20,12 @@
     "db:push": "bun scripts/prisma-cli.ts db push --schema backend/prisma/schema.prisma",
     "db:seed": "bun backend/src/seed/run.ts",
     "test": "bun test --isolate --timeout 30000 backend/tests",
+    "test:postgres": "bun scripts/sync-postgres-schema.ts && bun scripts/prisma-cli.ts generate --schema backend/prisma/postgresql/schema.prisma && bun scripts/test-postgres.ts",
     "lint": "oxlint frontend/src backend/src",
     "test:e2e": "playwright test",
     "db:backup": "bun scripts/backup-db.ts",
     "start": "bun backend/src/index.ts",
-    "db:deploy": "bun scripts/prisma-cli.ts migrate deploy --schema backend/prisma/schema.prisma",
+    "db:deploy": "bun scripts/deploy-sqlite.ts",
     "db:deploy:postgres": "bun scripts/sync-postgres-schema.ts && bun scripts/prisma-cli.ts migrate deploy --schema backend/prisma/postgresql/schema.prisma",
     "db:smoke:postgres": "bun scripts/postgres-smoke.ts",
     "db:restore": "bun scripts/restore-db.ts"

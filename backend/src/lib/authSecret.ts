@@ -7,8 +7,18 @@ const envFile = path.join(backendDir, ".env");
 const lockFile = path.join(backendDir, ".auth-secret.lock");
 const MIN_SECRET_LENGTH = 32;
 
+const PLACEHOLDER_SECRETS = new Set([
+  "replace-with-a-long-random-secret",
+  "replace-with-a-32-character-secret",
+  "change-me",
+]);
+
 function isValidSecret(value: string | undefined | null): value is string {
-  return typeof value === "string" && value.trim().length >= MIN_SECRET_LENGTH;
+  return (
+    typeof value === "string" &&
+    value.trim().length >= MIN_SECRET_LENGTH &&
+    !PLACEHOLDER_SECRETS.has(value.trim().toLowerCase())
+  );
 }
 
 function readEnvFile(): Record<string, string> {
@@ -75,6 +85,13 @@ export function ensureAuthSecret(): string {
   if (isValidSecret(fromFile)) {
     process.env.BETTER_AUTH_SECRET = fromFile;
     return fromFile;
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "BETTER_AUTH_SECRET must be set to at least 32 characters in production. " +
+        "Set it in the environment before starting the server.",
+    );
   }
 
   fs.mkdirSync(backendDir, { recursive: true });

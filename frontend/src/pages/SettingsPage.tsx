@@ -7,6 +7,7 @@ import {
   KeyRound,
   LogOut,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Plus,
   Save,
@@ -49,9 +50,11 @@ type SettingsUser = {
   disabledAt: string | null;
 };
 
+type SettingsTeam = { id: string; name: string; description: string | null; lead: { id: string; name: string } | null };
+
 type SettingsData = {
   users: SettingsUser[];
-  teams: { id: string; name: string; description: string | null }[];
+  teams: SettingsTeam[];
   pipelines: Pipeline[];
   counts: { contacts: number; companies: number; deals: number; tickets: number };
   canManage?: boolean;
@@ -108,6 +111,13 @@ export default function SettingsPage() {
   const [teamName, setTeamName] = useState("");
   const [teamDescription, setTeamDescription] = useState("");
   const [teamBusy, setTeamBusy] = useState(false);
+  const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
+  const [editTeamName, setEditTeamName] = useState("");
+  const [editTeamDescription, setEditTeamDescription] = useState("");
+  const [editTeamLeadId, setEditTeamLeadId] = useState("");
+  const [teamEditBusy, setTeamEditBusy] = useState(false);
+  const [deleteTeamTarget, setDeleteTeamTarget] = useState<SettingsTeam | null>(null);
+  const [deletingTeam, setDeletingTeam] = useState(false);
   const isAdmin = currentUser?.role === "super_admin" || currentUser?.role === "admin";
   const [auditQuery, setAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState("");
@@ -256,6 +266,59 @@ export default function SettingsPage() {
       toast.error(err instanceof Error ? err.message : "Could not create the team.");
     } finally {
       setTeamBusy(false);
+    }
+  };
+
+  const beginTeamEdit = (team: SettingsTeam) => {
+    setEditingTeamId(team.id);
+    setEditTeamName(team.name);
+    setEditTeamDescription(team.description ?? "");
+    setEditTeamLeadId(team.lead?.id ?? "");
+  };
+
+  const cancelTeamEdit = () => {
+    setEditingTeamId(null);
+    setEditTeamName("");
+    setEditTeamDescription("");
+    setEditTeamLeadId("");
+  };
+
+  const saveTeam = async (team: SettingsTeam) => {
+    if (editTeamName.trim().length < 2) {
+      toast.error("Enter a team name.");
+      return;
+    }
+    setTeamEditBusy(true);
+    try {
+      await api.patch(`/settings/teams/${team.id}`, {
+        name: editTeamName.trim(),
+        description: editTeamDescription.trim() || null,
+        leadId: editTeamLeadId || null,
+      });
+      toast.success("Team updated.");
+      cancelTeamEdit();
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update the team.");
+    } finally {
+      setTeamEditBusy(false);
+    }
+  };
+
+  const deleteTeam = async () => {
+    if (!deleteTeamTarget) return;
+    setDeletingTeam(true);
+    try {
+      const result = await api.del<{ membersUnassigned: number }>(`/settings/teams/${deleteTeamTarget.id}`);
+      toast.success(
+        `${deleteTeamTarget.name} deleted. ${result.membersUnassigned} member${result.membersUnassigned === 1 ? "" : "s"} unassigned.`,
+      );
+      setDeleteTeamTarget(null);
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete the team.");
+    } finally {
+      setDeletingTeam(false);
     }
   };
 
@@ -481,25 +544,100 @@ export default function SettingsPage() {
               <div className="report-grid">
                 {data.teams.map((team) => {
                   const members = data.users.filter((user) => user.team?.id === team.id);
+                  const editing = editingTeamId === team.id;
                   return (
                     <div key={team.id} className="card card-pad">
                       <div className="row-between">
-                        <div className="strong">{team.name}</div>
-                        <Badge tone="info">{members.length} {members.length === 1 ? "member" : "members"}</Badge>
-                      </div>
-                      <p className="small muted" style={{ marginTop: 4 }}>
-                        {team.description ?? "No description."}
-                      </p>
-                      <div className="stack gap-8" style={{ marginTop: 12 }}>
-                        {members.map((member) => (
-                          <div key={member.id} className="inline" style={{ gap: 8 }}>
-                            <Avatar name={member.name} image={member.image} size={24} />
-                            <span className="small">{member.name}</span>
-                            <span className="tiny muted">{roleLabel(member.role)}</span>
+                        <div>
+                          <div className="strong">{team.name}</div>
+                          <div className="tiny muted" style={{ marginTop: 2 }}>
+                            {team.lead ? `Lead: ${team.lead.name}` : "No lead assigned"}
                           </div>
-                        ))}
-                        {!members.length ? <span className="small muted">No members assigned.</span> : null}
+                        </div>
+                        <div className="inline" style={{ gap: 6 }}>
+                          <Badge tone="info">{members.length} {members.length === 1 ? "member" : "members"}</Badge>
+                          {isAdmin && !editing ? (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Edit ${team.name}`}
+                                icon={<Pencil size={14} />}
+                                onClick={() => beginTeamEdit(team)}
+                              >
+                                Edit
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Delete ${team.name}`}
+                                icon={<Trash2 size={14} />}
+                                onClick={() => setDeleteTeamTarget(team)}
+                              >
+                                Delete
+                              </Button>
+                            </>
+                          ) : null}
+                        </div>
                       </div>
+                      {editing ? (
+                        <div className="stack gap-8" style={{ marginTop: 12 }}>
+                          <TextInput
+                            value={editTeamName}
+                            aria-label={`Team name for ${team.name}`}
+                            placeholder="Team name"
+                            onChange={(event) => setEditTeamName(event.target.value)}
+                          />
+                          <TextInput
+                            value={editTeamDescription}
+                            aria-label={`Team description for ${team.name}`}
+                            placeholder="Description (optional)"
+                            onChange={(event) => setEditTeamDescription(event.target.value)}
+                          />
+                          <Select
+                            value={editTeamLeadId}
+                            aria-label={`Team lead for ${team.name}`}
+                            onChange={(event) => setEditTeamLeadId(event.target.value)}
+                          >
+                            <option value="">No team lead</option>
+                            {members.map((member) => (
+                              <option key={member.id} value={member.id}>
+                                {member.name}
+                              </option>
+                            ))}
+                          </Select>
+                          <div className="inline" style={{ gap: 8 }}>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              icon={<Save size={14} />}
+                              loading={teamEditBusy}
+                              onClick={() => void saveTeam(team)}
+                            >
+                              Save team
+                            </Button>
+                            <Button variant="outline" size="sm" onClick={cancelTeamEdit}>
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="small muted" style={{ marginTop: 4 }}>
+                            {team.description ?? "No description."}
+                          </p>
+                          <div className="stack gap-8" style={{ marginTop: 12 }}>
+                            {members.map((member) => (
+                              <div key={member.id} className="inline" style={{ gap: 8 }}>
+                                <Avatar name={member.name} image={member.image} size={24} />
+                                <span className="small">{member.name}</span>
+                                <span className="tiny muted">{roleLabel(member.role)}</span>
+                              </div>
+                            ))}
+                            {!members.length ? <span className="small muted">No members assigned.</span> : null}
+                          </div>
+                        </>
+                      )}
                     </div>
                   );
                 })}
@@ -692,6 +830,16 @@ export default function SettingsPage() {
           ) : null}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTeamTarget)}
+        title={`Delete ${deleteTeamTarget?.name ?? "this team"}?`}
+        message="Members will remain in the workspace but will no longer be assigned to a team. Records owned by members are unchanged."
+        confirmLabel="Delete team"
+        loading={deletingTeam}
+        onCancel={() => setDeleteTeamTarget(null)}
+        onConfirm={() => void deleteTeam()}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

@@ -1,64 +1,74 @@
-import { Database } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { getTestServer, readOnlyCopy } from "./helpers";
-
-let db: Database;
-let copy: ReturnType<typeof readOnlyCopy>;
-
-function count(sql: string): number {
-  const row = db.query(sql).get() as { c: number | bigint } | null;
-  return row ? Number(row.c) : 0;
-}
-
-function asDate(value: unknown): Date | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "number") return new Date(value);
-  const parsed = new Date(String(value));
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
+import { beforeAll, describe, expect, it } from "bun:test";
+import { prismaUnscoped } from "../src/lib/prisma";
+import { getTestServer } from "./helpers";
 
 beforeAll(async () => {
   await getTestServer();
-  copy = readOnlyCopy();
-  db = new Database(copy.path, { readonly: true });
-});
-
-afterAll(() => {
-  db?.close();
-  copy?.cleanup();
 });
 
 describe("seed integrity", () => {
-  it("has the exact record counts requested by the spec", () => {
-    expect(count("SELECT COUNT(*) c FROM Company")).toBe(120);
-    expect(count("SELECT COUNT(*) c FROM Contact")).toBe(400);
-    expect(count("SELECT COUNT(*) c FROM Deal")).toBe(80);
-    expect(count("SELECT COUNT(*) c FROM Ticket")).toBe(60);
-    expect(count("SELECT COUNT(*) c FROM Task")).toBe(110);
-    expect(count("SELECT COUNT(*) c FROM Conversation")).toBe(24);
-    expect(count("SELECT COUNT(*) c FROM Sequence")).toBe(4);
-    expect(count("SELECT COUNT(*) c FROM EmailTemplate")).toBe(8);
-    expect(count("SELECT COUNT(*) c FROM User")).toBe(6);
-    expect(count("SELECT COUNT(*) c FROM Team")).toBe(3);
-    const enrollments = count("SELECT COUNT(*) c FROM Enrollment");
+  it("has the exact record counts requested by the spec", async () => {
+    const [
+      companies,
+      contacts,
+      deals,
+      tickets,
+      tasks,
+      conversations,
+      sequences,
+      templates,
+      users,
+      teams,
+      enrollments,
+      imports,
+    ] = await Promise.all([
+      prismaUnscoped.company.count(),
+      prismaUnscoped.contact.count(),
+      prismaUnscoped.deal.count(),
+      prismaUnscoped.ticket.count(),
+      prismaUnscoped.task.count(),
+      prismaUnscoped.conversation.count(),
+      prismaUnscoped.sequence.count(),
+      prismaUnscoped.emailTemplate.count(),
+      prismaUnscoped.user.count(),
+      prismaUnscoped.team.count(),
+      prismaUnscoped.enrollment.count(),
+      prismaUnscoped.import.count(),
+    ]);
+    expect(companies).toBe(120);
+    expect(contacts).toBe(400);
+    expect(deals).toBe(80);
+    expect(tickets).toBe(60);
+    expect(tasks).toBe(110);
+    expect(conversations).toBe(24);
+    expect(sequences).toBe(4);
+    expect(templates).toBe(8);
+    expect(users).toBe(6);
+    expect(teams).toBe(3);
     expect(enrollments).toBeGreaterThanOrEqual(85);
     expect(enrollments).toBeLessThanOrEqual(95);
-    expect(count("SELECT COUNT(*) c FROM Import")).toBe(1);
+    expect(imports).toBe(1);
   });
 
-  it("splits contacts between companies and homeowners", () => {
-    expect(count("SELECT COUNT(*) c FROM Contact WHERE companyId IS NOT NULL")).toBe(230);
-    expect(count("SELECT COUNT(*) c FROM Contact WHERE isHomeowner = 1")).toBe(170);
+  it("splits contacts between companies and homeowners", async () => {
+    const [withCompany, homeowners] = await Promise.all([
+      prismaUnscoped.contact.count({ where: { companyId: { not: null } } }),
+      prismaUnscoped.contact.count({ where: { isHomeowner: true } }),
+    ]);
+    expect(withCompany).toBe(230);
+    expect(homeowners).toBe(170);
   });
 
-  it("matches the required sales stage distribution", () => {
-    const rows = db
-      .query(
-        `SELECT s.name AS name, COUNT(*) AS c FROM Deal d JOIN PipelineStage s ON s.id = d.stageId
-         WHERE s.pipelineId = 'seed_pipeline_sales' GROUP BY s.name`,
-      )
-      .all() as { name: string; c: number }[];
-    const byName = new Map(rows.map((row) => [row.name, Number(row.c)]));
+  it("matches the required sales stage distribution", async () => {
+    const [stages, groups] = await Promise.all([
+      prismaUnscoped.pipelineStage.findMany({
+        where: { pipelineId: "seed_pipeline_sales" },
+        select: { id: true, name: true },
+      }),
+      prismaUnscoped.deal.groupBy({ by: ["stageId"], _count: { _all: true } }),
+    ]);
+    const counts = new Map(groups.map((group) => [group.stageId, group._count._all]));
+    const byName = new Map(stages.map((stage) => [stage.name, counts.get(stage.id) ?? 0]));
     expect(byName.get("Appointment scheduled")).toBe(12);
     expect(byName.get("Qualified to buy")).toBe(12);
     expect(byName.get("Presentation scheduled")).toBe(11);
@@ -68,80 +78,89 @@ describe("seed integrity", () => {
     expect(byName.get("Closed lost")).toBe(10);
   });
 
-  it("keeps won deals inside the previous twelve months", () => {
-    const rows = db
-      .query(
-        `SELECT d.closedAt AS closedAt FROM Deal d JOIN PipelineStage s ON s.id = d.stageId
-         WHERE s.isClosedWon = 1`,
-      )
-      .all() as { closedAt: unknown }[];
-    expect(rows.length).toBe(18);
+  it("keeps won deals inside the previous twelve months", async () => {
+    const won = await prismaUnscoped.deal.findMany({
+      where: { stage: { isClosedWon: true } },
+      select: { closedAt: true },
+    });
+    expect(won).toHaveLength(18);
     const now = Date.now();
     const oldest = now - 366 * 86400000;
-    for (const row of rows) {
-      const date = asDate(row.closedAt);
-      expect(date).not.toBeNull();
-      expect(date!.getTime()).toBeLessThanOrEqual(now);
-      expect(date!.getTime()).toBeGreaterThanOrEqual(oldest);
+    for (const deal of won) {
+      expect(deal.closedAt).not.toBeNull();
+      expect(deal.closedAt!.getTime()).toBeLessThanOrEqual(now);
+      expect(deal.closedAt!.getTime()).toBeGreaterThanOrEqual(oldest);
     }
   });
 
-  it("matches the support pipeline distribution and ticket rules", () => {
-    const rows = db
-      .query("SELECT status, COUNT(*) c FROM Ticket GROUP BY status")
-      .all() as { status: string; c: number }[];
-    const byStatus = new Map(rows.map((row) => [row.status, Number(row.c)]));
+  it("matches the support pipeline distribution and ticket rules", async () => {
+    const groups = await prismaUnscoped.ticket.groupBy({ by: ["status"], _count: { _all: true } });
+    const byStatus = new Map(groups.map((group) => [group.status, group._count._all]));
     expect(byStatus.get("New")).toBe(14);
     expect(byStatus.get("Waiting on contact")).toBe(12);
     expect(byStatus.get("Waiting on us")).toBe(16);
     expect(byStatus.get("Closed")).toBe(18);
 
-    expect(count("SELECT COUNT(*) c FROM Ticket WHERE primaryContactId IS NULL")).toBe(0);
-    expect(count("SELECT COUNT(*) c FROM Ticket WHERE createdAt > strftime('%s','now') * 1000")).toBe(0);
+    const [withoutContact, futureTickets, tickets] = await Promise.all([
+      prismaUnscoped.ticket.count({ where: { primaryContactId: null } }),
+      prismaUnscoped.ticket.count({ where: { createdAt: { gt: new Date() } } }),
+      prismaUnscoped.ticket.findMany({
+        select: { primaryContactId: true, primaryContact: { select: { lifecycleStage: true } } },
+      }),
+    ]);
+    expect(withoutContact).toBe(0);
+    expect(futureTickets).toBe(0);
 
-    const orphanCustomers = count(
-      `SELECT COUNT(*) c FROM Ticket t JOIN Contact c ON c.id = t.primaryContactId
-       WHERE c.lifecycleStage NOT IN ('Customer','Evangelist')
-         AND NOT EXISTS (SELECT 1 FROM DealContact dc JOIN Deal d ON d.id = dc.dealId
-                         JOIN PipelineStage s ON s.id = d.stageId
-                         WHERE dc.contactId = c.id AND s.isClosedWon = 1)`,
-    );
-    expect(orphanCustomers).toBe(0);
+    const customerStages = new Set(["Customer", "Evangelist"]);
+    const orphanIds = tickets
+      .filter((ticket) => ticket.primaryContactId && !customerStages.has(ticket.primaryContact?.lifecycleStage ?? ""))
+      .map((ticket) => ticket.primaryContactId!);
+    const wonDealContacts = await prismaUnscoped.dealContact.findMany({
+      where: { contactId: { in: orphanIds }, deal: { stage: { isClosedWon: true } } },
+      select: { contactId: true },
+    });
+    const wonIds = new Set(wonDealContacts.map((row) => row.contactId));
+    expect(orphanIds.every((id) => wonIds.has(id))).toBe(true);
   });
 
-  it("uses reserved .example emails and 555-01XX phone numbers everywhere", () => {
-    expect(count("SELECT COUNT(*) c FROM Contact WHERE email NOT LIKE '%.example'")).toBe(0);
-    expect(count("SELECT COUNT(*) c FROM User WHERE email NOT LIKE '%.example'")).toBe(0);
-    expect(count("SELECT COUNT(*) c FROM Company WHERE domain IS NOT NULL AND domain NOT LIKE '%.example'")).toBe(0);
-    expect(count("SELECT COUNT(*) c FROM Contact WHERE phone IS NOT NULL AND phone NOT LIKE '%555-01%'")).toBe(0);
+  it("uses reserved .example emails and 555-01XX phone numbers everywhere", async () => {
+    const [contacts, users, companies] = await Promise.all([
+      prismaUnscoped.contact.findMany({ select: { email: true, phone: true } }),
+      prismaUnscoped.user.findMany({ select: { email: true } }),
+      prismaUnscoped.company.findMany({ select: { domain: true } }),
+    ]);
+    expect(contacts.every((row) => row.email.endsWith(".example"))).toBe(true);
+    expect(users.every((row) => row.email.endsWith(".example"))).toBe(true);
+    expect(companies.every((row) => !row.domain || row.domain.endsWith(".example"))).toBe(true);
+    expect(contacts.every((row) => !row.phone || row.phone.includes("555-01"))).toBe(true);
   });
 
-  it("associates every deal with a primary contact and every commercial deal with a company", () => {
-    expect(count("SELECT COUNT(*) c FROM Deal WHERE primaryContactId IS NULL")).toBe(0);
-    expect(count("SELECT COUNT(*) c FROM Deal WHERE amount >= 95000 AND companyId IS NULL")).toBe(0);
+  it("associates every deal with a primary contact and every commercial deal with a company", async () => {
+    const deals = await prismaUnscoped.deal.findMany({
+      select: { primaryContactId: true, amount: true, companyId: true },
+    });
+    expect(deals.every((deal) => Boolean(deal.primaryContactId))).toBe(true);
+    expect(deals.filter((deal) => deal.amount >= 95000).every((deal) => Boolean(deal.companyId))).toBe(true);
   });
 
-  it("has 35 completed tasks and the required sequence step counts", () => {
-    expect(count("SELECT COUNT(*) c FROM Task WHERE status = 'completed'")).toBe(35);
-    const steps = db
-      .query("SELECT sequenceId, COUNT(*) c FROM SequenceStep GROUP BY sequenceId")
-      .all() as { sequenceId: string; c: number }[];
-    const counts = steps.map((row) => Number(row.c)).sort((a, b) => a - b);
+  it("has 35 completed tasks and the required sequence step counts", async () => {
+    const [completed, steps] = await Promise.all([
+      prismaUnscoped.task.count({ where: { status: "completed" } }),
+      prismaUnscoped.sequenceStep.groupBy({ by: ["sequenceId"], _count: { _all: true } }),
+    ]);
+    expect(completed).toBe(35);
+    const counts = steps.map((row) => row._count._all).sort((a, b) => a - b);
     expect(counts).toEqual([3, 4, 5, 6]);
   });
 
-  it("seeds the fall home show import with 42 new records", () => {
-    const row = db.query("SELECT name, objectType, newRecords, updatedRecords, errors FROM Import LIMIT 1").get() as {
-      name: string;
-      objectType: string;
-      newRecords: number;
-      updatedRecords: number;
-      errors: number;
-    };
-    expect(row.name).toContain("Fall home show leads");
-    expect(row.objectType).toBe("contact");
-    expect(Number(row.newRecords)).toBe(42);
-    expect(Number(row.updatedRecords)).toBe(0);
-    expect(Number(row.errors)).toBe(0);
+  it("seeds the fall home show import with 42 new records", async () => {
+    const row = await prismaUnscoped.import.findFirst({
+      select: { name: true, objectType: true, newRecords: true, updatedRecords: true, errors: true },
+    });
+    expect(row?.name).toContain("Fall home show leads");
+    expect(row?.objectType).toBe("contact");
+    expect(row?.newRecords).toBe(42);
+    expect(row?.updatedRecords).toBe(0);
+    expect(row?.errors).toBe(0);
   });
 });

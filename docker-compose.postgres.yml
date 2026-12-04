@@ -27,7 +27,7 @@ services:
       DATABASE_PROVIDER: postgresql
       DATABASE_URL: postgresql://moonlight:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/moonlight?schema=public
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8787}
-      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:8787}
+      BETTER_AUTH_URL: ${APP_ORIGIN:-http://localhost:8787}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
       SEQUENCE_SCHEDULER: ${SEQUENCE_SCHEDULER:-on}
     depends_on:
