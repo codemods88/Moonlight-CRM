@@ -66,7 +66,7 @@ async function sequenceTasks(contactId: string) {
   });
 }
 
-describe("sequence execution simulation", () => {
+describe("sequence execution", () => {
   it("advances one due step, logs an activity, and is idempotent until the next delay", async () => {
     const contact = await createContact("one");
     const sequence = await createSequence("Runner cadence");

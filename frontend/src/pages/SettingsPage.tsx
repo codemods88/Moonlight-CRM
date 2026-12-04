@@ -39,6 +39,7 @@ import { formatDateTime, formatNumber } from "../lib/format";
 import type { Pipeline, Stage, WorkspacePreferences } from "../types";
 import { CustomFieldsSection, OutboxSection, TrashSection } from "../components/settings/WorkspaceTools";
 import { WorkspacePreferencesSection } from "../components/settings/WorkspacePreferences";
+import { MailboxesSection } from "../components/settings/MailboxesSection";
 
 type SettingsUser = {
   id: string;
@@ -91,6 +92,7 @@ const SECTIONS = [
   { key: "preferences", label: "Workspace preferences", icon: <Palette size={15} strokeWidth={1.75} /> },
   { key: "fields", label: "Custom fields", icon: <SlidersHorizontal size={15} strokeWidth={1.75} /> },
   { key: "outbox", label: "Email outbox", icon: <Mail size={15} strokeWidth={1.75} /> },
+  { key: "mailboxes", label: "Mailboxes", icon: <Mail size={15} strokeWidth={1.75} /> },
   { key: "trash", label: "Trash", icon: <Trash2 size={15} strokeWidth={1.75} /> },
 ];
 
@@ -121,7 +123,9 @@ export default function SettingsPage() {
   const [teamEditBusy, setTeamEditBusy] = useState(false);
   const [deleteTeamTarget, setDeleteTeamTarget] = useState<SettingsTeam | null>(null);
   const [deletingTeam, setDeletingTeam] = useState(false);
-  const isAdmin = currentUser?.role === "super_admin" || currentUser?.role === "admin";
+  const isSuperAdmin = currentUser?.role === "super_admin";
+  const isAdmin = isSuperAdmin || currentUser?.role === "admin";
+  const visibleSections = SECTIONS.filter((item) => item.key !== "mailboxes" || isSuperAdmin);
   const [auditQuery, setAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState("");
   const [auditPage, setAuditPage] = useState(1);
@@ -395,7 +399,7 @@ export default function SettingsPage() {
 
       <div className="settings-grid">
         <nav className="settings-nav" aria-label="Settings sections">
-          {SECTIONS.map((item) => (
+          {visibleSections.map((item) => (
             <button
               key={item.key}
               type="button"
@@ -663,6 +667,7 @@ export default function SettingsPage() {
 
           {section === "fields" ? <CustomFieldsSection isAdmin={isAdmin} /> : null}
           {section === "outbox" ? <OutboxSection isAdmin={isAdmin} /> : null}
+          {section === "mailboxes" && isSuperAdmin ? <MailboxesSection /> : null}
           {section === "trash" ? <TrashSection isAdmin={isAdmin} /> : null}
 
           {section === "preferences" && data.workspace ? (

@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
 import { publishWorkspaceEvent } from "../lib/events";
 import { getWorkspaceBehavior } from "../lib/workspaceBehavior";
+import { accessibleMailboxIds } from "../lib/mailboxAccess";
 
 const notifications = new Hono();
 
@@ -47,17 +48,28 @@ notifications.get("/notifications", async (c) => {
               dedupeKey: `overdue:${task.id}`,
             },
             update: {},
-          }).then((notification) => {
-            if (user.workspaceId) publishWorkspaceEvent(user.workspaceId, "notification", { id: notification.id });
+          }).then(async (notification) => {
+            if (user.workspaceId) {
+              await publishWorkspaceEvent(
+                user.workspaceId,
+                "notification",
+                { id: notification.id },
+                { userId: user.id },
+              );
+            }
             return notification;
           });
         }),
       );
     }
 
+    const mailboxIds = await accessibleMailboxIds(user);
+    const mailboxWhere = mailboxIds
+      ? { OR: [{ mailboxId: null }, { mailboxId: { in: mailboxIds } }] }
+      : {};
     const visibleWhere = behavior.notifyTaskDue
-      ? { userId: user.id }
-      : { userId: user.id, type: { not: "task_overdue" } };
+      ? { userId: user.id, ...mailboxWhere }
+      : { userId: user.id, type: { not: "task_overdue" }, ...mailboxWhere };
     const [unread, rows] = await Promise.all([
       prisma.notification.count({ where: { ...visibleWhere, read: false } }),
       prisma.notification.findMany({
@@ -89,13 +101,22 @@ notifications.post("/notifications/read", async (c) => {
   try {
     const { user } = await requireUser(c);
     const body = await c.req.json().catch(() => ({}));
+    const mailboxIds = await accessibleMailboxIds(user);
+    const mailboxWhere = mailboxIds
+      ? { OR: [{ mailboxId: null }, { mailboxId: { in: mailboxIds } }] }
+      : {};
     if (body.id) {
-      const existing = await prisma.notification.findFirst({ where: { id: String(body.id), userId: user.id } });
+      const existing = await prisma.notification.findFirst({
+        where: { id: String(body.id), userId: user.id, ...mailboxWhere },
+      });
       if (!existing) return jsonError(c, 404, "That notification no longer exists.");
       await prisma.notification.update({ where: { id: existing.id }, data: { read: true } });
       return c.json({ ok: true });
     }
-    await prisma.notification.updateMany({ where: { userId: user.id, read: false }, data: { read: true } });
+    await prisma.notification.updateMany({
+      where: { userId: user.id, read: false, ...mailboxWhere },
+      data: { read: true },
+    });
     return c.json({ ok: true });
   } catch (error) {
     return handleRouteError(c, error);

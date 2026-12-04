@@ -45,6 +45,9 @@ const REQUIRED_TABLES = [
   "ImportRowError",
   "Notification",
   "AuditLog",
+  "Mailbox",
+  "MailboxAccess",
+  "MailboxAttachment",
 ];
 
 const isPostgres = process.env.DATABASE_PROVIDER === "postgresql";

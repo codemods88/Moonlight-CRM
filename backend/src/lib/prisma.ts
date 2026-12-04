@@ -6,12 +6,16 @@ export const prismaUnscoped = new PrismaClient({
   log: process.env.PRISMA_DEBUG ? ["query", "warn", "error"] : ["warn", "error"],
 });
 
-type WorkspaceStore = { workspaceId: string; visibleOwnerIds?: string[] };
+type WorkspaceStore = { workspaceId: string; visibleOwnerIds?: string[]; accessibleMailboxIds?: string[] };
 
 export const workspaceContext = new AsyncLocalStorage<WorkspaceStore>();
 
 /** Runs a callback with tenant scoping enabled for the supplied workspace. */
-export function runWithWorkspace<T>(workspaceId: string, callback: () => T, scope?: { visibleOwnerIds?: string[] }): T {
+export function runWithWorkspace<T>(
+  workspaceId: string,
+  callback: () => T,
+  scope?: { visibleOwnerIds?: string[]; accessibleMailboxIds?: string[] },
+): T {
   return workspaceContext.run({ workspaceId, ...scope }, callback);
 }
 
@@ -45,6 +49,9 @@ const TENANT_MODELS = new Set([
   "WorkspaceInvite",
   "CustomField",
   "EmailOutbox",
+  "Mailbox",
+  "MailboxAccess",
+  "MailboxAttachment",
   "SequenceRun",
 ]);
 
@@ -90,14 +97,49 @@ const WHERE_OPERATIONS = new Set([
   "deleteMany",
 ]);
 
-function scopedArgs(operation: string, input: unknown, workspaceId: string, model: string, visibleOwnerIds?: string[]) {
+// Unique lookups reject an `AND` wrapper around their unique input. Add the
+// tenant and owner filters as top-level fields instead (Prisma's extended
+// WhereUniqueInput supports non-unique filters).
+const UNIQUE_WHERE_OPERATIONS = new Set(["findUnique", "findUniqueOrThrow", "update", "delete"]);
+
+function scopedArgs(
+  operation: string,
+  input: unknown,
+  workspaceId: string,
+  model: string,
+  visibleOwnerIds?: string[],
+  accessibleMailboxIds?: string[],
+) {
   const args = (input && typeof input === "object" ? { ...(input as Record<string, unknown>) } : {}) as Record<string, any>;
   const ownerField = OWNER_FIELD[model];
   const restrict = (current: unknown) => {
     if (!visibleOwnerIds || !ownerField) return current;
-    return { AND: [current ?? {}, { [ownerField]: { in: visibleOwnerIds } }] };
+    const ownerScope = { [ownerField]: { in: visibleOwnerIds } };
+    // Mailbox access is explicit: a shared mailbox should not disappear from
+    // the inbox just because its conversations are unassigned or owned by
+    // another team. Team scoping still applies to non-mailbox conversations.
+    if (model === "Conversation" && accessibleMailboxIds?.length) {
+      return {
+        AND: [current ?? {}, { OR: [ownerScope, { mailboxId: { in: accessibleMailboxIds } }] }],
+      };
+    }
+    return { AND: [current ?? {}, ownerScope] };
   };
 
+  if (UNIQUE_WHERE_OPERATIONS.has(operation)) {
+    const where = { ...(args.where ?? {}), workspaceId };
+    if (!visibleOwnerIds || !ownerField) {
+      args.where = where;
+    } else if (model === "Conversation" && accessibleMailboxIds?.length) {
+      args.where = {
+        ...where,
+        OR: [{ [ownerField]: { in: visibleOwnerIds } }, { mailboxId: { in: accessibleMailboxIds } }],
+      };
+    } else {
+      args.where = { ...where, [ownerField]: { in: visibleOwnerIds } };
+    }
+    return args;
+  }
   if (READ_OPERATIONS.has(operation)) {
     args.where = restrict({ ...(args.where ?? {}), workspaceId });
     return args;
@@ -137,7 +179,16 @@ export const prisma = prismaUnscoped.$extends({
       if (!workspaceId || !model || !TENANT_MODELS.has(model)) {
         return query(args);
       }
-      return query(scopedArgs(operation, args, workspaceId, model, store?.visibleOwnerIds) as typeof args);
+      return query(
+        scopedArgs(
+          operation,
+          args,
+          workspaceId,
+          model,
+          store?.visibleOwnerIds,
+          store?.accessibleMailboxIds,
+        ) as typeof args,
+      );
     },
   },
 }) as unknown as PrismaClient;

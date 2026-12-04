@@ -14,6 +14,7 @@ export type WorkspacePreferences = {
   notifyDealAssigned: boolean;
   notifyTaskDue: boolean;
   notifyInbox: boolean;
+  mailboxSendMode: "approval" | "automatic";
 };
 
 export type AuthUser = {
@@ -215,8 +216,16 @@ export type Conversation = {
   lastMessageAt: string;
   contact: { id: string; firstName: string; lastName: string; email: string };
   assignee: OwnerRef | null;
+  mailbox?: { id: string; name: string; email: string } | null;
   preview: string;
   previewDirection: string;
+};
+
+export type MessageAttachment = {
+  id: string;
+  filename: string;
+  contentType: string;
+  size: number;
 };
 
 export type Message = {
@@ -226,6 +235,11 @@ export type Message = {
   kind: string;
   body: string;
   authorName: string;
+  subject?: string | null;
+  fromEmail?: string | null;
+  toEmail?: string | null;
+  status?: string;
+  attachments?: MessageAttachment[];
   createdAt: string;
 };
 

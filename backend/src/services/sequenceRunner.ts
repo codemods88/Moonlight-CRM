@@ -2,6 +2,7 @@ import { currentWorkspaceId, prisma } from "../lib/prisma";
 import { audit } from "./recordWrite";
 import { createActivity } from "./activity";
 import { queueEmail } from "./emailOutbox";
+import { resolveSendableMailbox } from "../lib/mailboxAccess";
 
 const DAY_MS = 86400000;
 
@@ -34,9 +35,10 @@ function taskTitle(
  * Advances due enrollments by at most one step per call.
  *
  * A step is due once `delayDays` have elapsed since the enrollment's last
- * activity (or its enrollment date for the first step). Simulated email and
- * task steps are written to the contact timeline; nothing is ever sent.
- * Enrollments on inactive sequences are ignored by the route, not here.
+ * activity (or its enrollment date for the first step). Email steps are queued
+ * (and may be delivered by a configured mailbox); task steps are written to the
+ * contact timeline. Enrollments on inactive sequences are ignored by the route,
+ * not here.
  */
 export async function advanceDueSequence(
   sequenceId: string,
@@ -90,29 +92,44 @@ export async function advanceDueSequence(
     const isTaskStep = step.type !== "automated_email";
     const title = step.subject ?? step.taskTitle ?? `Sequence step ${step.order}: ${sequence.name}`;
 
+    let delivery = "task";
+    if (step.type === "automated_email") {
+      // When the workspace has mailboxes, the owner must be able to send from
+      // one of them. This prevents automation from bypassing mailbox access.
+      const mailboxCount = await prisma.mailbox.count({ where: { enabled: true } });
+      const owner =
+        mailboxCount && sequence.ownerId
+          ? await prisma.user.findUnique({ where: { id: sequence.ownerId }, select: { id: true, role: true } })
+          : null;
+      const mailbox = owner ? await resolveSendableMailbox(owner) : null;
+      if (mailboxCount && !mailbox) {
+        throw new Error(`Mailbox access is required before this sequence can send as ${sequence.name}.`);
+      }
+      const queued = await queueEmail({
+        toEmail: enrollment.contact.email,
+        subject: title,
+        body: step.body ?? step.notes ?? `Sequence email for ${name}.`,
+        kind: "sequence",
+        sequenceId: sequence.id,
+        mailboxId: mailbox?.id ?? null,
+        contactId: enrollment.contactId,
+        createdById: sequence.ownerId,
+        dedupeKey: `sequence-step:${sequence.id}:${enrollment.id}:${step.id}`,
+      });
+      delivery = queued.status;
+    }
+
     await createActivity({
       type: activityType(step.type),
       title,
-      body: step.body ?? step.notes ?? `Simulated sequence step for ${name}. No email was sent.`,
+      body: step.body ?? step.notes ?? `Sequence step for ${name}.`,
       subject: step.subject,
       direction: step.type.includes("email") ? "outbound" : null,
       occurredAt: now,
       ownerId: sequence.ownerId,
-      meta: { sequenceId: sequence.id, stepId: step.id, stepOrder: step.order, simulated: true },
+      meta: { sequenceId: sequence.id, stepId: step.id, stepOrder: step.order, delivery },
       associations: [{ recordType: "contact", recordId: enrollment.contactId }],
     });
-
-    if (step.type === "automated_email") {
-      await queueEmail({
-        toEmail: enrollment.contact.email,
-        subject: title,
-        body: step.body ?? step.notes ?? `Simulated sequence email for ${name}.`,
-        kind: "sequence",
-        sequenceId: sequence.id,
-        contactId: enrollment.contactId,
-        createdById: sequence.ownerId,
-      });
-    }
 
     if (isTaskStep) {
       await prisma.task.create({
@@ -126,7 +143,7 @@ export async function advanceDueSequence(
           assigneeId: sequence.ownerId,
           contactId: enrollment.contactId,
           companyId: enrollment.contact.companyId,
-          notes: step.notes ?? `Created by simulated sequence “${sequence.name}”, step ${step.order}.`,
+          notes: step.notes ?? `Created by sequence “${sequence.name}”, step ${step.order}.`,
         },
       });
     }

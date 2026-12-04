@@ -15,6 +15,7 @@ import {
   Mail,
   MessageSquare,
   PanelRight,
+  Paperclip,
   Plus,
   Search,
   Send,
@@ -38,6 +39,7 @@ import {
   statusTone,
 } from "../components/ui";
 import { api, qs } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useApi, useLocalStorage, useTitle } from "../lib/hooks";
 import { useMeta } from "../lib/meta";
 import { useToast } from "../lib/toast";
@@ -76,6 +78,13 @@ function messageHtml(body: string): string {
 }
 
 type ConversationListResponse = { conversations: ConversationRow[]; counts: Record<string, number> };
+type MailboxOption = {
+  id: string;
+  name: string;
+  email: string;
+  isDefault: boolean;
+  accessLevel?: "view" | "reply" | "manage";
+};
 
 type ConversationDetail = {
   conversation: ConversationRow & {
@@ -91,12 +100,14 @@ type ConversationDetail = {
 export default function InboxPage() {
   useTitle("Inbox");
   const toast = useToast();
+  const { user: currentUser } = useAuth();
   const navigate = useNavigate();
   const { meta } = useMeta();
   const [params, setParams] = useSearchParams();
   const folder = params.get("folder") ?? "all";
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("recent");
+  const [mailboxFilter, setMailboxFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileMode, setMobileMode] = useState<"list" | "thread" | "details">("list");
   const [replyKind, setReplyKind] = useState<"email" | "comment">("email");
@@ -108,7 +119,10 @@ export default function InboxPage() {
   const [ticketSaving, setTicketSaving] = useState(false);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const list = useApi<ConversationListResponse>(`/conversations${qs({ folder, q: search, sort })}`);
+  const availableMailboxes = useApi<{ mailboxes: MailboxOption[] }>("/mailboxes/available");
+  const list = useApi<ConversationListResponse>(
+    `/conversations${qs({ folder, q: search, sort, mailboxId: mailboxFilter || undefined })}`,
+  );
   const detail = useApi<ConversationDetail>(selectedId ? `/conversations/${selectedId}` : null);
   const templates = useApi<{ templates: EmailTemplate[] }>("/templates");
 
@@ -176,14 +190,32 @@ export default function InboxPage() {
     return groups;
   }, [messages]);
 
-  const canReply = Boolean(conversation);
+  const currentMailboxAccess = conversation?.mailbox
+    ? currentUser?.role === "super_admin"
+      ? "manage"
+      : (availableMailboxes.data?.mailboxes.find((mailbox) => mailbox.id === conversation.mailbox?.id)?.accessLevel ??
+          "view")
+    : "manage";
+  const canReply = Boolean(conversation) && currentMailboxAccess !== "view";
+  const canManageConversation = Boolean(conversation) && currentMailboxAccess === "manage";
 
   const sendReply = async () => {
     if (!selectedId || !reply.trim()) return;
     setSending(true);
     try {
-      await api.post(`/conversations/${selectedId}/messages`, { body: reply.trim(), kind: replyKind });
-      toast.success(replyKind === "comment" ? "Internal comment saved." : "Reply logged to the timeline. Nothing was sent.");
+      const result = await api.post<{ queued?: boolean; email?: unknown }>(
+        `/conversations/${selectedId}/messages`,
+        { body: reply.trim(), kind: replyKind },
+      );
+      toast.success(
+        replyKind === "comment"
+          ? "Internal comment saved."
+          : result.email
+            ? result.queued
+              ? "Reply queued in the Email outbox for approval."
+              : "Reply sent through the mailbox."
+            : "Reply logged to the timeline. No mailbox is configured.",
+      );
       setReply("");
       detail.reload();
       list.reload();
@@ -367,6 +399,24 @@ export default function InboxPage() {
               <option value="oldest">Oldest first</option>
             </Select>
           </div>
+          {availableMailboxes.data?.mailboxes.length ? (
+            <Select
+              value={mailboxFilter}
+              onChange={(event) => {
+                setMailboxFilter(event.target.value);
+                setSelectedId(null);
+              }}
+              style={{ height: 30, fontSize: 12 }}
+              aria-label="Filter by mailbox"
+            >
+              <option value="">All mailboxes</option>
+              {availableMailboxes.data.mailboxes.map((mailbox) => (
+                <option key={mailbox.id} value={mailbox.id}>
+                  {mailbox.name} ({mailbox.email})
+                </option>
+              ))}
+            </Select>
+          ) : null}
         </div>
         <div className="inbox-scroll">
           {list.error ? (
@@ -404,6 +454,7 @@ export default function InboxPage() {
                   <div className="conversation-meta">
                     {item.unread ? <Badge tone="info">Unread</Badge> : null}
                     <Badge tone={item.status === "closed" ? "neutral" : "success"}>{item.status === "closed" ? "Closed" : "Open"}</Badge>
+                    {item.mailbox ? <Badge tone="outline">{item.mailbox.email}</Badge> : null}
                     {item.assignee ? <span className="truncate">{item.assignee.name}</span> : <span>Unassigned</span>}
                   </div>
                 </div>
@@ -435,6 +486,7 @@ export default function InboxPage() {
                 <div className="strong truncate">{conversation.subject}</div>
                 <div className="tiny muted">
                   {fullName(conversation.contact)} · {conversation.channel} · {formatDateTime(conversation.lastMessageAt)}
+                  {conversation.mailbox ? ` · ${conversation.mailbox.email}` : ""}
                 </div>
               </div>
               <Badge tone={conversation.status === "closed" ? "neutral" : "success"}>
@@ -445,6 +497,8 @@ export default function InboxPage() {
                 onChange={(event) => void patchConversation({ assigneeId: event.target.value || null }, "Conversation assigned.")}
                 style={{ width: 150, height: 32, fontSize: 12 }}
                 aria-label="Assign conversation"
+                disabled={!canManageConversation}
+                title={canManageConversation ? undefined : "You need manage access to assign this conversation."}
               >
                 <option value="">Unassigned</option>
                 {meta.users.map((item) => (
@@ -533,6 +587,20 @@ export default function InboxPage() {
                         className="message-body"
                         dangerouslySetInnerHTML={{ __html: messageHtml(message.body) }}
                       />
+                      {message.attachments?.length ? (
+                        <div className="stack gap-4" style={{ marginTop: 6 }}>
+                          {message.attachments.map((attachment) => (
+                            <a
+                              key={attachment.id}
+                              href={`/api/mailboxes/attachments/${attachment.id}`}
+                              className="tiny"
+                              style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                            >
+                              <Paperclip size={12} /> {attachment.filename} ({Math.max(1, Math.round(attachment.size / 1024))} KB)
+                            </a>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   ))}
                 </div>
@@ -540,6 +608,11 @@ export default function InboxPage() {
               {!messages.length ? <div className="small muted">No messages in this conversation yet.</div> : null}
             </div>
 
+            {conversation.mailbox && currentMailboxAccess === "view" ? (
+              <div className="danger-box" style={{ margin: 12 }}>
+                You have view-only access to {conversation.mailbox.email}. Ask a Super Admin for reply access to respond.
+              </div>
+            ) : null}
             <div className="thread-composer">
               <div className="row-between wrap" style={{ gap: 8 }}>
                 <div className="inline" style={{ gap: 4 }}>
@@ -610,11 +683,16 @@ export default function InboxPage() {
                 placeholder={replyKind === "comment" ? "Add an internal note for the team…" : "Write a reply…"}
                 style={{ minHeight: 70 }}
                 aria-label="Reply body"
+                readOnly={!canReply}
               />
               <div className="row-between wrap" style={{ gap: 8 }}>
                 <span className="tiny muted">
                   <Lock size={11} style={{ display: "inline", marginRight: 4 }} />
-                  Replies are recorded in the workspace outbox and timeline; no email is delivered.
+                  {replyKind === "comment"
+                    ? "Internal comments stay inside this workspace."
+                    : conversation?.mailbox
+                      ? `Replies send through ${conversation.mailbox.email} (or queue for approval).`
+                      : "No mailbox is configured; replies are logged to the timeline only."}
                 </span>
                 <Button
                   variant="primary"
@@ -624,7 +702,7 @@ export default function InboxPage() {
                   disabled={!reply.trim() || !canReply}
                   onClick={() => void sendReply()}
                 >
-                  {replyKind === "comment" ? "Save comment" : "Log reply"}
+                  {replyKind === "comment" ? "Save comment" : conversation?.mailbox ? "Send reply" : "Log reply"}
                 </Button>
               </div>
             </div>

@@ -53,6 +53,7 @@ export const WORKSPACE_SETTINGS_SELECT = {
   notifyDealAssigned: true,
   notifyTaskDue: true,
   notifyInbox: true,
+  mailboxSendMode: true,
 } satisfies Prisma.WorkspaceSelect;
 
 export type WorkspaceSettings = Prisma.WorkspaceGetPayload<{

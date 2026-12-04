@@ -4,9 +4,11 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
 import { audit, ensureUser } from "../services/recordWrite";
 import { createActivity } from "../services/activity";
-import { publishWorkspaceEvent } from "../lib/events";
-import { enumValue, optionalString, requiredString } from "../lib/validate";
+import { queueEmail } from "../services/emailOutbox";
+import { accessibleMailboxIds, canManageMailbox, hasMailboxAccess, requireMailboxAccess } from "../lib/mailboxAccess";
+import { enumValue, requiredString } from "../lib/validate";
 import { getWorkspaceBehavior } from "../lib/workspaceBehavior";
+import { publishWorkspaceEvent } from "../lib/events";
 
 const conversations = new Hono();
 
@@ -16,8 +18,17 @@ conversations.get("/conversations", async (c) => {
     const folder = c.req.query("folder") ?? "all";
     const q = (c.req.query("q") ?? "").trim();
     const sort = c.req.query("sort") === "oldest" ? "asc" : "desc";
+    const mailboxId = c.req.query("mailboxId") || undefined;
+    const allowedMailboxes = await accessibleMailboxIds(user);
+    if (mailboxId && allowedMailboxes && !allowedMailboxes.includes(mailboxId)) {
+      return jsonError(c, 404, "That mailbox could not be found.");
+    }
 
     const where: Prisma.ConversationWhereInput = {};
+    if (mailboxId) where.mailboxId = mailboxId;
+    if (allowedMailboxes) {
+      where.AND = [{ OR: [{ mailboxId: null }, { mailboxId: { in: allowedMailboxes } }] }];
+    }
     if (folder === "unassigned") where.assigneeId = null;
     if (folder === "assigned") where.assigneeId = { not: null };
     if (folder === "mine") where.assigneeId = user.id;
@@ -38,6 +49,7 @@ conversations.get("/conversations", async (c) => {
       include: {
         contact: { select: { id: true, firstName: true, lastName: true, email: true } },
         assignee: { select: { id: true, name: true, image: true } },
+        mailbox: { select: { id: true, name: true, email: true } },
         messages: { orderBy: { createdAt: "desc" }, take: 1 },
       },
       orderBy: [{ lastMessageAt: sort }],
@@ -56,6 +68,10 @@ conversations.get("/conversations", async (c) => {
                 : key === "unread"
                   ? { unread: true }
                   : { status: key };
+        if (mailboxId) countWhere.mailboxId = mailboxId;
+        if (allowedMailboxes) {
+          countWhere.AND = [{ OR: [{ mailboxId: null }, { mailboxId: { in: allowedMailboxes } }] }];
+        }
         return [key, await prisma.conversation.count({ where: countWhere })] as const;
       }),
     );
@@ -70,6 +86,7 @@ conversations.get("/conversations", async (c) => {
         lastMessageAt: row.lastMessageAt,
         contact: row.contact,
         assignee: row.assignee,
+        mailbox: row.mailbox,
         preview: row.messages[0]?.body.slice(0, 140) ?? "",
         previewDirection: row.messages[0]?.direction ?? "inbound",
       })),
@@ -82,7 +99,7 @@ conversations.get("/conversations", async (c) => {
 
 conversations.get("/conversations/:id", async (c) => {
   try {
-    await requireUser(c);
+    const { user } = await requireUser(c);
     const conversation = await prisma.conversation.findUnique({
       where: { id: c.req.param("id") },
       include: {
@@ -101,10 +118,15 @@ conversations.get("/conversations/:id", async (c) => {
           },
         },
         assignee: { select: { id: true, name: true, image: true } },
-        messages: { orderBy: { createdAt: "asc" } },
+        mailbox: { select: { id: true, name: true, email: true } },
+        messages: {
+          orderBy: { createdAt: "asc" },
+          include: { attachments: { select: { id: true, filename: true, contentType: true, size: true } } },
+        },
       },
     });
     if (!conversation) return jsonError(c, 404, "That conversation could not be found.");
+    if (conversation.mailboxId) await requireMailboxAccess(user, conversation.mailboxId, "view");
     return c.json({ conversation });
   } catch (error) {
     return handleRouteError(c, error);
@@ -117,7 +139,11 @@ conversations.patch("/conversations/:id", async (c) => {
     const behavior = await getWorkspaceBehavior(user.workspaceId);
     const existing = await prisma.conversation.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That conversation could not be found.");
+    const accessLevel = existing.mailboxId ? await requireMailboxAccess(user, existing.mailboxId, "view") : "manage";
     const body = await c.req.json().catch(() => ({}));
+    if (body.assigneeId !== undefined && !canManageMailbox(accessLevel)) {
+      return jsonError(c, 403, "You need manage access to assign mailbox conversations.");
+    }
     const data: Prisma.ConversationUpdateInput = { userModified: true };
     let nextAssigneeId: string | undefined;
     if (body.status !== undefined) data.status = enumValue(body.status, ["open", "closed"] as const, "Status");
@@ -126,6 +152,12 @@ conversations.patch("/conversations/:id", async (c) => {
         body.assigneeId === null || body.assigneeId === ""
           ? undefined
           : await ensureUser(String(body.assigneeId));
+      if (nextAssigneeId && existing.mailboxId) {
+        const target = await prisma.user.findUnique({ where: { id: nextAssigneeId }, select: { id: true, role: true } });
+        if (!target || !(await hasMailboxAccess(target, existing.mailboxId, "view"))) {
+          return jsonError(c, 400, "That user does not have access to this mailbox.");
+        }
+      }
       data.assignee = nextAssigneeId
         ? { connect: { id: nextAssigneeId } }
         : { disconnect: true };
@@ -143,7 +175,7 @@ conversations.patch("/conversations/:id", async (c) => {
       nextAssigneeId !== user.id &&
       user.workspaceId
     ) {
-      await prisma.notification.upsert({
+      const notification = await prisma.notification.upsert({
         where: { dedupeKey: `conversation-assigned:${existing.id}:${nextAssigneeId}` },
         create: {
           workspaceId: user.workspaceId,
@@ -152,10 +184,17 @@ conversations.patch("/conversations/:id", async (c) => {
           title: `Conversation assigned: ${existing.subject}`,
           body: `${user.name} assigned this conversation to you.`,
           link: `/inbox?conversation=${existing.id}`,
+          mailboxId: existing.mailboxId,
           dedupeKey: `conversation-assigned:${existing.id}:${nextAssigneeId}`,
         },
         update: {},
       });
+      await publishWorkspaceEvent(
+        user.workspaceId,
+        "notification",
+        { id: notification.id },
+        { userId: nextAssigneeId },
+      );
     }
     await audit(user.id, "conversation.updated", "conversation", existing.id, `Updated conversation ${existing.subject}`);
     return c.json({ conversation: updated });
@@ -166,9 +205,10 @@ conversations.patch("/conversations/:id", async (c) => {
 
 conversations.post("/conversations/:id/read", async (c) => {
   try {
-    await requireUser(c);
+    const { user } = await requireUser(c);
     const existing = await prisma.conversation.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That conversation could not be found.");
+    if (existing.mailboxId) await requireMailboxAccess(user, existing.mailboxId, "view");
     await prisma.conversation.update({ where: { id: existing.id }, data: { unread: false } });
     return c.json({ ok: true });
   } catch (error) {
@@ -181,12 +221,53 @@ conversations.post("/conversations/:id/messages", async (c) => {
     const { user } = await requireUser(c);
     const conversation = await prisma.conversation.findUnique({
       where: { id: c.req.param("id") },
-      include: { contact: { select: { id: true, firstName: true, lastName: true, companyId: true } } },
+      include: {
+        contact: { select: { id: true, firstName: true, lastName: true, email: true, companyId: true } },
+        mailbox: { select: { id: true, email: true, enabled: true } },
+      },
     });
     if (!conversation) return jsonError(c, 404, "That conversation could not be found.");
     const body = await c.req.json().catch(() => ({}));
     const kind = enumValue(body.kind ?? "email", ["email", "comment"] as const, "Message type");
+    if (conversation.mailboxId) {
+      await requireMailboxAccess(user, conversation.mailboxId, kind === "email" ? "reply" : "view");
+    }
     const text = requiredString(body.body, "Message", 10000);
+
+    if (kind === "email" && conversation.mailbox?.enabled) {
+      const idempotencyKey = c.req.header("Idempotency-Key")?.trim().slice(0, 120);
+      const lastInbound = await prisma.message.findFirst({
+        where: { conversationId: conversation.id, direction: "inbound", externalId: { not: null } },
+        orderBy: { createdAt: "desc" },
+        select: { externalId: true },
+      });
+      const subject = /^re:/i.test(conversation.subject) ? conversation.subject : `Re: ${conversation.subject}`;
+      const queued = await queueEmail({
+        toEmail: conversation.contact.email,
+        subject: subject.slice(0, 300),
+        body: text,
+        kind: "reply",
+        conversationId: conversation.id,
+        mailboxId: conversation.mailbox.id,
+        contactId: conversation.contact.id,
+        inReplyTo: lastInbound?.externalId ?? null,
+        references: lastInbound?.externalId ?? null,
+        createdById: user.id,
+        dedupeKey: idempotencyKey ? `conversation-reply:${conversation.id}:${user.id}:${idempotencyKey}` : null,
+      });
+      if (queued.status === "failed") {
+        return jsonError(c, 400, queued.error ?? "The email could not be delivered. Check the mailbox configuration.");
+      }
+      await audit(
+        user.id,
+        queued.status === "sent" ? "conversation.replied" : "conversation.reply_queued",
+        "conversation",
+        conversation.id,
+        queued.status === "sent" ? `Replied to ${conversation.subject}` : `Queued a reply to ${conversation.subject}`,
+      );
+      return c.json({ email: queued, queued: queued.status !== "sent" }, 201);
+    }
+
     const message = await prisma.message.create({
       data: {
         conversationId: conversation.id,
@@ -207,7 +288,7 @@ conversations.post("/conversations/:id/messages", async (c) => {
       },
     });
 
-    // Every reply is logged on the associated contact timeline. No email is sent.
+    // Internal comments and replies without an enabled mailbox stay on the timeline only.
     const associations: { recordType: "contact" | "company"; recordId: string }[] = [
       { recordType: "contact", recordId: conversation.contactId },
     ];

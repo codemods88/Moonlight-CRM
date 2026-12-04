@@ -4,6 +4,7 @@ import { Badge, Button, ErrorState, LoadingState, Select, TextInput } from "../u
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { useToast } from "../../lib/toast";
+import { useAuth } from "../../lib/auth";
 import { formatDateTime } from "../../lib/format";
 
 type CustomField = {
@@ -104,12 +105,26 @@ type OutboxEmail = {
   body: string;
   status: string;
   kind: string;
+  error?: string | null;
+  mailbox?: { id: string; name: string; email: string } | null;
   createdAt: string;
 };
 
 export function OutboxSection({ isAdmin }: { isAdmin: boolean }) {
-  const outbox = useApi<{ emails: OutboxEmail[]; counts: { queued: number; sent: number; discarded: number } }>("/outbox");
+  const outbox = useApi<{
+    emails: OutboxEmail[];
+    counts: { queued: number; sending: number; sent: number; failed: number; discarded: number };
+  }>("/outbox");
   const toast = useToast();
+  const { user } = useAuth();
+  const available = useApi<{ mailboxes: { id: string; accessLevel?: "view" | "reply" | "manage" }[] }>(
+    "/mailboxes/available",
+  );
+  const levelFor = (email: OutboxEmail): "view" | "reply" | "manage" => {
+    if (!email.mailbox) return isAdmin ? "manage" : "view";
+    if (user?.role === "super_admin") return "manage";
+    return available.data?.mailboxes.find((mailbox) => mailbox.id === email.mailbox?.id)?.accessLevel ?? "view";
+  };
 
   const setStatus = async (email: OutboxEmail, status: string) => {
     try {
@@ -121,16 +136,28 @@ export function OutboxSection({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
+  const sendNow = async (email: OutboxEmail) => {
+    try {
+      await api.post(`/outbox/${email.id}/send`, {});
+      outbox.reload();
+      toast.success("Email sent through the mailbox.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not send the email.");
+      outbox.reload();
+    }
+  };
+
   return (
     <div className="settings-card">
       <div className="row-between">
         <div>
           <h2 className="section-title">Email outbox</h2>
-          <p className="small muted">Queued messages are recorded here. Moonlight never sends email automatically.</p>
+          <p className="small muted">Every attempted email is recorded here. Automatic mode sends through the workspace mailbox; approval mode waits for someone with reply access.</p>
         </div>
         <div className="inline" style={{ gap: 6 }}>
           <Badge tone="warning">{outbox.data?.counts.queued ?? 0} queued</Badge>
-          <Badge tone="success">{outbox.data?.counts.sent ?? 0} marked sent</Badge>
+          <Badge tone="danger">{outbox.data?.counts.failed ?? 0} failed</Badge>
+          <Badge tone="success">{outbox.data?.counts.sent ?? 0} sent</Badge>
         </div>
       </div>
       {outbox.loading ? <LoadingState label="Loading outbox" /> : null}
@@ -142,7 +169,9 @@ export function OutboxSection({ isAdmin }: { isAdmin: boolean }) {
               <div className="strong truncate">{email.subject}</div>
               <div className="tiny muted">
                 To {email.toEmail} · {email.kind} · {formatDateTime(email.createdAt)}
+                {email.mailbox ? ` · via ${email.mailbox.email}` : ""}
               </div>
+              {email.error ? <div className="tiny field-error">{email.error}</div> : null}
               <div className="small muted" style={{ marginTop: 4, whiteSpace: "pre-wrap", maxHeight: 60, overflow: "hidden" }}>
                 {email.body}
               </div>
@@ -150,15 +179,32 @@ export function OutboxSection({ isAdmin }: { isAdmin: boolean }) {
             <Badge tone={email.status === "queued" ? "warning" : email.status === "sent" ? "success" : "neutral"}>
               {email.status}
             </Badge>
-            {isAdmin && email.status === "queued" ? (
-              <div className="inline" style={{ gap: 4 }}>
-                <Button size="sm" variant="ghost" icon={<Send size={14} />} onClick={() => void setStatus(email, "sent")}>
-                  Mark sent
-                </Button>
-                <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => void setStatus(email, "discarded")}>
-                  Discard
-                </Button>
-              </div>
+            {(email.status === "queued" || email.status === "failed") ? (
+              (() => {
+                const level = levelFor(email);
+                const canSend = email.status === "failed" ? level === "manage" : level !== "view";
+                const canManage = level === "manage";
+                if (!canSend && !canManage) return null;
+                return (
+                  <div className="inline" style={{ gap: 4 }}>
+                    {email.mailbox && canSend ? (
+                      <Button size="sm" variant="ghost" icon={<Send size={14} />} onClick={() => void sendNow(email)}>
+                        {email.status === "failed" ? "Retry" : "Send now"}
+                      </Button>
+                    ) : null}
+                    {!email.mailbox && canManage ? (
+                      <Button size="sm" variant="ghost" icon={<Send size={14} />} onClick={() => void setStatus(email, "sent")}>
+                        Mark sent
+                      </Button>
+                    ) : null}
+                    {canManage ? (
+                      <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => void setStatus(email, "discarded")}>
+                        Discard
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })()
             ) : null}
           </div>
         ))}

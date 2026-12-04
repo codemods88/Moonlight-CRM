@@ -381,7 +381,7 @@ export default function ContactsPage() {
           </Select>
         </Field>
         <div className="info-box" style={{ marginTop: 10 }}>
-          Sequence emails are simulated and logged only. No email is sent.
+          Sequence emails go to the outbox and send through a configured mailbox, or wait for approval.
         </div>
       </Modal>
 

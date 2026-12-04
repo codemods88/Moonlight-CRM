@@ -29,6 +29,7 @@ model Workspace {
   notifyDealAssigned    Boolean @default(true)
   notifyTaskDue         Boolean @default(true)
   notifyInbox           Boolean @default(true)
+  mailboxSendMode       String  @default("approval")
   createdAt   DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -55,6 +56,9 @@ model Workspace {
   invites       WorkspaceInvite[]
   customFields  CustomField[]
   emailOutbox   EmailOutbox[]
+  mailboxes     Mailbox[]
+  mailboxAccess MailboxAccess[]
+  attachments   MailboxAttachment[]
   sequenceRuns  SequenceRun[]
 }
 
@@ -117,6 +121,7 @@ model User {
   auditLogs     AuditLog[]
   savedViews    SavedView[]
   comments      ActivityComment[]
+  mailboxAccess MailboxAccess[]
 
   @@index([teamId])
 
@@ -626,6 +631,8 @@ model Conversation {
   status        String    @default("open")
   assigneeId    String?
   contactId     String
+  mailboxId     String?
+  externalThreadId String?
   unread        Boolean   @default(false)
   lastMessageAt DateTime
   isSeed        Boolean   @default(false)
@@ -637,11 +644,14 @@ model Conversation {
 
   assignee User?     @relation(fields: [assigneeId], references: [id])
   contact  Contact   @relation(fields: [contactId], references: [id])
+  mailbox  Mailbox?  @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
   messages Message[]
 
   @@index([assigneeId])
   @@index([status])
   @@index([lastMessageAt])
+  @@index([mailboxId])
+  @@unique([workspaceId, mailboxId, externalThreadId])
 
   @@index([workspaceId])
 
@@ -658,6 +668,12 @@ model Message {
   body           String
   authorName     String
   authorId       String?
+  subject        String?
+  fromEmail      String?
+  toEmail        String?
+  htmlBody       String?
+  externalId     String?
+  status         String   @default("sent")
   isSeed         Boolean  @default(false)
   seedKey        String?  @unique
   seedDate       DateTime?
@@ -665,8 +681,11 @@ model Message {
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   author       User?        @relation(fields: [authorId], references: [id])
+  attachments  MailboxAttachment[]
 
+  @@unique([conversationId, externalId])
   @@index([conversationId])
+  @@index([externalId])
 
   @@index([workspaceId])
 
@@ -844,6 +863,7 @@ model Notification {
   title     String
   body      String?
   link      String?
+  mailboxId String?
   dedupeKey String?  @unique
   read      Boolean  @default(false)
   createdAt DateTime @default(now())
@@ -853,6 +873,8 @@ model Notification {
   @@index([userId])
 
   @@index([workspaceId])
+
+  @@index([mailboxId])
 
 }
 
@@ -907,24 +929,111 @@ model CustomField {
   @@index([workspaceId])
 }
 
-model EmailOutbox {
-  id          String    @id @default(cuid())
+model Mailbox {
+  id                 String    @id @default(cuid())
+  workspaceId        String
+  workspace          Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name               String
+  email              String
+  fromName           String
+  replyTo            String?
+  username           String
+  passwordCiphertext String
+  smtpHost           String
+  smtpPort           Int       @default(587)
+  smtpSecure         Boolean   @default(false)
+  imapHost           String
+  imapPort           Int       @default(993)
+  imapSecure         Boolean   @default(true)
+  folder             String    @default("INBOX")
+  enabled            Boolean   @default(true)
+  isDefault          Boolean   @default(false)
+  syncEnabled        Boolean   @default(true)
+  ignoreAutoReplies  Boolean   @default(true)
+  lastSyncAt         DateTime?
+  lastSyncError      String?
+  uidValidity        String?
+  lastUid            Int       @default(0)
+  syncLockedAt       DateTime?
+  createdById        String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  conversations Conversation[]
+  emailOutbox   EmailOutbox[]
+  access        MailboxAccess[]
+
+  @@unique([workspaceId, email])
+  @@index([workspaceId, isDefault])
+}
+
+model MailboxAccess {
+  id          String   @id @default(cuid())
+  workspaceId String
+  mailboxId   String
+  userId      String
+  accessLevel String   @default("view")
+  grantedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  mailbox   Mailbox   @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, userId])
+  @@index([workspaceId, userId])
+}
+
+model MailboxAttachment {
+  id          String   @id @default(cuid())
   workspaceId String
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  toEmail     String
-  subject     String
-  body        String
-  status      String    @default("queued")
-  kind        String    @default("sequence")
-  sequenceId  String?
-  contactId   String?
-  createdById String?
-  error       String?
-  sentAt      DateTime?
-  createdAt   DateTime  @default(now())
+  messageId   String
+  message     Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  filename    String
+  contentType String
+  size        Int
+  content     Bytes
+  createdAt   DateTime @default(now())
+
+  @@index([messageId])
+  @@index([workspaceId])
+}
+
+model EmailOutbox {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  mailboxId      String?
+  mailbox        Mailbox?  @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
+  conversationId String?
+  toEmail        String
+  subject        String
+  body           String
+  status         String    @default("queued")
+  kind           String    @default("sequence")
+  sequenceId     String?
+  contactId      String?
+  createdById    String?
+  rfcMessageId   String?
+  dedupeKey      String?   @unique
+  inReplyTo      String?
+  references     String?
+  attempts       Int       @default(0)
+  lastAttemptAt  DateTime?
+  failureType    String?
+  nextAttemptAt  DateTime?
+  error          String?
+  sentAt         DateTime?
+  createdAt      DateTime  @default(now())
 
   @@index([workspaceId, status])
   @@index([contactId])
+  @@index([mailboxId])
+  @@index([conversationId])
+  @@index([status, nextAttemptAt])
+  @@index([status, lastAttemptAt])
 }
 
 model SequenceRun {

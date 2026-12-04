@@ -144,6 +144,7 @@ export function WorkspacePreferencesSection({
       notifyDealAssigned: workspace.notifyDealAssigned,
       notifyTaskDue: workspace.notifyTaskDue,
       notifyInbox: workspace.notifyInbox,
+      mailboxSendMode: workspace.mailboxSendMode,
     });
   }, [workspace]);
 

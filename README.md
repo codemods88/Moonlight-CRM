@@ -11,7 +11,7 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 - **Safer imports** — CSV import validation, row-level errors, create/update modes and an import history.
 - **Trash and restore** — deleting contacts, companies, deals or tickets soft-deletes them. Workspace users can restore them from Settings → Trash; admins can permanently remove them.
 - **Custom fields, tags and lead scoring** — workspace-defined contact fields, per-record tags and a recalculated 0–100 lead score.
-- **Email outbox** — email and sequence steps are written to an auditable outbox and timeline. Moonlight never sends mail by itself.
+- **Mailboxes and email outbox** — a Super Admin can connect one or more shared IMAP/SMTP mailboxes with an app password and assign each mailbox to specific users. Inbound mail syncs into the inbox, replies and sequence steps send through the mailbox, and every message stays auditable in the outbox. Each workspace chooses approval or automatic sending; without a mailbox, email remains a logged simulation.
 - **Sequence scheduler** — due sequence steps advance on a five-minute in-process schedule. Runs are recorded with counts and failures; admins can also trigger a run from the API.
 - **Full-text search** — SQLite FTS5 for local development, or a PostgreSQL GIN index in production, with workspace filtering and the existing cross-object search.
 - **Realtime inbox events** — authenticated server-sent events notify connected workspace clients about new messages and reminders.
@@ -38,6 +38,18 @@ bun run dev
 
 `bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`. Open the app, choose **Create an account**, enter a company name, and the first account becomes the workspace Super Admin. There are no built-in credentials.
 
+### Mailbox setup
+
+A Super Admin opens **Settings → Mailboxes**, adds an IMAP/SMTP mailbox with its login email and an app password, tests the connection, then chooses the workspace sending mode. Mailbox credentials are encrypted at rest and are never returned by the API. Without a mailbox, email remains logged in the outbox instead of being delivered.
+
+Each mailbox is assigned to specific active users from its **Access** action. Super Admins always have full access; Admins and Members see only mailboxes assigned to them. The levels are:
+
+- **View only** — read conversations, messages and attachments.
+- **Reply & send** — view plus reply, send from the mailbox, and use its outbox.
+- **Manage inbox** — reply plus assign mailbox conversations and retry failed outbox deliveries.
+
+Only a Super Admin can grant or revoke mailbox access. On upgrade, existing active users receive reply access to mailboxes that already exist so the rollout does not hide current inboxes; new mailboxes start assigned only to the Super Admin until access is granted. Conversation assignment, reply authorization and attachment downloads are enforced by the API, not only the UI. The Email outbox is a send surface: View only users do not see its queued or failed messages, and cannot queue, send or retry mail. Mailbox access takes precedence over assignee-based team scoping for conversations in that mailbox: a shared-mailbox conversation stays visible even when it is unassigned or assigned to another team. Team scoping still governs conversations without a mailbox and all other owner-scoped records. Inbox SSE events and mailbox-scoped notifications are filtered by current access, so revoking a mailbox also stops its identifiers from reaching the user's open session and inbox. The outbox uses caller-supplied dedupe keys and `Idempotency-Key` headers for duplicate protection, retries only known transient failures with backoff, and recovers interrupted sends for review rather than blindly resending them.
+
 ### Environment variables
 
 | Variable | Purpose |
@@ -51,6 +63,10 @@ bun run dev
 | `TRUSTED_ORIGINS` | Optional comma-separated extra allowed origins |
 | `SIGNUP_ALLOWED_DOMAINS` | Optional comma-separated email domains allowed to self-register |
 | `SEQUENCE_SCHEDULER` | Set to `off` to disable the in-process scheduler |
+| `MAILBOX_ENCRYPTION_KEY` | Optional 32-byte base64/hex key for mailbox credentials; falls back to `BETTER_AUTH_SECRET` |
+| `MAILBOX_SYNC` | Set to `off` to disable inbound IMAP polling |
+| `MAILBOX_SYNC_INTERVAL_MS` | Poll interval in milliseconds (default `900000`; minimum `60000`) |
+| `MAILBOX_ALLOW_PRIVATE_HOSTS` | Set to `true` only to allow a deliberate self-hosted mail server |
 | `API_PORT` | API port (default `8787`) |
 
 ## Commands
@@ -200,7 +216,8 @@ Backup files are written owner-only (`0600`) because they contain account and CR
 - Auth rate limits are enabled in Better Auth.
 - Every tenant query is workspace-scoped by the Prisma extension; add the same assertion to any raw SQL you introduce.
 - Admin-issued password reset links are stored encrypted at rest, expire after one hour, are replaced when a newer link is issued, and are cleared after a successful reset. Tokens are never written to the audit log, and an Admin cannot reset a Super Admin.
-- Emails are never sent. Inspect Settings → Email outbox for queued messages.
+- Mailbox credentials are encrypted with AES-256-GCM. Use an app password and keep `MAILBOX_ENCRYPTION_KEY` stable; changing it requires re-entering each mailbox password. Without a configured mailbox, email is still written to Settings → Email outbox and never delivered.
+- Mailbox hosts must resolve to public addresses unless `MAILBOX_ALLOW_PRIVATE_HOSTS=true`; this blocks SMTP/IMAP SSRF. The first inbox sync imports the most recent 50 messages and never deletes or marks existing mail read.
 
 ## Testing
 
@@ -228,5 +245,5 @@ scripts                   dev runner, E2E server, backup and restore
 ## Limitations
 
 - SQLite with in-process scheduling is intended for a single application instance. PostgreSQL removes the single-writer limit, but the scheduler still needs one designated replica (or an external queue) and realtime delivery needs shared pub/sub for multiple replicas.
-- Email delivery is deliberately simulated through the outbox.
+- Without a mailbox, email delivery is simulated through the outbox. With a mailbox, delivery uses the configured SMTP server; IMAP polling is in-process, so use one scheduler replica per workspace or run `MAILBOX_SYNC=off` and sync from one instance.
 - Team record scoping is opt-in and applies to Members only (Admins and Super Admins always see everything). Records without an owner field, such as pipelines and workspace settings, remain workspace-wide. Email verification, MFA and a hosted queue for scheduled email are not included.

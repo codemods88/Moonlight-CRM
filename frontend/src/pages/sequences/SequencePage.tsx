@@ -489,7 +489,7 @@ export default function SequencePage() {
           <div className="row-between" style={{ marginBottom: 12 }}>
             <div>
               <div className="section-title">Sequence steps</div>
-              <div className="tiny muted">Steps run in order. Email content is simulated and stored with the sequence only.</div>
+              <div className="tiny muted">Steps run in order. Email steps go to the outbox and send through a configured mailbox, or wait for approval.</div>
             </div>
             <Button
               size="sm"
@@ -680,7 +680,7 @@ export default function SequencePage() {
         <div className="form-stack">
           <ContactPicker selected={contact} onSelect={setContact} required />
           <div className="info-box">
-            <Users size={13} strokeWidth={1.75} /> Enrolled contacts follow the simulated cadence. No email is delivered.
+            <Users size={13} strokeWidth={1.75} /> Enrolled contacts follow this cadence. Email steps use the workspace mailbox.
           </div>
         </div>
       </Modal>

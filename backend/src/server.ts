@@ -4,6 +4,8 @@ import { handleRouteError } from "./lib/http";
 import { handleAuthRequest } from "./lib/authHandler";
 import api from "./routes";
 import { startSequenceScheduler } from "./services/sequenceScheduler";
+import { startMailboxScheduler } from "./services/mailboxSync";
+import { startOutboxScheduler } from "./services/outboxScheduler";
 import { activeSchemaPath } from "./lib/database";
 
 async function ensureSchema() {
@@ -137,6 +139,8 @@ export async function startServer() {
     maxRequestBodySize: 32 * 1024 * 1024,
   });
   startSequenceScheduler();
+  startMailboxScheduler();
+  startOutboxScheduler();
   console.log(`[api] Moonlight CRM API listening on http://0.0.0.0:${port}`);
   return server;
 }

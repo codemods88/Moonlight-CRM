@@ -20,6 +20,7 @@ import workspaces from "./workspaces";
 import customFields from "./customFields";
 import trash from "./trash";
 import outbox from "./outbox";
+import mailboxes from "./mailboxes";
 import events from "./events";
 import { getSessionUser, toSafeUser, type AppEnv } from "../lib/http";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
@@ -41,6 +42,7 @@ api.use("*", async (c, next) => {
       select: { teamScoping: true },
     });
     let visibleOwnerIds: string[] | undefined;
+    let accessibleMailboxIds: string[] | undefined;
     if (workspace?.teamScoping && !["super_admin", "admin"].includes(session.user.role)) {
       const members = await prismaUnscoped.user.findMany({
         where: { workspaceId: session.user.workspaceId, teamId: session.user.teamId ?? session.user.id },
@@ -48,8 +50,13 @@ api.use("*", async (c, next) => {
       });
       visibleOwnerIds = members.map((member) => member.id);
       if (!visibleOwnerIds.length) visibleOwnerIds = [session.user.id];
+      const grants = await prismaUnscoped.mailboxAccess.findMany({
+        where: { workspaceId: session.user.workspaceId, userId: session.user.id },
+        select: { mailboxId: true },
+      });
+      if (grants.length) accessibleMailboxIds = grants.map((grant) => grant.mailboxId);
     }
-    return runWithWorkspace(session.user.workspaceId, next, { visibleOwnerIds });
+    return runWithWorkspace(session.user.workspaceId, next, { visibleOwnerIds, accessibleMailboxIds });
   }
   return next();
 });
@@ -89,6 +96,7 @@ api.route("/", workspaces);
 api.route("/", customFields);
 api.route("/", trash);
 api.route("/", outbox);
+api.route("/", mailboxes);
 api.route("/", events);
 api.route("/", views);
 api.route("/", contacts);

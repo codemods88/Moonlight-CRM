@@ -90,6 +90,14 @@ export async function requireAdmin(c: Context) {
   return result;
 }
 
+export async function requireSuperAdmin(c: Context) {
+  const result = await requireWorkspace(c);
+  if (result.user.role !== "super_admin") {
+    throw new HttpError(403, "Only a Super Admin can manage mailboxes.");
+  }
+  return result;
+}
+
 export function pagination(c: Context) {
   const page = Math.max(1, Number(c.req.query("page") ?? 1) || 1);
   const requested = Number(c.req.query("pageSize") ?? 25) || 25;

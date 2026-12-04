@@ -6,7 +6,7 @@ const events = new Hono();
 
 events.get("/events", async (c) => {
   try {
-    const { workspaceId } = await requireWorkspace(c);
+    const { workspaceId, user } = await requireWorkspace(c);
     const encoder = new TextEncoder();
     let timer: ReturnType<typeof setInterval> | undefined;
     let unsubscribe: (() => void) | undefined;
@@ -23,10 +23,15 @@ events.get("/events", async (c) => {
         };
         send("ready", { workspaceId });
         timer = setInterval(() => write(`: heartbeat ${Date.now()}\n\n`), 25_000);
-        unsubscribe = subscribeWorkspace(workspaceId, send, () => {
-          closed = true;
-          controller.close();
-        });
+        unsubscribe = subscribeWorkspace(
+          workspaceId,
+          send,
+          () => {
+            closed = true;
+            controller.close();
+          },
+          { userId: user.id, role: user.role },
+        );
         (c.req.raw.signal as unknown as { addEventListener: (name: string, cb: () => void) => void }).addEventListener("abort", () => {
           closed = true;
           unsubscribe?.();

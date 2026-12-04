@@ -194,6 +194,8 @@ async function clearDemoData() {
   await prisma.pipeline.deleteMany();
   await prisma.appSetting.deleteMany();
   await prisma.emailOutbox.deleteMany();
+  await prisma.mailboxAccess.deleteMany();
+  await prisma.mailbox.deleteMany();
   await prisma.sequenceRun.deleteMany();
   await prisma.customField.deleteMany();
 
