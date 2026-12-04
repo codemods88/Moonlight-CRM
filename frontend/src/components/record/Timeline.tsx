@@ -14,7 +14,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { api } from "../../lib/api";
-import { formatDateTime, formatDate } from "../../lib/format";
+import { formatDateTime, formatDate, formatMonthYear } from "../../lib/format";
 import { isRichText, sanitizeHtml } from "../../lib/richText";
 import { useToast } from "../../lib/toast";
 import type { Activity } from "../../types";
@@ -50,7 +50,7 @@ function iconFor(type: string) {
 }
 
 function groupLabel(value: string): string {
-  return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "America/Los_Angeles" }).format(new Date(value));
+  return formatMonthYear(value);
 }
 
 function associationHref(type: string, id: string) {

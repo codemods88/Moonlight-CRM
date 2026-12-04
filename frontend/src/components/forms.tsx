@@ -416,7 +416,7 @@ export function DealForm({ onSaved, onCancel }: FormProps) {
         <TextInput value={form.name} onChange={(event) => update("name", event.target.value)} required />
       </Field>
       <div className="form-grid">
-        <Field label="Amount (USD)" required>
+        <Field label={`Amount (${user?.workspace?.currency ?? "USD"})`} required>
           <TextInput type="number" min={0} step={100} value={form.amount} onChange={(event) => update("amount", event.target.value)} required />
         </Field>
         <Field label="Close date" required>

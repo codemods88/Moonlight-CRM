@@ -1,3 +1,21 @@
+export type WorkspacePreferences = {
+  currency: string;
+  timezone: string;
+  dateFormat: string;
+  timeFormat: "12h" | "24h";
+  weekStartsOn: number;
+  currencyDecimals: number;
+  thousandsSeparator: string;
+  decimalSeparator: string;
+  currencyPosition: "before" | "after";
+  fiscalYearStartMonth: number;
+  brandColor: string;
+  logoDataUrl: string | null;
+  notifyDealAssigned: boolean;
+  notifyTaskDue: boolean;
+  notifyInbox: boolean;
+};
+
 export type AuthUser = {
   id: string;
   name: string;
@@ -7,7 +25,7 @@ export type AuthUser = {
   jobTitle: string | null;
   teamId: string | null;
   team?: { id: string; name: string } | null;
-  workspace?: { id: string; name: string; slug: string } | null;
+  workspace?: ({ id: string; name: string; slug: string } & WorkspacePreferences) | null;
 };
 
 export type MetaUser = {

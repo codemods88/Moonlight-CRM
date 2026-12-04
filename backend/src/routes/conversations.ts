@@ -2,10 +2,11 @@ import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
-import { audit } from "../services/recordWrite";
+import { audit, ensureUser } from "../services/recordWrite";
 import { createActivity } from "../services/activity";
 import { publishWorkspaceEvent } from "../lib/events";
 import { enumValue, optionalString, requiredString } from "../lib/validate";
+import { getWorkspaceBehavior } from "../lib/workspaceBehavior";
 
 const conversations = new Hono();
 
@@ -113,16 +114,21 @@ conversations.get("/conversations/:id", async (c) => {
 conversations.patch("/conversations/:id", async (c) => {
   try {
     const { user } = await requireUser(c);
+    const behavior = await getWorkspaceBehavior(user.workspaceId);
     const existing = await prisma.conversation.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That conversation could not be found.");
     const body = await c.req.json().catch(() => ({}));
     const data: Prisma.ConversationUpdateInput = { userModified: true };
+    let nextAssigneeId: string | undefined;
     if (body.status !== undefined) data.status = enumValue(body.status, ["open", "closed"] as const, "Status");
     if (body.assigneeId !== undefined) {
-      data.assignee =
+      nextAssigneeId =
         body.assigneeId === null || body.assigneeId === ""
-          ? { disconnect: true }
-          : { connect: { id: String(body.assigneeId) } };
+          ? undefined
+          : await ensureUser(String(body.assigneeId));
+      data.assignee = nextAssigneeId
+        ? { connect: { id: nextAssigneeId } }
+        : { disconnect: true };
     }
     if (body.unread !== undefined) data.unread = Boolean(body.unread);
     const updated = await prisma.conversation.update({
@@ -130,6 +136,27 @@ conversations.patch("/conversations/:id", async (c) => {
       data,
       include: { contact: { select: { id: true, firstName: true, lastName: true } }, assignee: { select: { id: true, name: true } } },
     });
+    if (
+      behavior.notifyInbox &&
+      nextAssigneeId &&
+      nextAssigneeId !== existing.assigneeId &&
+      nextAssigneeId !== user.id &&
+      user.workspaceId
+    ) {
+      await prisma.notification.upsert({
+        where: { dedupeKey: `conversation-assigned:${existing.id}:${nextAssigneeId}` },
+        create: {
+          workspaceId: user.workspaceId,
+          userId: nextAssigneeId,
+          type: "conversation_assigned",
+          title: `Conversation assigned: ${existing.subject}`,
+          body: `${user.name} assigned this conversation to you.`,
+          link: `/inbox?conversation=${existing.id}`,
+          dedupeKey: `conversation-assigned:${existing.id}:${nextAssigneeId}`,
+        },
+        update: {},
+      });
+    }
     await audit(user.id, "conversation.updated", "conversation", existing.id, `Updated conversation ${existing.subject}`);
     return c.json({ conversation: updated });
   } catch (error) {

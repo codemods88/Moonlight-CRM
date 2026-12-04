@@ -14,6 +14,21 @@ model Workspace {
   name      String
   slug        String   @unique
   teamScoping Boolean  @default(false)
+  currency              String  @default("USD")
+  timezone              String  @default("America/Los_Angeles")
+  dateFormat            String  @default("MMM d, yyyy")
+  timeFormat            String  @default("12h")
+  weekStartsOn          Int     @default(0)
+  currencyDecimals      Int     @default(0)
+  thousandsSeparator    String  @default(",")
+  decimalSeparator      String  @default(".")
+  currencyPosition      String  @default("before")
+  fiscalYearStartMonth  Int     @default(1)
+  brandColor            String  @default("#FF7A59")
+  logoDataUrl           String?
+  notifyDealAssigned    Boolean @default(true)
+  notifyTaskDue         Boolean @default(true)
+  notifyInbox           Boolean @default(true)
   createdAt   DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -86,6 +101,7 @@ model User {
   ledTeams      Team[]           @relation("TeamLead")
   sessions      Session[]
   accounts      Account[]
+  passwordResetLink PasswordResetLink?
   contacts      Contact[]
   companies     Company[]
   deals         Deal[]
@@ -152,6 +168,19 @@ model Verification {
   updatedAt  DateTime @updatedAt
 
   @@index([identifier])
+}
+
+model PasswordResetLink {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  ciphertext String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
 }
 
 // ────────────────────────────── Teams ──────────────────────────────

@@ -20,7 +20,7 @@ import {
   Users,
 } from "lucide-react";
 import { Avatar, Badge, Dropdown } from "../ui";
-import { SprocketLogo } from "../Logo";
+import { WorkspaceMark } from "../Logo";
 import { useAuth } from "../../lib/auth";
 import { api } from "../../lib/api";
 import { useClickOutside, useDebounced } from "../../lib/hooks";
@@ -178,9 +178,13 @@ export function TopNav() {
 
   return (
     <header className="topnav">
-      <Link to="/contacts" className="brand" aria-label="Moonlight CRM home">
-        <SprocketLogo size={24} className="brand-mark" />
-        <span>Moonlight CRM</span>
+      <Link
+        to="/contacts"
+        className="brand"
+        aria-label={`${user.workspace?.name ?? "Moonlight CRM"} home`}
+      >
+        <WorkspaceMark logoDataUrl={user.workspace?.logoDataUrl} size={24} className="brand-mark" />
+        <span>{user.workspace?.name ?? "Moonlight CRM"}</span>
       </Link>
 
       <div className="global-search" ref={searchRef}>

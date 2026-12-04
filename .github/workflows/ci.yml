@@ -45,6 +45,7 @@ jobs:
     env:
       DATABASE_PROVIDER: postgresql
       DATABASE_URL: postgresql://moonlight:moonlight@localhost:5432/moonlight?schema=public
+      TEST_POSTGRES_BACKUP_URL: postgresql://moonlight:moonlight@localhost:5432/moonlight?schema=public
       BETTER_AUTH_SECRET: pg-secret-pg-secret-pg-secret-1234
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +53,7 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - run: bun run db:validate
       - run: bun run db:generate:postgres
       - run: bun run db:deploy:postgres
@@ -71,3 +73,46 @@ jobs:
       - run: bun run db:generate
       - run: bunx playwright install --with-deps chromium
       - run: bun run test:e2e
+
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      APP_ORIGIN: http://127.0.0.1:8787
+      BETTER_AUTH_SECRET: docker-ci-secret-docker-ci-secret-1234
+      POSTGRES_PASSWORD: docker-ci-postgres-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate Compose files
+        run: |
+          set -euo pipefail
+          docker compose -f docker-compose.yml config > /dev/null
+          docker compose -f docker-compose.postgres.yml config > /dev/null
+      - name: Build SQLite image
+        run: docker build --build-arg DATABASE_PROVIDER=sqlite -t moonlight:sqlite .
+      - name: Build PostgreSQL image
+        run: docker build --build-arg DATABASE_PROVIDER=postgresql -t moonlight:postgres .
+      - name: Smoke-test SQLite container
+        run: |
+          set -euo pipefail
+          docker run -d --name moonlight-sqlite \
+            -e DATABASE_PROVIDER=sqlite \
+            -e DATABASE_URL=file:/data/moonlight.db \
+            -e BETTER_AUTH_SECRET \
+            -e APP_ORIGIN \
+            -e BETTER_AUTH_URL="$APP_ORIGIN" \
+            -p 8787:8787 \
+            moonlight:sqlite
+          cleanup() {
+            docker logs moonlight-sqlite || true
+            docker rm -f moonlight-sqlite || true
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 60); do
+            if curl -fsS "$APP_ORIGIN/api/health" > /tmp/moonlight-health.json; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS "$APP_ORIGIN/api/health" | grep -q '"ok":true'
+          curl -fsS "$APP_ORIGIN/" | grep -q 'id="root"'

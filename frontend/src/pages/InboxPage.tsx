@@ -41,7 +41,7 @@ import { api, qs } from "../lib/api";
 import { useApi, useLocalStorage, useTitle } from "../lib/hooks";
 import { useMeta } from "../lib/meta";
 import { useToast } from "../lib/toast";
-import { formatDate, formatDateTime, formatTime, fullName } from "../lib/format";
+import { formatDate, formatDateTime, formatMoney, formatTime, fullName } from "../lib/format";
 import { applyTokens } from "../lib/richText";
 import type { Contact, Conversation, EmailTemplate, Message, OwnerRef, Ticket } from "../types";
 
@@ -113,6 +113,14 @@ export default function InboxPage() {
   const templates = useApi<{ templates: EmailTemplate[] }>("/templates");
 
   useEffect(() => {
+    const requested = params.get("conversation");
+    if (requested) {
+      setSelectedId(requested);
+      setMobileMode("thread");
+    }
+  }, [params]);
+
+  useEffect(() => {
     const rows = list.data?.conversations ?? [];
     if (!rows.length) return;
     if (!selectedId || !rows.some((item) => item.id === selectedId)) {
@@ -139,6 +147,11 @@ export default function InboxPage() {
     setSelectedId(id);
     setMobileMode("thread");
     setReply("");
+    if (params.get("conversation")) {
+      const nextParams = new URLSearchParams(params);
+      nextParams.delete("conversation");
+      setParams(nextParams, { replace: true });
+    }
     const target = list.data?.conversations.find((item) => item.id === id);
     if (target?.unread) {
       api.post(`/conversations/${id}/read`, {}).then(() => list.reload()).catch(() => undefined);
@@ -693,7 +706,7 @@ export default function InboxPage() {
                           {deal.name}
                         </span>
                         <span className="tiny muted">
-                          {deal.stage.name} · ${deal.amount.toLocaleString("en-US")}
+                          {deal.stage.name} · {formatMoney(deal.amount)}
                         </span>
                       </span>
                     </Link>

@@ -1,6 +1,10 @@
-import { prisma } from "../lib/prisma";
+import { prisma, workspaceContext } from "../lib/prisma";
+import { formatWorkspaceMoney, getWorkspaceBehavior } from "../lib/workspaceBehavior";
 
-const money = (value: number) => `$${value.toLocaleString("en-US")}`;
+async function moneyFormatter() {
+  const settings = await getWorkspaceBehavior(workspaceContext.getStore()?.workspaceId);
+  return (value: number) => formatWorkspaceMoney(value, settings);
+}
 
 const daysSince = (date: Date | null | undefined) => {
   if (!date) return null;
@@ -31,6 +35,7 @@ export async function contactSummary(contactId: string) {
     },
   });
   if (!contact) return { summary: "", highlights: [] };
+  const money = await moneyFormatter();
 
   const openDeals = contact.primaryDeal.filter((deal) => !deal.closedAt);
   const wonDeals = contact.primaryDeal.filter((deal) => deal.closedAt);
@@ -77,6 +82,7 @@ export async function companySummary(companyId: string) {
     },
   });
   if (!company) return { summary: "", highlights: [] };
+  const money = await moneyFormatter();
   const openDeals = company.deals.filter((item) => !item.deal.closedAt);
   const wonDeals = company.deals.filter((item) => item.deal.closedAt);
   const openTickets = company.tickets.filter((item) => item.ticket.status !== "Closed");
@@ -121,6 +127,7 @@ export async function dealSummary(dealId: string) {
     },
   });
   if (!deal) return { summary: "", highlights: [] };
+  const money = await moneyFormatter();
   const activityCount = await prisma.activity.count({
     where: { associations: { some: { recordType: "deal", recordId: dealId } } },
   });

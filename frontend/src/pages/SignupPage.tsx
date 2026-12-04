@@ -61,8 +61,8 @@ export default function SignupPage() {
       setError("Enter a valid email address.");
       return;
     }
-    if (password.length < 8) {
-      setError("Use a password with at least 8 characters.");
+    if (password.length < 12) {
+      setError("Use a password with at least 12 characters.");
       return;
     }
     if (password !== confirm) {
@@ -92,7 +92,7 @@ export default function SignupPage() {
       if (/already exists|user_already_exists/i.test(message)) {
         setError("An account with this email already exists. Log in instead, or use a different email.");
       } else if (/too short|minimum/i.test(message)) {
-        setError("Use a password with at least 8 characters.");
+        setError("Use a password with at least 12 characters.");
       } else if (/invalid email/i.test(message)) {
         setError("Enter a valid email address.");
       } else if (user || /workspace/i.test(message)) {
@@ -179,7 +179,7 @@ export default function SignupPage() {
             </div>
           </Field>
 
-          <Field label="Password" hint="At least 8 characters." required>
+          <Field label="Password" hint="At least 12 characters." required>
             <div style={{ position: "relative" }}>
               <LockKeyhole size={16} className="search-strip-icon" style={{ top: 10 }} strokeWidth={1.75} />
               <input

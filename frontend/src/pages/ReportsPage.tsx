@@ -99,6 +99,7 @@ const RANGE_OPTIONS = [
   { value: "30", label: "Last 30 days" },
   { value: "90", label: "Last 90 days" },
   { value: "365", label: "Last 12 months" },
+  { value: "fiscal", label: "Current fiscal year" },
   { value: "all", label: "All time" },
 ];
 
@@ -378,7 +379,7 @@ export default function ReportsPage() {
                   <BarChart data={data.sales.dealsWonByMonth} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#EDF1F5" vertical={false} />
                     <XAxis dataKey="label" tick={chartAxis} axisLine={false} tickLine={false} />
-                    <YAxis tick={chartAxis} axisLine={false} tickLine={false} tickFormatter={(value) => `$${Math.round(Number(value) / 1000)}k`} />
+                    <YAxis tick={chartAxis} axisLine={false} tickLine={false} tickFormatter={(value) => formatMoney(Number(value))} />
                     <Tooltip contentStyle={tooltipStyle} formatter={(value) => formatMoney(Number(value))} />
                     <Bar dataKey="amount" name="Closed won" fill={COLORS.teal} radius={[2, 2, 0, 0]} />
                   </BarChart>
@@ -389,7 +390,7 @@ export default function ReportsPage() {
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={data.sales.pipelineByStage} layout="vertical" margin={{ top: 4, right: 12, left: 8, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#EDF1F5" horizontal={false} />
-                    <XAxis type="number" tick={chartAxis} axisLine={false} tickLine={false} tickFormatter={(value) => `$${Math.round(Number(value) / 1000)}k`} />
+                    <XAxis type="number" tick={chartAxis} axisLine={false} tickLine={false} tickFormatter={(value) => formatMoney(Number(value))} />
                     <YAxis dataKey="stage" type="category" width={130} tick={chartAxis} axisLine={false} tickLine={false} />
                     <Tooltip contentStyle={tooltipStyle} formatter={(value) => formatMoney(Number(value))} />
                     <Bar dataKey="amount" name="Open amount" fill={COLORS.orange} radius={[0, 2, 2, 0]} />
@@ -452,7 +453,7 @@ export default function ReportsPage() {
                       <AreaChart data={data.sales.dealForecast} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#EDF1F5" vertical={false} />
                         <XAxis dataKey="month" tick={chartAxis} axisLine={false} tickLine={false} />
-                        <YAxis tick={chartAxis} axisLine={false} tickLine={false} tickFormatter={(value) => `$${Math.round(Number(value) / 1000)}k`} />
+                        <YAxis tick={chartAxis} axisLine={false} tickLine={false} tickFormatter={(value) => formatMoney(Number(value))} />
                         <Tooltip contentStyle={tooltipStyle} formatter={(value) => formatMoney(Number(value))} />
                         <Area type="monotone" dataKey="amount" name="Open amount" stroke={COLORS.navyDark} fill="#E8EEF5" strokeWidth={2} />
                         <Area type="monotone" dataKey="weighted" name="Weighted" stroke={COLORS.orange} fill="#FFEDE7" strokeWidth={2} />

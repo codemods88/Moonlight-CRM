@@ -6,6 +6,7 @@ import {
   GitBranch,
   KeyRound,
   LogOut,
+  Palette,
   PauseCircle,
   Pencil,
   PlayCircle,
@@ -34,9 +35,10 @@ import { api, qs } from "../lib/api";
 import { useApi, useDebounced, useTitle } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../lib/toast";
-import { formatDateTime } from "../lib/format";
-import type { Pipeline, Stage } from "../types";
+import { formatDateTime, formatNumber } from "../lib/format";
+import type { Pipeline, Stage, WorkspacePreferences } from "../types";
 import { CustomFieldsSection, OutboxSection, TrashSection } from "../components/settings/WorkspaceTools";
+import { WorkspacePreferencesSection } from "../components/settings/WorkspacePreferences";
 
 type SettingsUser = {
   id: string;
@@ -58,7 +60,7 @@ type SettingsData = {
   pipelines: Pipeline[];
   counts: { contacts: number; companies: number; deals: number; tickets: number };
   canManage?: boolean;
-  workspace: { id: string; name: string; slug: string; teamScoping: boolean } | null;
+  workspace: (WorkspacePreferences & { id: string; name: string; slug: string; teamScoping: boolean }) | null;
 };
 
 type WorkspaceInvite = {
@@ -86,6 +88,7 @@ const SECTIONS = [
   { key: "teams", label: "Teams", icon: <Building2 size={15} strokeWidth={1.75} /> },
   { key: "pipelines", label: "Deal pipelines", icon: <GitBranch size={15} strokeWidth={1.75} /> },
   { key: "workspace", label: "Workspace & access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
+  { key: "preferences", label: "Workspace preferences", icon: <Palette size={15} strokeWidth={1.75} /> },
   { key: "fields", label: "Custom fields", icon: <SlidersHorizontal size={15} strokeWidth={1.75} /> },
   { key: "outbox", label: "Email outbox", icon: <Mail size={15} strokeWidth={1.75} /> },
   { key: "trash", label: "Trash", icon: <Trash2 size={15} strokeWidth={1.75} /> },
@@ -100,7 +103,7 @@ function roleLabel(role: string) {
 export default function SettingsPage() {
   useTitle("Settings");
   const { data, loading, error, reload } = useApi<SettingsData>("/settings");
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, refresh: refreshAuth } = useAuth();
   const toast = useToast();
   const [section, setSection] = useState("users");
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
@@ -662,6 +665,18 @@ export default function SettingsPage() {
           {section === "outbox" ? <OutboxSection isAdmin={isAdmin} /> : null}
           {section === "trash" ? <TrashSection isAdmin={isAdmin} /> : null}
 
+          {section === "preferences" && data.workspace ? (
+            <WorkspacePreferencesSection
+              workspace={data.workspace}
+              isAdmin={Boolean(isAdmin)}
+              isSuperAdmin={currentUser?.role === "super_admin"}
+              onSaved={async () => {
+                reload();
+                await refreshAuth();
+              }}
+            />
+          ) : null}
+
           {section === "workspace" ? (
             <div className="stack gap-16">
               <div className="settings-card">
@@ -683,11 +698,11 @@ export default function SettingsPage() {
                   </div>
                   <div>
                     <div className="detail-item-label">Contacts</div>
-                    <div className="detail-item-value">{data.counts.contacts.toLocaleString("en-US")}</div>
+                    <div className="detail-item-value">{formatNumber(data.counts.contacts)}</div>
                   </div>
                   <div>
                     <div className="detail-item-label">Deals</div>
-                    <div className="detail-item-value">{data.counts.deals.toLocaleString("en-US")}</div>
+                    <div className="detail-item-value">{formatNumber(data.counts.deals)}</div>
                   </div>
                 </div>
                 <div className="row-between" style={{ marginTop: 18, gap: 12, flexWrap: "wrap" }}>

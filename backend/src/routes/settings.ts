@@ -5,6 +5,14 @@ import { handleRouteError, HttpError, isAdminRole, jsonError, requireAdmin, requ
 import { audit } from "../services/recordWrite";
 import { optionalString, requiredString } from "../lib/validate";
 import { csvResponse, toCsv } from "../lib/csv";
+import {
+  getWorkspaceSettings,
+  isWorkspaceCurrency,
+  isWorkspaceDateFormat,
+  isValidWorkspaceTimezone,
+  WORKSPACE_SETTINGS_SELECT,
+  type WorkspaceSettings,
+} from "../lib/workspaceSettings";
 
 const settings = new Hono();
 
@@ -89,7 +97,7 @@ settings.get("/settings", async (c) => {
       prisma.company.count({ where: { deletedAt: null } }),
       prisma.deal.count({ where: { deletedAt: null } }),
       prisma.ticket.count({ where: { deletedAt: null } }),
-      prismaUnscoped.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, name: true, slug: true, teamScoping: true } }),
+      getWorkspaceSettings(workspaceId),
     ]);
     const canManage = isAdminRole(viewer.role);
     const auditLogs = canManage
@@ -430,13 +438,166 @@ settings.patch("/settings/workspace", async (c) => {
   try {
     const { user: actor, workspaceId } = await requireAdmin(c);
     const body = await c.req.json().catch(() => ({}));
-    if (typeof body.teamScoping !== "boolean") return jsonError(c, 400, "teamScoping must be true or false.");
+    const current = await getWorkspaceSettings(workspaceId);
+    if (!current) return jsonError(c, 404, "That workspace could not be found.");
+
+    const data: Prisma.WorkspaceUpdateInput = {};
+    const before: Partial<WorkspaceSettings> = {};
+    const changed: string[] = [];
+
+    if (body.teamScoping !== undefined) {
+      if (typeof body.teamScoping !== "boolean") return jsonError(c, 400, "teamScoping must be true or false.");
+      data.teamScoping = body.teamScoping;
+      before.teamScoping = current.teamScoping;
+      changed.push("team record scoping");
+    }
+
+    if (body.currency !== undefined) {
+      const currency = String(body.currency ?? "").trim().toUpperCase();
+      if (!isWorkspaceCurrency(currency)) return jsonError(c, 400, "Choose a supported currency.");
+      if (currency !== current.currency && actor.role !== "super_admin") {
+        return jsonError(c, 403, "Only a Super Admin can change the workspace currency.");
+      }
+      data.currency = currency;
+      before.currency = current.currency;
+      changed.push("currency");
+    }
+
+    if (body.timezone !== undefined) {
+      const timezone = String(body.timezone ?? "").trim();
+      if (!isValidWorkspaceTimezone(timezone)) return jsonError(c, 400, "Choose a valid IANA timezone.");
+      data.timezone = timezone;
+      before.timezone = current.timezone;
+      changed.push("timezone");
+    }
+
+    if (body.dateFormat !== undefined) {
+      const dateFormat = String(body.dateFormat ?? "").trim();
+      if (!isWorkspaceDateFormat(dateFormat)) return jsonError(c, 400, "Choose a supported date format.");
+      data.dateFormat = dateFormat;
+      before.dateFormat = current.dateFormat;
+      changed.push("date format");
+    }
+
+    if (body.timeFormat !== undefined) {
+      const timeFormat = String(body.timeFormat ?? "").trim();
+      if (!["12h", "24h"].includes(timeFormat)) return jsonError(c, 400, "Time format must be 12h or 24h.");
+      data.timeFormat = timeFormat;
+      before.timeFormat = current.timeFormat;
+      changed.push("time format");
+    }
+
+    if (body.weekStartsOn !== undefined) {
+      const weekStartsOn = Number(body.weekStartsOn);
+      if (!Number.isInteger(weekStartsOn) || ![0, 1].includes(weekStartsOn)) {
+        return jsonError(c, 400, "The week must start on Sunday or Monday.");
+      }
+      data.weekStartsOn = weekStartsOn;
+      before.weekStartsOn = current.weekStartsOn;
+      changed.push("week start");
+    }
+
+    if (body.currencyDecimals !== undefined) {
+      const currencyDecimals = Number(body.currencyDecimals);
+      if (!Number.isInteger(currencyDecimals) || currencyDecimals < 0 || currencyDecimals > 3) {
+        return jsonError(c, 400, "Currency decimals must be a whole number from 0 to 3.");
+      }
+      data.currencyDecimals = currencyDecimals;
+      before.currencyDecimals = current.currencyDecimals;
+      changed.push("currency decimals");
+    }
+
+    if (body.thousandsSeparator !== undefined || body.decimalSeparator !== undefined) {
+      const thousandsSeparator = String(body.thousandsSeparator ?? current.thousandsSeparator);
+      const decimalSeparator = String(body.decimalSeparator ?? current.decimalSeparator);
+      if (![",", ".", " "].includes(thousandsSeparator) || ![",", "."].includes(decimalSeparator)) {
+        return jsonError(c, 400, "Choose a valid thousands or decimal separator.");
+      }
+      if (thousandsSeparator === decimalSeparator) {
+        return jsonError(c, 400, "The thousands and decimal separators must be different.");
+      }
+      if (body.thousandsSeparator !== undefined) {
+        data.thousandsSeparator = thousandsSeparator;
+        before.thousandsSeparator = current.thousandsSeparator;
+        changed.push("thousands separator");
+      }
+      if (body.decimalSeparator !== undefined) {
+        data.decimalSeparator = decimalSeparator;
+        before.decimalSeparator = current.decimalSeparator;
+        changed.push("decimal separator");
+      }
+    }
+
+    if (body.currencyPosition !== undefined) {
+      const currencyPosition = String(body.currencyPosition ?? "").trim();
+      if (!["before", "after"].includes(currencyPosition)) {
+        return jsonError(c, 400, "The currency symbol must come before or after the amount.");
+      }
+      data.currencyPosition = currencyPosition;
+      before.currencyPosition = current.currencyPosition;
+      changed.push("currency position");
+    }
+
+    if (body.fiscalYearStartMonth !== undefined) {
+      const fiscalYearStartMonth = Number(body.fiscalYearStartMonth);
+      if (!Number.isInteger(fiscalYearStartMonth) || fiscalYearStartMonth < 1 || fiscalYearStartMonth > 12) {
+        return jsonError(c, 400, "The fiscal year must start in a month from 1 to 12.");
+      }
+      data.fiscalYearStartMonth = fiscalYearStartMonth;
+      before.fiscalYearStartMonth = current.fiscalYearStartMonth;
+      changed.push("fiscal year start month");
+    }
+
+    if (body.brandColor !== undefined) {
+      const brandColor = String(body.brandColor ?? "").trim();
+      if (!/^#[0-9a-f]{6}$/i.test(brandColor)) return jsonError(c, 400, "Choose a six-digit hex brand color.");
+      data.brandColor = brandColor.toUpperCase();
+      before.brandColor = current.brandColor;
+      changed.push("brand color");
+    }
+
+    if (body.logoDataUrl !== undefined) {
+      const rawLogo = body.logoDataUrl;
+      const logoDataUrl = rawLogo === null || rawLogo === "" ? null : String(rawLogo);
+      if (logoDataUrl) {
+        // A 120 KB image becomes roughly 160 KB once base64-encoded in a data URL.
+        if (logoDataUrl.length > 200000) return jsonError(c, 400, "The logo must be 120 KB or smaller.");
+        if (!/^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/]+={0,2}$/i.test(logoDataUrl)) {
+          return jsonError(c, 400, "Upload a PNG, JPEG, WebP or GIF image.");
+        }
+      }
+      data.logoDataUrl = logoDataUrl;
+      // Do not copy the full data URL into audit metadata.
+      changed.push("workspace logo");
+    }
+
+    for (const key of ["notifyDealAssigned", "notifyTaskDue", "notifyInbox"] as const) {
+      if (body[key] === undefined) continue;
+      if (typeof body[key] !== "boolean") return jsonError(c, 400, `${key} must be true or false.`);
+      data[key] = body[key];
+      before[key] = current[key];
+      changed.push(key);
+    }
+
+    if (Object.keys(data).length === 0) return jsonError(c, 400, "No workspace settings were provided.");
+
     const workspace = await prismaUnscoped.workspace.update({
       where: { id: workspaceId },
-      data: { teamScoping: body.teamScoping },
-      select: { id: true, name: true, slug: true, teamScoping: true },
+      data,
+      select: WORKSPACE_SETTINGS_SELECT,
     });
-    await audit(actor.id, "workspace.updated", "workspace", workspaceId, `${body.teamScoping ? "Enabled" : "Disabled"} team record scoping`);
+    const after: Partial<WorkspaceSettings> = {};
+    for (const key of Object.keys(before) as (keyof WorkspaceSettings)[]) {
+      after[key] = workspace[key] as never;
+    }
+    await audit(
+      actor.id,
+      "workspace.updated",
+      "workspace",
+      workspaceId,
+      `Updated workspace settings: ${changed.join(", ")}`,
+      { before, after },
+    );
     return c.json({ workspace });
   } catch (error) {
     return handleRouteError(c, error);

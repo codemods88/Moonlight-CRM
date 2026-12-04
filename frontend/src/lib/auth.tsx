@@ -1,6 +1,30 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { configureWorkspaceFormat } from "./format";
 import type { AuthUser } from "../types";
+
+const DEFAULT_BRAND = "#ff7a59";
+
+function mixColor(hex: string, target: number, amount: number): string {
+  const value = /^#[0-9a-f]{6}$/i.test(hex) ? hex : DEFAULT_BRAND;
+  const channels = [1, 3, 5].map((index) => parseInt(value.slice(index, index + 2), 16));
+  return `#${channels
+    .map((channel) => Math.round(channel + (target - channel) * amount).toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+function applyBrand(color: string | null | undefined): void {
+  const root = document.documentElement;
+  const brand = /^#[0-9a-f]{6}$/i.test(color ?? "") ? (color as string) : DEFAULT_BRAND;
+  root.style.setProperty("--orange", brand);
+  root.style.setProperty("--orange-hover", mixColor(brand, 255, 0.16));
+  root.style.setProperty("--orange-press", mixColor(brand, 0, 0.16));
+}
+
+function applyWorkspacePreferences(user: AuthUser | null): void {
+  configureWorkspaceFormat(user?.workspace ?? null);
+  applyBrand(user?.workspace?.brandColor ?? null);
+}
 
 type AuthContextValue = {
   user: AuthUser | null;
@@ -31,6 +55,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    applyWorkspacePreferences(user);
+  }, [user]);
 
   useEffect(() => {
     const handler = () => setUser(null);

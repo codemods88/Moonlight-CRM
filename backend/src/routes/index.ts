@@ -23,6 +23,7 @@ import outbox from "./outbox";
 import events from "./events";
 import { getSessionUser, toSafeUser, type AppEnv } from "../lib/http";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
+import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
 
 const api = new Hono<AppEnv>();
 
@@ -68,7 +69,7 @@ api.get("/me", async (c) => {
   const workspace = session.user.workspaceId
     ? await prismaUnscoped.workspace.findUnique({
         where: { id: session.user.workspaceId },
-        select: { id: true, name: true, slug: true },
+        select: WORKSPACE_SETTINGS_SELECT,
       })
     : null;
   const team = session.user.teamId

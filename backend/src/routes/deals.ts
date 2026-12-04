@@ -11,6 +11,7 @@ import { dealSummary } from "../services/summary";
 import { createActivity, getTimeline } from "../services/activity";
 import { dateValue, enumValue, idList, intValue, optionalString, requiredString } from "../lib/validate";
 import { PRIORITIES } from "../seed/dataset";
+import { formatWorkspaceMoney, getWorkspaceBehavior } from "../lib/workspaceBehavior";
 
 const deals = new Hono();
 
@@ -209,6 +210,7 @@ deals.get("/deals/export", async (c) => {
 deals.post("/deals", async (c) => {
   try {
     const { user } = await requireUser(c);
+    const behavior = await getWorkspaceBehavior(user.workspaceId);
     const body = await c.req.json().catch(() => ({}));
     const name = requiredString(body.name, "Deal name", 180);
     const amount = intValue(body.amount, "Amount", 0, 100000000);
@@ -253,7 +255,7 @@ deals.post("/deals", async (c) => {
     await createActivity({
       type: "note",
       title: `Deal created — ${stage.name}`,
-      body: `Created deal ${created.name} for ${amount.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })} in ${stage.name}.`,
+      body: `Created deal ${created.name} for ${formatWorkspaceMoney(amount, behavior)} in ${stage.name}.`,
       ownerId: user.id,
       associations: [
         { recordType: "deal", recordId: created.id },
@@ -261,6 +263,21 @@ deals.post("/deals", async (c) => {
         ...(companyId ? [{ recordType: "company" as const, recordId: companyId }] : []),
       ],
     });
+    if (behavior.notifyDealAssigned && ownerId !== user.id && user.workspaceId) {
+      await prisma.notification.upsert({
+        where: { dedupeKey: `deal-assigned:${created.id}:${ownerId}` },
+        create: {
+          workspaceId: user.workspaceId,
+          userId: ownerId,
+          type: "deal_assigned",
+          title: `Deal assigned: ${created.name}`,
+          body: `${user.name} assigned this deal to you.`,
+          link: `/deals/${created.id}`,
+          dedupeKey: `deal-assigned:${created.id}:${ownerId}`,
+        },
+        update: {},
+      });
+    }
     await audit(user.id, "deal.created", "deal", created.id, `Created deal ${created.name}`);
     return c.json({ record: created }, 201);
   } catch (error) {
@@ -297,16 +314,21 @@ deals.get("/deals/:id", async (c) => {
 deals.patch("/deals/:id", async (c) => {
   try {
     const { user } = await requireUser(c);
+    const behavior = await getWorkspaceBehavior(user.workspaceId);
     const existing = await prisma.deal.findFirst({ where: { id: c.req.param("id"), deletedAt: null } });
     if (!existing) return jsonError(c, 404, "That deal could not be found.");
     const body = await c.req.json().catch(() => ({}));
     const data: Prisma.DealUpdateInput = { userModified: true };
+    let nextOwnerId: string | undefined;
     if (body.name !== undefined) data.name = requiredString(body.name, "Deal name", 180);
     if (body.amount !== undefined) data.amount = intValue(body.amount, "Amount", 0, 100000000);
     if (body.closeDate !== undefined) data.closeDate = dateValue(body.closeDate, "Close date");
     if (body.priority !== undefined) data.priority = enumValue(body.priority, PRIORITIES, "Priority");
     if (body.description !== undefined) data.description = optionalString(body.description, "Description", 2000);
-    if (body.ownerId !== undefined) data.owner = { connect: { id: await ensureUser(body.ownerId) } };
+    if (body.ownerId !== undefined) {
+      nextOwnerId = await ensureUser(body.ownerId);
+      data.owner = { connect: { id: nextOwnerId } };
+    }
     if (body.primaryContactId !== undefined) {
       const contactId = requiredString(body.primaryContactId, "Primary contact", 80);
       const contact = await prisma.contact.findFirst({ where: { id: contactId, deletedAt: null } });
@@ -337,6 +359,27 @@ deals.patch("/deals/:id", async (c) => {
         body: `Updated ${dealFields.join(", ")} on ${existing.name}.`,
         ownerId: user.id,
         associations: [{ recordType: "deal", recordId: existing.id }],
+      });
+    }
+    if (
+      behavior.notifyDealAssigned &&
+      nextOwnerId &&
+      nextOwnerId !== existing.ownerId &&
+      nextOwnerId !== user.id &&
+      user.workspaceId
+    ) {
+      await prisma.notification.upsert({
+        where: { dedupeKey: `deal-assigned:${existing.id}:${nextOwnerId}` },
+        create: {
+          workspaceId: user.workspaceId,
+          userId: nextOwnerId,
+          type: "deal_assigned",
+          title: `Deal assigned: ${existing.name}`,
+          body: `${user.name} assigned this deal to you.`,
+          link: `/deals/${existing.id}`,
+          dedupeKey: `deal-assigned:${existing.id}:${nextOwnerId}`,
+        },
+        update: {},
       });
     }
     await audit(user.id, "deal.updated", "deal", existing.id, `Updated deal ${existing.name}`);

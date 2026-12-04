@@ -92,7 +92,9 @@ cp .env.example .env
 docker compose up --build
 ```
 
-The container applies migrations on startup, stores SQLite data in the `moonlight-data` volume, serves the built frontend from `dist/`, and exposes port `8787`.
+The container applies migrations on startup, stores SQLite data in the `moonlight-data` volume, serves the built frontend from `dist/`, and exposes port `8787`. The runtime uses the unprivileged `bun` user, and `/data` is owned by that user.
+
+Both image variants expose a Docker health check that calls `/api/health`; the Compose app services use the same check and the PostgreSQL service waits for its database health check. CI validates both Compose files, builds the SQLite and PostgreSQL images, and boots the SQLite image to verify `/api/health` and the built home page.
 
 Use one application process per SQLite database. For horizontal scaling, use the PostgreSQL path below.
 
@@ -167,21 +169,37 @@ additional replicas, rather than from every replica at the same instant.
 
 ### Backups and restore
 
+The backup and restore commands choose the provider from the database URL. SQLite uses `VACUUM INTO`; PostgreSQL uses `pg_dump`/`pg_restore` custom-format dumps.
+
 ```bash
+# SQLite (defaults to backend/prisma/dev.db and backups/)
 bun run db:backup
 # outputs something like backups/moonlight-2026-12-04T12-00-00Z.db
 bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.db --force
+
+# An explicit SQLite database and output directory
+bun run db:backup --database file:/data/moonlight.db --out backups
+bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.db \
+  --database file:/data/moonlight.db --force
+
+# PostgreSQL
+bun run db:backup --database "$DATABASE_URL" --out backups
+bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.dump \
+  --database "$DATABASE_URL" --force
 ```
 
-`db:restore` runs `PRAGMA integrity_check`, verifies required tables, keeps a `.pre-restore-*.db` safety copy, and refuses to overwrite without `--force`. Schedule backups outside the app process and store them off the host.
+A relative Prisma URL such as `file:./dev.db` resolves against `backend/prisma`; `file:/data/...` is absolute. `--database` overrides `DATABASE_URL`, and `--out` defaults to `backups/`.
+
+Backup files are written owner-only (`0600`) because they contain account and CRM data. SQLite restore runs `PRAGMA integrity_check`, verifies required tables, keeps a `.pre-restore-*.db` safety copy, and refuses to overwrite without `--force`. PostgreSQL restore validates the dump with `pg_restore --list`, takes an automatic `.pre-restore-*.dump` before running `pg_restore --clean --if-exists`, and also requires `--force`. PostgreSQL restores need the `pg_dump` and `pg_restore` client tools; install them or set `PG_DUMP`/`PG_RESTORE` to their paths. Schedule backups outside the app process and store them off the host.
 
 ### Security notes
 
 - Sessions are cookie-based; mutating API requests from an unexpected `Origin` are rejected.
 - Security headers are set on every response. A strict CSP is enabled when `NODE_ENV=production`.
+- New passwords must be at least 12 characters. Public reset endpoints are disabled; resets are issued by an admin from Settings → Users. The reset-link copy is encrypted at rest and survives an API restart.
 - Auth rate limits are enabled in Better Auth.
 - Every tenant query is workspace-scoped by the Prisma extension; add the same assertion to any raw SQL you introduce.
-- Admin-issued password reset links are held only in memory for the issuing request. Tokens are never written to the audit log or another database row, and an Admin cannot reset a Super Admin.
+- Admin-issued password reset links are stored encrypted at rest, expire after one hour, are replaced when a newer link is issued, and are cleared after a successful reset. Tokens are never written to the audit log, and an Admin cannot reset a Super Admin.
 - Emails are never sent. Inspect Settings → Email outbox for queued messages.
 
 ## Testing

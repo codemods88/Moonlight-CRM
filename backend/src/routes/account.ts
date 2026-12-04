@@ -1,14 +1,20 @@
 import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
-import { auth, clearPasswordResetLink, takePasswordResetLink } from "../lib/auth";
+import {
+  clearPasswordResetLink,
+  issuePasswordResetLink,
+  resetPasswordWithToken,
+  ResetTokenError,
+} from "../lib/auth";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireAdmin, requireUser } from "../lib/http";
 import { audit } from "../services/recordWrite";
 
 const account = new Hono();
 
-function appOrigin(requestOrigin?: string) {
-  return (process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? requestOrigin ?? "http://localhost:3000").replace(
+function appOrigin() {
+  // Never derive a reset URL from an untrusted request header.
+  return (process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(
     /\/+$/,
     "",
   );
@@ -42,18 +48,15 @@ account.post("/account/reset-link/:id", async (c) => {
       return jsonError(c, 403, "Only a Super Admin can issue a reset link for another Super Admin.");
     }
 
-    const origin = appOrigin(c.req.header("origin"));
-    clearPasswordResetLink(target.id);
-    await auth.api.requestPasswordReset({
-      body: { email: target.email, redirectTo: `${origin}/reset-password` },
-      headers: c.req.raw.headers,
-    });
-
-    const reset = takePasswordResetLink(target.id);
-    if (!reset) return jsonError(c, 500, "Could not create a reset link. Try again.");
+    const origin = appOrigin();
+    await clearPasswordResetLink(target.id);
+    const reset = await issuePasswordResetLink(target.id);
 
     await audit(actor.id, "user.reset_link_issued", "user", target.id, `Issued a password reset link for ${target.name}`, {
       targetEmail: target.email,
+    });
+    await audit(target.id, "auth.password_reset_requested", "user", target.id, `Password reset link issued for ${target.email}`, {
+      email: target.email,
     });
 
     return c.json({
@@ -62,6 +65,29 @@ account.post("/account/reset-link/:id", async (c) => {
       url: `${origin}/reset-password?token=${encodeURIComponent(reset.token)}`,
       expiresAt: new Date(reset.expiresAt).toISOString(),
     });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+account.post("/account/reset-password", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const token = typeof body.token === "string" ? body.token : "";
+    const newPassword = typeof body.newPassword === "string" ? body.newPassword : "";
+    if (!token) return jsonError(c, 400, "This reset link is invalid or has expired.");
+    if (newPassword.length < 12 || newPassword.length > 128) {
+      return jsonError(c, 400, "Use a password between 12 and 128 characters.");
+    }
+    try {
+      await resetPasswordWithToken(token, newPassword);
+      return c.json({ ok: true });
+    } catch (error) {
+      if (error instanceof ResetTokenError) {
+        return jsonError(c, 400, error.message);
+      }
+      throw error;
+    }
   } catch (error) {
     return handleRouteError(c, error);
   }

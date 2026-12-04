@@ -3,11 +3,13 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, requireUser } from "../lib/http";
 import { csvResponse, toCsv } from "../lib/csv";
+import { fiscalYearStart, getWorkspaceBehavior } from "../lib/workspaceBehavior";
 
 const reports = new Hono();
 
-function rangeStart(range: string): Date | null {
+function rangeStart(range: string, fiscalYearStartMonth = 1): Date | null {
   if (range === "all") return null;
+  if (range === "fiscal") return fiscalYearStart(new Date(), fiscalYearStartMonth);
   const days = Number(range) || 365;
   const date = new Date();
   date.setDate(date.getDate() - days);
@@ -25,10 +27,11 @@ function monthLabel(date: Date) {
 reports.get("/reports", async (c) => {
   try {
     const { user } = await requireUser(c);
+    const behavior = await getWorkspaceBehavior(user.workspaceId);
     const range = c.req.query("range") ?? "365";
     const ownerId = c.req.query("ownerId") || undefined;
     const pipelineId = c.req.query("pipelineId") || undefined;
-    const start = rangeStart(range);
+    const start = rangeStart(range, behavior.fiscalYearStartMonth);
 
     const dealWhere: Prisma.DealWhereInput = { deletedAt: null };
     if (ownerId) dealWhere.ownerId = ownerId;
@@ -170,13 +173,16 @@ reports.get("/reports", async (c) => {
     }));
 
     const weeks: { label: string; count: number }[] = [];
+    const currentWeek = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const weekOffset = (currentWeek.getUTCDay() - (behavior.weekStartsOn === 1 ? 1 : 0) + 7) % 7;
+    currentWeek.setUTCDate(currentWeek.getUTCDate() - weekOffset);
     for (let i = 11; i >= 0; i -= 1) {
-      const end = new Date(now);
-      end.setDate(end.getDate() - i * 7);
-      const startWeek = new Date(end);
-      startWeek.setDate(startWeek.getDate() - 7);
+      const startWeek = new Date(currentWeek);
+      startWeek.setUTCDate(startWeek.getUTCDate() - i * 7);
+      const end = new Date(startWeek);
+      end.setUTCDate(end.getUTCDate() + 7);
       weeks.push({
-        label: end.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+        label: startWeek.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }),
         count: tickets.filter((ticket) => ticket.createdAt >= startWeek && ticket.createdAt < end).length,
       });
     }
@@ -189,6 +195,7 @@ reports.get("/reports", async (c) => {
     return c.json({
       generatedAt: new Date().toISOString(),
       range,
+      fiscalYearStartMonth: behavior.fiscalYearStartMonth,
       visibility,
       kpis: {
         closedWon: { count: won.length, amount: wonValue },
@@ -249,11 +256,12 @@ function dealOwnerName(deals: { ownerId: string; owner: { id: string; name: stri
 
 reports.get("/reports/export", async (c) => {
   try {
-    await requireUser(c);
+    const { user } = await requireUser(c);
+    const behavior = await getWorkspaceBehavior(user.workspaceId);
     const range = c.req.query("range") ?? "365";
     const ownerId = c.req.query("ownerId") || undefined;
     const pipelineId = c.req.query("pipelineId") || undefined;
-    const start = rangeStart(range);
+    const start = rangeStart(range, behavior.fiscalYearStartMonth);
 
     // Mirrors the rows behind the sales KPIs: deals closed inside the range plus open pipeline.
     const where: Prisma.DealWhereInput = { deletedAt: null };
@@ -278,6 +286,7 @@ reports.get("/reports/export", async (c) => {
         { key: "name", label: "Deal name" },
         { key: "stage", label: "Stage" },
         { key: "amount", label: "Amount" },
+        { key: "currency", label: "Currency" },
         { key: "probability", label: "Probability" },
         { key: "closeDate", label: "Close date" },
         { key: "closedAt", label: "Closed at" },
@@ -289,6 +298,7 @@ reports.get("/reports/export", async (c) => {
         name: row.name,
         stage: row.stage.name,
         amount: row.amount,
+        currency: behavior.currency,
         probability: row.stage.probability,
         closeDate: row.closeDate.toISOString(),
         closedAt: row.closedAt?.toISOString(),

@@ -17,6 +17,7 @@ const REQUIRED_TABLES = [
   "Account",
   "Verification",
   "Team",
+  "PasswordResetLink",
   "Company",
   "Contact",
   "Deal",

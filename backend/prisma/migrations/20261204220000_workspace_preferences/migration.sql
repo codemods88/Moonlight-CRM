@@ -1,0 +1,16 @@
+-- AlterTable
+ALTER TABLE "Workspace" ADD COLUMN "currency" TEXT NOT NULL DEFAULT 'USD';
+ALTER TABLE "Workspace" ADD COLUMN "timezone" TEXT NOT NULL DEFAULT 'America/Los_Angeles';
+ALTER TABLE "Workspace" ADD COLUMN "dateFormat" TEXT NOT NULL DEFAULT 'MMM d, yyyy';
+ALTER TABLE "Workspace" ADD COLUMN "timeFormat" TEXT NOT NULL DEFAULT '12h';
+ALTER TABLE "Workspace" ADD COLUMN "weekStartsOn" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Workspace" ADD COLUMN "currencyDecimals" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Workspace" ADD COLUMN "thousandsSeparator" TEXT NOT NULL DEFAULT ',';
+ALTER TABLE "Workspace" ADD COLUMN "decimalSeparator" TEXT NOT NULL DEFAULT '.';
+ALTER TABLE "Workspace" ADD COLUMN "currencyPosition" TEXT NOT NULL DEFAULT 'before';
+ALTER TABLE "Workspace" ADD COLUMN "fiscalYearStartMonth" INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE "Workspace" ADD COLUMN "brandColor" TEXT NOT NULL DEFAULT '#FF7A59';
+ALTER TABLE "Workspace" ADD COLUMN "logoDataUrl" TEXT;
+ALTER TABLE "Workspace" ADD COLUMN "notifyDealAssigned" BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE "Workspace" ADD COLUMN "notifyTaskDue" BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE "Workspace" ADD COLUMN "notifyInbox" BOOLEAN NOT NULL DEFAULT true;

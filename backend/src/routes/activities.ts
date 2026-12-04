@@ -3,7 +3,7 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
 import { createActivity, dedupe, getTimeline, isRecordType, type AssociationInput } from "../services/activity";
 import { enumValue, optionalString, requiredString } from "../lib/validate";
-import { audit } from "../services/recordWrite";
+import { audit, ensureUser } from "../services/recordWrite";
 
 const activities = new Hono();
 
@@ -92,6 +92,9 @@ activities.post("/activities", async (c) => {
 
     let activityId = "";
     if (type === "task") {
+      const assigneeId = await ensureUser(
+        typeof body.task?.assigneeId === "string" ? body.task.assigneeId : user.id,
+      );
       const dueDateRaw = body.task?.dueDate ?? body.dueDate;
       const dueDate = dueDateRaw ? new Date(String(dueDateRaw)) : new Date(Date.now() + 3 * 86400000);
       const task = await prisma.task.create({
@@ -101,7 +104,7 @@ activities.post("/activities", async (c) => {
           dueTime: optionalString(body.task?.dueTime ?? body.dueTime, "Time", 10) ?? "09:00",
           type: enumValue(body.task?.type ?? body.taskType ?? "To-do", ["Call", "Email", "To-do"] as const, "Task type"),
           priority: enumValue(body.task?.priority ?? body.priority ?? "Medium", ["High", "Medium", "Low"] as const, "Priority"),
-          assigneeId: typeof body.task?.assigneeId === "string" ? body.task.assigneeId : user.id,
+          assigneeId,
           queueId: typeof body.task?.queueId === "string" && body.task.queueId ? body.task.queueId : null,
           contactId: derived.find((item) => item.recordType === "contact")?.recordId ?? null,
           companyId: derived.find((item) => item.recordType === "company")?.recordId ?? null,

@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import { betterAuth, APIError } from "better-auth";
+import { hashPassword } from "better-auth/crypto";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import "./env";
-import { prismaUnscoped as prisma } from "./prisma";
+import { prismaUnscoped } from "./prisma";
 import { databaseProvider } from "./database";
 import { audit } from "../services/recordWrite";
 
@@ -16,18 +18,116 @@ const configuredOrigins = (process.env.TRUSTED_ORIGINS ?? "")
   .filter(Boolean);
 
 type PasswordResetLink = { token: string; expiresAt: number };
-const passwordResetLinks = new Map<string, PasswordResetLink>();
+const RESET_LINK_TTL_MS = 60 * 60 * 1000;
 
-/** Takes the one-time link issued by the latest reset request without persisting it. */
-export function takePasswordResetLink(userId: string): PasswordResetLink | null {
-  const link = passwordResetLinks.get(userId);
-  passwordResetLinks.delete(userId);
-  if (!link || link.expiresAt <= Date.now()) return null;
-  return link;
+function resetLinkKey(): Buffer {
+  const secret = process.env.BETTER_AUTH_SECRET;
+  if (!secret) throw new Error("BETTER_AUTH_SECRET is required to encrypt password reset links.");
+  return crypto.createHash("sha256").update(secret).digest();
 }
 
-export function clearPasswordResetLink(userId: string): void {
-  passwordResetLinks.delete(userId);
+/** AES-256-GCM keeps the credential unreadable if the database is exposed. */
+function encryptResetToken(token: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", resetLinkKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
+  return `v1.${iv.toString("base64url")}.${cipher.getAuthTag().toString("base64url")}.${ciphertext.toString("base64url")}`;
+}
+
+function decryptResetToken(payload: string): string {
+  const [version, ivValue, tagValue, ciphertextValue] = payload.split(".");
+  if (version !== "v1" || !ivValue || !tagValue || ciphertextValue === undefined) {
+    throw new Error("Unknown password reset token format.");
+  }
+  const decipher = crypto.createDecipheriv("aes-256-gcm", resetLinkKey(), Buffer.from(ivValue, "base64url"));
+  decipher.setAuthTag(Buffer.from(tagValue, "base64url"));
+  return Buffer.concat([
+    decipher.update(Buffer.from(ciphertextValue, "base64url")),
+    decipher.final(),
+  ]).toString("utf8");
+}
+
+export class ResetTokenError extends Error {}
+
+/**
+ * Creates the opaque token embedded in an admin-issued reset URL. The random
+ * secret is encrypted at rest; the user id prefix only lets the reset endpoint
+ * find the matching row without storing a reversible token index.
+ */
+export async function issuePasswordResetLink(userId: string): Promise<PasswordResetLink> {
+  const secret = crypto.randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + RESET_LINK_TTL_MS);
+  const ciphertext = encryptResetToken(secret);
+  await prismaUnscoped.$transaction([
+    // Invalidate any public Better Auth reset verifications for this user.
+    prismaUnscoped.verification.deleteMany({
+      where: { value: userId, identifier: { startsWith: "reset-password:" } },
+    }),
+    prismaUnscoped.passwordResetLink.deleteMany({ where: { expiresAt: { lte: new Date() } } }),
+    prismaUnscoped.passwordResetLink.upsert({
+      where: { userId },
+      create: { userId, ciphertext, expiresAt },
+      update: { ciphertext, expiresAt },
+    }),
+  ]);
+  return { token: `${userId}.${secret}`, expiresAt: expiresAt.getTime() };
+}
+
+/** Validates an admin-issued token, updates the credential password and revokes sessions. */
+export async function resetPasswordWithToken(token: string, newPassword: string): Promise<string> {
+  const separator = token.indexOf(".");
+  const userId = separator > 0 ? token.slice(0, separator) : "";
+  const suppliedSecret = separator > 0 ? token.slice(separator + 1) : "";
+  if (!userId || !suppliedSecret) throw new ResetTokenError("Invalid reset token.");
+
+  const row = await prismaUnscoped.passwordResetLink.findUnique({ where: { userId } });
+  if (!row || row.expiresAt.getTime() <= Date.now()) {
+    if (row) await prismaUnscoped.passwordResetLink.deleteMany({ where: { id: row.id } });
+    throw new ResetTokenError("This reset link is invalid or has expired.");
+  }
+  let expectedSecret: string;
+  try {
+    expectedSecret = decryptResetToken(row.ciphertext);
+  } catch {
+    await prismaUnscoped.passwordResetLink.deleteMany({ where: { id: row.id } });
+    throw new ResetTokenError("This reset link is invalid or has expired.");
+  }
+  const expected = Buffer.from(expectedSecret);
+  const supplied = Buffer.from(suppliedSecret);
+  if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
+    throw new ResetTokenError("This reset link is invalid or has expired.");
+  }
+
+  const user = await prismaUnscoped.user.findUnique({ where: { id: userId } });
+  if (!user || user.disabledAt) throw new ResetTokenError("This account is not available.");
+  const account = await prismaUnscoped.account.findFirst({
+    where: { userId, providerId: "credential" },
+  });
+  if (!account) throw new ResetTokenError("This account does not have a password.");
+
+  const password = await hashPassword(newPassword);
+  await prismaUnscoped.$transaction([
+    prismaUnscoped.account.update({ where: { id: account.id }, data: { password } }),
+    prismaUnscoped.session.deleteMany({ where: { userId } }),
+    prismaUnscoped.passwordResetLink.deleteMany({ where: { userId } }),
+    prismaUnscoped.verification.deleteMany({
+      where: { value: userId, identifier: { startsWith: "reset-password:" } },
+    }),
+  ]);
+  await audit(user.id, "auth.password_reset_completed", "user", user.id, "Password reset completed", {
+    email: user.email,
+  });
+  return userId;
+}
+
+/** Removes the stored link and any stale Better Auth reset verifications for the user. */
+export async function clearPasswordResetLink(userId: string): Promise<void> {
+  await prismaUnscoped.$transaction([
+    prismaUnscoped.passwordResetLink.deleteMany({ where: { userId } }),
+    prismaUnscoped.verification.deleteMany({
+      where: { value: userId, identifier: { startsWith: "reset-password:" } },
+    }),
+  ]);
 }
 
 export const trustedOrigins = Array.from(
@@ -51,29 +151,16 @@ export const auth = betterAuth({
   baseURL: process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
   basePath: "/api/auth",
   trustedOrigins,
-  database: prismaAdapter(prisma, { provider: databaseProvider() }),
+  // Password resets are issued by admins and completed through the account
+  // routes, so Better Auth never needs to persist its plaintext verification
+  // token. Keep its public reset endpoints closed.
+  disabledPaths: ["/request-password-reset", "/reset-password"],
+  database: prismaAdapter(prismaUnscoped, { provider: databaseProvider() }),
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: false,
-    minPasswordLength: 6,
+    minPasswordLength: 12,
     autoSignIn: true,
-    resetPasswordTokenExpiresIn: 60 * 60,
-    sendResetPassword: async ({ user, token }) => {
-      // The token is a credential. Keep it in memory for the admin who
-      // requested it and never put it in the audit log or another database row.
-      passwordResetLinks.set(user.id, {
-        token,
-        expiresAt: Date.now() + 60 * 60 * 1000,
-      });
-      await audit(
-        user.id,
-        "auth.password_reset_requested",
-        "user",
-        user.id,
-        `Password reset link issued for ${user.email}`,
-        { email: user.email },
-      );
-    },
   },
   rateLimit: {
     enabled: true,
@@ -82,7 +169,6 @@ export const auth = betterAuth({
     customRules: {
       "/sign-in/email": { window: 60, max: 50 },
       "/sign-up/email": { window: 60 * 60, max: 30 },
-      "/request-password-reset": { window: 60 * 60, max: 10 },
     },
   },
   session: {
@@ -139,7 +225,7 @@ export const auth = betterAuth({
     session: {
       create: {
         before: async (session) => {
-          const user = await prisma.user.findUnique({
+          const user = await prismaUnscoped.user.findUnique({
             where: { id: String(session.userId) },
             select: { disabledAt: true },
           });

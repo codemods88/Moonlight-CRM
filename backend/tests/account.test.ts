@@ -54,6 +54,19 @@ async function cleanup() {
 afterAll(cleanup);
 
 describe("account security", () => {
+  it("rejects signup passwords shorter than 12 characters", async () => {
+    await getTestServer();
+    const response = await request(null, "/api/auth/sign-up/email", {
+      method: "POST",
+      json: {
+        name: "Short Password",
+        email: `qa.short.${run}@brightwavesolar.example`,
+        password: "short-pass1",
+      },
+    });
+    expect(response.status).toBe(400);
+  });
+
   it("blocks sign-in for suspended accounts", async () => {
     await getTestServer();
     const member = await signup("suspended");
@@ -66,6 +79,20 @@ describe("account security", () => {
     });
     expect(response.status).toBe(403);
     expect(await response.text()).toContain("suspended");
+  });
+
+  it("keeps Better Auth's unauthenticated reset endpoints closed", async () => {
+    await getTestServer();
+    const requestReset = await request(null, "/api/auth/request-password-reset", {
+      method: "POST",
+      json: { email: DEMO_EMAIL },
+    });
+    expect(requestReset.status).toBe(404);
+    const reset = await request(null, "/api/auth/reset-password", {
+      method: "POST",
+      json: { newPassword: "not-used-password-123", token: "not-a-real-token" },
+    });
+    expect(reset.status).toBe(404);
   });
 
   it("lets an admin issue a working password reset link", async () => {
@@ -82,11 +109,50 @@ describe("account security", () => {
     expect(link.url).toContain("/reset-password?token=");
     expect(link.token.length).toBeGreaterThan(10);
 
-    const reset = await request(null, "/api/auth/reset-password", {
+    const { prismaUnscoped } = await import("../src/lib/prisma");
+    const stored = await prismaUnscoped.passwordResetLink.findUnique({ where: { userId: member.id } });
+    expect(stored).not.toBeNull();
+    expect(stored?.ciphertext.startsWith("v1.")).toBe(true);
+    expect(stored?.ciphertext).not.toContain(link.token);
+    expect(
+      await prismaUnscoped.verification.count({
+        where: { value: member.id, identifier: { startsWith: "reset-password:" } },
+      }),
+    ).toBe(0);
+
+    const replacement = await apiJson<{ token: string; url: string }>(
+      admin,
+      `/api/account/reset-link/${member.id}`,
+      { method: "POST", json: {} },
+    );
+    expect(replacement.token).not.toBe(link.token);
+    const replaced = await prismaUnscoped.passwordResetLink.findUnique({ where: { userId: member.id } });
+    expect(replaced?.ciphertext).not.toBe(stored?.ciphertext);
+    expect(replaced?.ciphertext).not.toContain(replacement.token);
+
+    const stale = await request(null, "/api/account/reset-password", {
       method: "POST",
-      json: { newPassword: "brand-new-pass-123", token: link.token },
+      json: { newPassword: "stale-token-pass-123", token: link.token },
+    });
+    expect(stale.status).not.toBe(200);
+
+    const short = await request(null, "/api/account/reset-password", {
+      method: "POST",
+      json: { newPassword: "too-short", token: replacement.token },
+    });
+    expect(short.status).toBe(400);
+
+    const reset = await request(null, "/api/account/reset-password", {
+      method: "POST",
+      json: { newPassword: "brand-new-pass-123", token: replacement.token },
     });
     expect(reset.status).toBe(200);
+    expect(await prismaUnscoped.passwordResetLink.findUnique({ where: { userId: member.id } })).toBeNull();
+    const replay = await request(null, "/api/account/reset-password", {
+      method: "POST",
+      json: { newPassword: "replay-password-123", token: replacement.token },
+    });
+    expect(replay.status).toBe(400);
 
     const oldLogin = await request(null, "/api/auth/sign-in/email", {
       method: "POST",
@@ -106,6 +172,7 @@ describe("account security", () => {
       orderBy: { createdAt: "desc" },
     });
     expect(audit?.metadata ?? "").not.toContain(link.token);
+    expect(audit?.metadata ?? "").not.toContain(replacement.token);
     expect(audit?.metadata ?? "").not.toContain("reset-password?token");
   });
 

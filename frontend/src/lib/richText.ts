@@ -1,3 +1,5 @@
+import { formatMoney } from "./format";
+
 const ALLOWED = new Set(["B", "STRONG", "I", "EM", "U", "UL", "OL", "LI", "P", "BR", "DIV"]);
 
 /** Sanitizes note HTML down to a small formatting whitelist. */
@@ -58,7 +60,7 @@ export function applyTokens(
     .replaceAll("{{contact.last_name}}", values.lastName || "{{contact.last_name}}")
     .replaceAll("{{contact.city}}", values.city || "{{contact.city}}")
     .replaceAll("{{company.name}}", values.company || "{{company.name}}")
-    .replaceAll("{{deal.amount}}", values.amount ? `$${values.amount.toLocaleString("en-US")}` : "{{deal.amount}}")
+    .replaceAll("{{deal.amount}}", values.amount ? formatMoney(values.amount) : "{{deal.amount}}")
     .replaceAll("{{deal.close_date}}", values.closeDate || "{{deal.close_date}}");
 }
 

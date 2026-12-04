@@ -64,8 +64,8 @@ export default function ProfilePage() {
   if (!user) return null;
 
   const changePassword = async () => {
-    if (newPassword.length < 6) {
-      toast.error("Use at least 6 characters for the new password.");
+    if (newPassword.length < 12) {
+      toast.error("Use at least 12 characters for the new password.");
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -162,7 +162,7 @@ export default function ProfilePage() {
               onChange={(event) => setCurrentPassword(event.target.value)}
             />
           </Field>
-          <Field label="New password" required hint="At least 6 characters.">
+          <Field label="New password" required hint="At least 12 characters.">
             <TextInput
               type="password"
               autoComplete="new-password"

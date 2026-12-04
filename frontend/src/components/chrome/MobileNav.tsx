@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../../lib/auth";
-import { SprocketLogo } from "../Logo";
+import { WorkspaceMark } from "../Logo";
 
 const TABS = [
   { to: "/contacts", label: "Contacts", icon: <Users size={20} strokeWidth={1.75} /> },
@@ -41,7 +41,7 @@ export function MobileNav() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { logout } = useAuth();
+  const { user, logout } = useAuth();
 
   return (
     <>
@@ -71,7 +71,8 @@ export function MobileNav() {
           <div className="mobile-more-sheet" onClick={(event) => event.stopPropagation()}>
             <div className="row-between" style={{ padding: "4px 8px 10px" }}>
               <span className="inline strong">
-                <SprocketLogo size={20} /> Moonlight CRM
+                <WorkspaceMark logoDataUrl={user?.workspace?.logoDataUrl} size={20} />
+                {user?.workspace?.name ?? "Moonlight CRM"}
               </span>
               <button type="button" className="icon-btn" onClick={() => setOpen(false)} aria-label="Close menu">
                 <X size={18} />

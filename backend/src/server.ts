@@ -8,7 +8,7 @@ import { activeSchemaPath } from "./lib/database";
 
 async function ensureSchema() {
   try {
-    await prisma.$queryRawUnsafe("SELECT 1 FROM Pipeline LIMIT 1");
+    await prisma.$queryRawUnsafe('SELECT 1 FROM "Pipeline" LIMIT 1');
     return;
   } catch {
     console.log("[db] schema missing — applying Prisma migrations");
@@ -47,9 +47,13 @@ export async function startServer() {
       const origin = c.req.header("origin");
       const site = c.req.header("sec-fetch-site");
       const allowed = new Set(
-        [process.env.APP_ORIGIN, process.env.BETTER_AUTH_URL]
-          .filter(Boolean)
-          .map((value) => String(value).replace(/\/+$/, "")),
+        [
+          process.env.APP_ORIGIN,
+          process.env.BETTER_AUTH_URL,
+          ...(process.env.TRUSTED_ORIGINS ?? "").split(","),
+        ]
+          .map((value) => value?.trim().replace(/\/+$/, ""))
+          .filter((value): value is string => Boolean(value)),
       );
       const host = c.req.header("host");
       if (host) {

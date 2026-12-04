@@ -52,7 +52,7 @@ test("public signup creates an isolated workspace and the owner sees the audit e
   const me = await page.evaluate(async () => (await (await fetch("/api/me")).json()) as { user: { role: string; workspace: { name: string } | null } });
   expect(me.user.role).toBe("super_admin");
   expect(me.user.workspace?.name).toBe("E2E Workspace");
-  await expect(page.getByRole("heading", { name: "Contacts" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Contacts", exact: true })).toBeVisible();
 });
 
 test("password reset page rejects an invalid token", async ({ page }) => {

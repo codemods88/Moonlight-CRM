@@ -17,8 +17,8 @@ export default function ResetPasswordPage() {
   const [done, setDone] = useState(false);
 
   const submit = async () => {
-    if (password.length < 6) {
-      setError("Use at least 6 characters.");
+    if (password.length < 12) {
+      setError("Use at least 12 characters.");
       return;
     }
     if (password !== confirm) {
@@ -28,7 +28,7 @@ export default function ResetPasswordPage() {
     setError(null);
     setLoading(true);
     try {
-      await api.post("/auth/reset-password", { newPassword: password, token });
+      await api.post("/account/reset-password", { newPassword: password, token });
       setDone(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "This reset link is invalid or has expired.");
@@ -71,7 +71,7 @@ export default function ResetPasswordPage() {
               void submit();
             }}
           >
-            <Field label="New password" required hint="At least 6 characters.">
+            <Field label="New password" required hint="At least 12 characters.">
               <div style={{ position: "relative" }}>
                 <LockKeyhole size={16} className="search-strip-icon" style={{ top: 10 }} strokeWidth={1.75} />
                 <TextInput

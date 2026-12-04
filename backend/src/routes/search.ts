@@ -2,12 +2,14 @@ import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
 import { isPostgres } from "../lib/database";
 import { handleRouteError, requireWorkspace } from "../lib/http";
+import { formatWorkspaceMoney, getWorkspaceBehavior } from "../lib/workspaceBehavior";
 
 const search = new Hono();
 
 search.get("/search", async (c) => {
   try {
     const { workspaceId } = await requireWorkspace(c);
+    const behavior = await getWorkspaceBehavior(workspaceId);
     const q = (c.req.query("q") ?? "").trim();
     if (q.length < 1) {
       return c.json({ contacts: [], companies: [], deals: [], tickets: [], total: 0 });
@@ -136,7 +138,7 @@ search.get("/search", async (c) => {
       deals: deals.map((deal) => ({
         id: deal.id,
         title: deal.name,
-        subtitle: `${deal.stage.name} · $${deal.amount.toLocaleString("en-US")}`,
+        subtitle: `${deal.stage.name} · ${formatWorkspaceMoney(deal.amount, behavior)}`,
         meta: `${deal.primaryContact.firstName} ${deal.primaryContact.lastName}`,
         href: `/deals/${deal.id}`,
       })),
