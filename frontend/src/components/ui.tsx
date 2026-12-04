@@ -1,10 +1,16 @@
 import {
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
+  type ReactElement,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
+  cloneElement,
+  isValidElement,
+  useCallback,
   useEffect,
+  useId,
+  useRef,
   useState,
 } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Search, X } from "lucide-react";
@@ -228,6 +234,69 @@ export function SearchInput({
 
 /* ───────────── Overlays ───────────── */
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusableItems(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (item) => item.getAttribute("aria-hidden") !== "true" && item.offsetParent !== null,
+  );
+}
+
+function useDialogFocus(open: boolean, onClose: () => void) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const container = containerRef.current;
+    const focusTimer = window.requestAnimationFrame(() => {
+      const preferred =
+        container?.querySelector<HTMLElement>("[data-autofocus]") ?? focusableItems(container)[0] ?? container;
+      preferred?.focus();
+    });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusableItems(container);
+      if (items.length === 0) {
+        event.preventDefault();
+        container?.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      const inside = container?.contains(active as Node);
+      if (event.shiftKey && (active === first || !inside)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !inside)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.cancelAnimationFrame(focusTimer);
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [open]);
+
+  return containerRef;
+}
+
 export function Modal({
   open,
   title,
@@ -245,23 +314,37 @@ export function Modal({
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [open, onClose]);
+  const containerRef = useDialogFocus(open, onClose);
+  const titleId = useId();
+  const subtitleId = useId();
 
   if (!open) return null;
   return (
-    <div className="modal-wrap" role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : "Dialog"}>
-      <div className={`modal ${size === "lg" ? "wide" : size === "sm" ? "narrow" : ""}`}>
+    <div
+      className="modal-wrap"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={containerRef}
+        className={`modal ${size === "lg" ? "wide" : size === "sm" ? "narrow" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={subtitle ? subtitleId : undefined}
+        tabIndex={-1}
+      >
         <div className="modal-header">
           <div>
-            <div className="modal-title">{title}</div>
-            {subtitle ? <div className="drawer-sub">{subtitle}</div> : null}
+            <div className="modal-title" id={titleId}>
+              {title}
+            </div>
+            {subtitle ? (
+              <div className="drawer-sub" id={subtitleId}>
+                {subtitle}
+              </div>
+            ) : null}
           </div>
           <IconButton label="Close dialog" onClick={onClose} style={{ color: "#fff" }}>
             <X size={18} strokeWidth={1.75} />
@@ -291,24 +374,33 @@ export function Drawer({
   footer?: ReactNode;
   wide?: boolean;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", handler);
-    return () => document.removeEventListener("keydown", handler);
-  }, [open, onClose]);
+  const containerRef = useDialogFocus(open, onClose);
+  const titleId = useId();
+  const subtitleId = useId();
 
   if (!open) return null;
   return (
     <>
       <div className="overlay" onClick={onClose} aria-hidden="true" style={{ background: "rgba(33,51,67,0.28)" }} />
-      <aside className={`drawer ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : "Drawer"}>
+      <aside
+        ref={containerRef}
+        className={`drawer ${wide ? "wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={subtitle ? subtitleId : undefined}
+        tabIndex={-1}
+      >
         <div className="drawer-header">
           <div>
-            <div className="drawer-title">{title}</div>
-            {subtitle ? <div className="drawer-sub">{subtitle}</div> : null}
+            <div className="drawer-title" id={titleId}>
+              {title}
+            </div>
+            {subtitle ? (
+              <div className="drawer-sub" id={subtitleId}>
+                {subtitle}
+              </div>
+            ) : null}
           </div>
           <IconButton label="Close panel" onClick={onClose}>
             <X size={18} strokeWidth={1.75} />
@@ -374,17 +466,96 @@ export function Dropdown({
   align?: "left" | "right";
 }) {
   const [open, setOpen] = useState(false);
-  const ref = useClickOutside<HTMLDivElement>(() => setOpen(false), open);
+  const ref = useClickOutside<HTMLDivElement>(() => close(), open);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+
+  const returnFocus = useCallback(() => {
+    triggerRef.current?.focus();
+  }, []);
+
+  const close = useCallback(
+    (restoreFocus = false) => {
+      setOpen(false);
+      if (restoreFocus) window.requestAnimationFrame(returnFocus);
+    },
+    [returnFocus],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const menu = menuRef.current;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const items = focusableItems(menu);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) || items.length === 0) return;
+      event.preventDefault();
+      const current = items.indexOf(document.activeElement as HTMLElement);
+      let next = 0;
+      if (event.key === "End") next = items.length - 1;
+      else if (event.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
+      else if (event.key === "ArrowUp") next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+      items[next]?.focus();
+    };
+    menu?.addEventListener("keydown", onKeyDown);
+    return () => menu?.removeEventListener("keydown", onKeyDown);
+  }, [open, close]);
+
+  const toggle = () => setOpen((value) => !value);
+  const triggerNode = trigger(open, toggle);
+  const enhancedTrigger =
+    isValidElement(triggerNode) && triggerNode.type !== undefined
+      ? cloneElement(triggerNode as ReactElement<Record<string, unknown>>, {
+          "aria-haspopup": "menu",
+          "aria-expanded": open,
+          onKeyDown: (event: React.KeyboardEvent) => {
+            (triggerNode.props as { onKeyDown?: (event: React.KeyboardEvent) => void }).onKeyDown?.(event);
+            if (event.defaultPrevented) return;
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              if (!open) setOpen(true);
+              window.requestAnimationFrame(() => {
+                const items = focusableItems(menuRef.current);
+                const target = event.key === "ArrowUp" ? items[items.length - 1] : items[0];
+                target?.focus();
+              });
+            }
+          },
+        })
+      : triggerNode;
+
   return (
-    <div style={{ position: "relative" }} ref={ref}>
-      {trigger(open, () => setOpen((value) => !value))}
+    <div
+      style={{ position: "relative" }}
+      ref={(node) => {
+        ref.current = node;
+      }}
+      onFocusCapture={(event) => {
+        if (event.target instanceof HTMLElement && !menuRef.current?.contains(event.target)) {
+          triggerRef.current = event.target;
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && open) {
+          event.preventDefault();
+          close(true);
+        }
+      }}
+    >
+      {enhancedTrigger}
       {open ? (
         <div
+          ref={menuRef}
           className="popover"
           style={{ top: 38, width, right: align === "right" ? 0 : "auto", left: align === "left" ? 0 : "auto", padding: 6 }}
           role="menu"
         >
-          {children(() => setOpen(false))}
+          {children(() => close())}
         </div>
       ) : null}
     </div>

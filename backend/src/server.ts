@@ -1,8 +1,7 @@
 import { Hono } from "hono";
-import { logger } from "hono/logger";
-import { auth } from "./lib/auth";
 import { prisma } from "./lib/prisma";
 import { handleRouteError } from "./lib/http";
+import { handleAuthRequest } from "./lib/authHandler";
 import api from "./routes";
 import { seedIfEmpty } from "./seed";
 import { scheduleDateShift, shiftSeedDates } from "./services/dateShift";
@@ -38,9 +37,43 @@ export async function startServer() {
   scheduleDateShift();
 
   const app = new Hono();
-  app.use("*", logger());
 
-  app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw));
+  app.use("*", async (c, next) => {
+    const supplied = c.req.header("x-request-id");
+    const requestId =
+      supplied && /^[A-Za-z0-9._:-]{1,128}$/.test(supplied) ? supplied : crypto.randomUUID();
+    const started = performance.now();
+    let status = 500;
+    try {
+      await next();
+      status = c.res.status;
+    } finally {
+      const durationMs = Math.round(performance.now() - started);
+      c.header("X-Request-Id", requestId);
+      console.log(
+        JSON.stringify({
+          level: status >= 500 ? "error" : "info",
+          requestId,
+          method: c.req.method,
+          path: c.req.path,
+          status,
+          durationMs,
+        }),
+      );
+    }
+  });
+
+  app.get("/api/health", async (c) => {
+    try {
+      await prisma.$queryRawUnsafe("SELECT 1");
+      return c.json({ ok: true, app: "Moonlight CRM", db: "ok" });
+    } catch (error) {
+      console.error("[health] database check failed", error);
+      return c.json({ ok: false, app: "Moonlight CRM", db: "down" }, 503);
+    }
+  });
+
+  app.on(["GET", "POST"], "/api/auth/*", (c) => handleAuthRequest(c));
 
   app.route("/api", api);
 

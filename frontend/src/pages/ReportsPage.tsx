@@ -16,7 +16,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { BarChart3, Eye, LineChart as LineChartIcon, Printer, Share2, Table2 } from "lucide-react";
+import { BarChart3, Download, Eye, LineChart as LineChartIcon, Printer, Share2, Table2 } from "lucide-react";
 import {
   Badge,
   Button,
@@ -145,6 +145,7 @@ export default function ReportsPage() {
   const pipelineId = params.get("pipelineId") ?? "";
   const [visibility, setVisibility] = useState<ReportData["visibility"] | null>(null);
   const [underlying, setUnderlying] = useState<"deals" | "tickets" | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const query = qs({ range, ownerId: ownerId || undefined, pipelineId: pipelineId || undefined });
   const { data, loading, error, reload } = useApi<ReportData>(`/reports${query}`);
@@ -165,6 +166,19 @@ export default function ReportsPage() {
     } catch (err) {
       setVisibility(null);
       toast.error(err instanceof Error ? err.message : "Could not save report visibility.");
+    }
+  };
+
+  const exportReport = async () => {
+    setExporting(true);
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      await api.download(`/reports/export${query}`, `moonlight-report-deals-${stamp}.csv`);
+      toast.success("Report CSV downloaded.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not export this report.");
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -224,6 +238,14 @@ export default function ReportsPage() {
         <div className="page-actions">
           <Button variant="outline" icon={<Share2 size={15} strokeWidth={1.75} />} onClick={() => void shareUrl()}>
             Share URL
+          </Button>
+          <Button
+            variant="outline"
+            icon={<Download size={15} strokeWidth={1.75} />}
+            loading={exporting}
+            onClick={() => void exportReport()}
+          >
+            Export CSV
           </Button>
           <Button variant="outline" icon={<Printer size={15} strokeWidth={1.75} />} onClick={() => window.print()}>
             Print / PDF

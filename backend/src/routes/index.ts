@@ -15,6 +15,7 @@ import templates from "./templates";
 import reports from "./reports";
 import settings from "./settings";
 import imports from "./imports";
+import account from "./account";
 import { getSessionUser, toSafeUser } from "../lib/http";
 import { prisma } from "../lib/prisma";
 
@@ -53,5 +54,6 @@ api.route("/", templates);
 api.route("/", reports);
 api.route("/", settings);
 api.route("/", imports);
+api.route("/", account);
 
 export default api;

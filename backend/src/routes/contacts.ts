@@ -6,11 +6,11 @@ import {
   applyIdFilter,
   buildFilterClauses,
   getListContext,
-  orderBy,
   simple,
-  toCsv,
   type FieldHandler,
 } from "../lib/list";
+import { csvResponse, toCsv } from "../lib/csv";
+
 import { audit, ensureCompany, ensureUser, setContactCompany } from "../services/recordWrite";
 import { createActivity } from "../services/activity";
 import { contactSummary } from "../services/summary";
@@ -131,34 +131,43 @@ contacts.get("/contacts/export", async (c) => {
   try {
     const context = await getListContext(c, "contact", { sort: "lastActivity", dir: "desc" });
     const where = applyIdFilter(await buildWhere(context), c.req.query("ids"));
+    // Exports are intentionally capped so a demo instance cannot be asked for an unbounded response.
     const rows = await prisma.contact.findMany({
       where,
       include,
       orderBy: sortClause(context.sort, context.dir) as Prisma.ContactOrderByWithRelationInput[],
-      take: 5000,
+      take: 10000,
     });
+    const stamp = new Date().toISOString().slice(0, 10);
     const csv = toCsv(
-      ["First name", "Last name", "Email", "Phone", "Job title", "Company", "Owner", "Lifecycle stage", "Lead status", "City", "Created"],
-      rows.map((row) => [
-        row.firstName,
-        row.lastName,
-        row.email,
-        row.phone,
-        row.title,
-        row.primaryCompany?.name,
-        row.owner.name,
-        row.lifecycleStage,
-        row.leadStatus,
-        row.city,
-        row.createdAt.toISOString(),
-      ]),
+      [
+        { key: "firstName", label: "First name" },
+        { key: "lastName", label: "Last name" },
+        { key: "email", label: "Email" },
+        { key: "phone", label: "Phone" },
+        { key: "title", label: "Job title" },
+        { key: "company", label: "Company" },
+        { key: "owner", label: "Owner" },
+        { key: "lifecycleStage", label: "Lifecycle stage" },
+        { key: "leadStatus", label: "Lead status" },
+        { key: "city", label: "City" },
+        { key: "createdAt", label: "Created" },
+      ],
+      rows.map((row) => ({
+        firstName: row.firstName,
+        lastName: row.lastName,
+        email: row.email,
+        phone: row.phone,
+        title: row.title,
+        company: row.primaryCompany?.name,
+        owner: row.owner.name,
+        lifecycleStage: row.lifecycleStage,
+        leadStatus: row.leadStatus,
+        city: row.city,
+        createdAt: row.createdAt.toISOString(),
+      })),
     );
-    return new Response(csv, {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="moonlight-contacts.csv"',
-      },
-    });
+    return csvResponse(csv, `moonlight-contacts-${stamp}.csv`);
   } catch (error) {
     return handleRouteError(c, error);
   }

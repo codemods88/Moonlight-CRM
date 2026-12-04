@@ -1,15 +1,81 @@
 import { Hono } from "hono";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { handleRouteError, isAdminRole, jsonError, requireAdmin, requireUser } from "../lib/http";
+import { handleRouteError, HttpError, isAdminRole, jsonError, requireAdmin, requireUser } from "../lib/http";
 import { audit } from "../services/recordWrite";
 import { seedDatabase } from "../seed";
 import { optionalString, requiredString } from "../lib/validate";
+import { csvResponse, toCsv } from "../lib/csv";
 
 const settings = new Hono();
 
+const AUDIT_PAGE_SIZES = [25, 50, 100];
+
+function auditPagination(c: { req: { query: (key: string) => string | undefined } }) {
+  const page = Math.max(1, Number(c.req.query("page") ?? 1) || 1);
+  const requested = Number(c.req.query("pageSize") ?? 25) || 25;
+  const pageSize = AUDIT_PAGE_SIZES.includes(requested) ? requested : 25;
+  return { page, pageSize, skip: (page - 1) * pageSize, take: pageSize };
+}
+
+function auditWhere(c: { req: { query: (key: string) => string | undefined } }): Prisma.AuditLogWhereInput {
+  const where: Prisma.AuditLogWhereInput = {};
+  const q = c.req.query("q")?.trim();
+  if (q) {
+    where.OR = [{ summary: { contains: q } }, { actor: { is: { name: { contains: q } } } }];
+  }
+  const action = c.req.query("action")?.trim();
+  if (action) where.action = { contains: action };
+  const actorId = c.req.query("actorId")?.trim();
+  if (actorId) where.actorId = actorId;
+  for (const key of ["from", "to"] as const) {
+    const value = c.req.query(key)?.trim();
+    if (!value) continue;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) throw new HttpError(400, "Use a valid date for the audit filter.");
+    where.createdAt = key === "from" ? { gte: date } : { ...(where.createdAt as object), lte: date };
+  }
+  return where;
+}
+
+function serialiseAudit(row: {
+  id: string;
+  actorId: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  summary: string;
+  metadata: string | null;
+  createdAt: Date;
+  actor: { id: string; name: string } | null;
+}) {
+  let metadata: Record<string, unknown> | null = null;
+  if (row.metadata) {
+    try {
+      const parsed = JSON.parse(row.metadata) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        metadata = parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* legacy or malformed metadata stays hidden */
+    }
+  }
+  return {
+    id: row.id,
+    actorId: row.actorId,
+    action: row.action,
+    entityType: row.entityType,
+    entityId: row.entityId,
+    summary: row.summary,
+    metadata,
+    createdAt: row.createdAt,
+    actor: row.actor,
+  };
+}
+
 settings.get("/settings", async (c) => {
   try {
-    await requireUser(c);
+    const { user: viewer } = await requireUser(c);
     const [users, teams, pipelines, contacts, companies, deals, tickets, seedDate, seedVersion] = await Promise.all([
       prisma.user.findMany({
         include: { team: { select: { id: true, name: true } } },
@@ -24,11 +90,14 @@ settings.get("/settings", async (c) => {
       prisma.appSetting.findUnique({ where: { key: "seed.date" } }),
       prisma.appSetting.findUnique({ where: { key: "seed.version" } }),
     ]);
-    const auditLogs = await prisma.auditLog.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 20,
-      include: { actor: { select: { id: true, name: true } } },
-    });
+    const canManage = isAdminRole(viewer.role);
+    const auditLogs = canManage
+      ? await prisma.auditLog.findMany({
+          orderBy: { createdAt: "desc" },
+          take: 20,
+          include: { actor: { select: { id: true, name: true } } },
+        })
+      : undefined;
     return c.json({
       users: users.map((user) => ({
         id: user.id,
@@ -39,11 +108,13 @@ settings.get("/settings", async (c) => {
         jobTitle: user.jobTitle,
         team: user.team,
         lastActiveAt: user.lastActiveAt,
+        disabledAt: user.disabledAt,
       })),
       teams,
       pipelines,
       counts: { contacts, companies, deals, tickets },
       auditLogs,
+      canManage,
       demo: {
         description: "This portal is filled with fictional sample data for Brightwave Solar.",
         seedDate: seedDate?.value ?? null,
@@ -55,13 +126,70 @@ settings.get("/settings", async (c) => {
   }
 });
 
+settings.get("/settings/audit", async (c) => {
+  try {
+    await requireAdmin(c);
+    const where = auditWhere(c);
+    const { page, pageSize, skip, take } = auditPagination(c);
+    const [total, rows] = await Promise.all([
+      prisma.auditLog.count({ where }),
+      prisma.auditLog.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take,
+        include: { actor: { select: { id: true, name: true } } },
+      }),
+    ]);
+    return c.json({ rows: rows.map(serialiseAudit), total, page, pageSize });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.get("/settings/audit/export", async (c) => {
+  try {
+    await requireAdmin(c);
+    const where = auditWhere(c);
+    const rows = await prisma.auditLog.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: 10000,
+      include: { actor: { select: { id: true, name: true } } },
+    });
+    const csv = toCsv(
+      [
+        { key: "createdAt", label: "Created at" },
+        { key: "action", label: "Action" },
+        { key: "actor", label: "Actor" },
+        { key: "entityType", label: "Entity type" },
+        { key: "entityId", label: "Entity id" },
+        { key: "summary", label: "Summary" },
+        { key: "metadata", label: "Metadata" },
+      ],
+      rows.map((row) => ({
+        createdAt: row.createdAt.toISOString(),
+        action: row.action,
+        actor: row.actor?.name ?? "System",
+        entityType: row.entityType,
+        entityId: row.entityId ?? "",
+        summary: row.summary,
+        metadata: row.metadata ?? "",
+      })),
+    );
+    return csvResponse(csv, "moonlight-audit-log.csv");
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 settings.patch("/settings/users/:id", async (c) => {
   try {
     const { user: actor } = await requireAdmin(c);
     const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
     if (!target) return jsonError(c, 404, "That user could not be found.");
     const body = await c.req.json().catch(() => ({}));
-    const data: { role?: string; jobTitle?: string | null; teamId?: string | null } = {};
+    const data: { role?: string; jobTitle?: string | null; teamId?: string | null; disabledAt?: Date | null } = {};
 
     if (body.role !== undefined) {
       const role = requiredString(body.role, "Role", 40);
@@ -85,12 +213,44 @@ settings.patch("/settings/users/:id", async (c) => {
         data.teamId = team.id;
       }
     }
-    const updated = await prisma.user.update({
-      where: { id: target.id },
-      data,
-      include: { team: { select: { id: true, name: true } } },
+    if (body.disabled !== undefined) {
+      const disabled = Boolean(body.disabled);
+      if (disabled && target.id === actor.id) return jsonError(c, 400, "You cannot suspend your own account.");
+      if (disabled && target.role === "super_admin") {
+        const activeAdmins = await prisma.user.count({
+          where: { role: "super_admin", disabledAt: null },
+        });
+        if (activeAdmins <= 1) return jsonError(c, 400, "At least one active Super Admin must remain.");
+      }
+      data.disabledAt = disabled ? new Date() : null;
+    }
+
+    const before = {
+      role: target.role,
+      jobTitle: target.jobTitle,
+      teamId: target.teamId,
+      disabledAt: target.disabledAt,
+    };
+    const updated = await prisma.$transaction(async (tx) => {
+      const next = await tx.user.update({
+        where: { id: target.id },
+        data,
+        include: { team: { select: { id: true, name: true } } },
+      });
+      if (data.disabledAt) {
+        await tx.session.deleteMany({ where: { userId: target.id } });
+      }
+      return next;
     });
-    await audit(actor.id, "user.updated", "user", target.id, `Updated access for ${target.name}`);
+    await audit(actor.id, "user.updated", "user", target.id, `Updated access for ${target.name}`, {
+      before,
+      after: {
+        role: updated.role,
+        jobTitle: updated.jobTitle,
+        teamId: updated.teamId,
+        disabledAt: updated.disabledAt,
+      },
+    });
     return c.json({
       user: {
         id: updated.id,
@@ -101,8 +261,70 @@ settings.patch("/settings/users/:id", async (c) => {
         jobTitle: updated.jobTitle,
         team: updated.team,
         lastActiveAt: updated.lastActiveAt,
+        disabledAt: updated.disabledAt,
       },
     });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.post("/settings/users/:id/sign-out", async (c) => {
+  try {
+    const { user: actor } = await requireAdmin(c);
+    const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
+    if (!target) return jsonError(c, 404, "That user could not be found.");
+    const result = await prisma.session.deleteMany({ where: { userId: target.id } });
+    await audit(actor.id, "user.signed_out", "user", target.id, `Revoked sessions for ${target.name}`, {
+      sessions: result.count,
+    });
+    return c.json({ ok: true, revoked: result.count });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.delete("/settings/users/:id", async (c) => {
+  try {
+    const { user: actor } = await requireAdmin(c);
+    const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
+    if (!target) return jsonError(c, 404, "That user could not be found.");
+    if (target.id === actor.id) return jsonError(c, 400, "You cannot delete your own account.");
+    if (target.role === "super_admin") {
+      const admins = await prisma.user.count({ where: { role: "super_admin" } });
+      if (admins <= 1) return jsonError(c, 400, "At least one Super Admin must remain.");
+    }
+
+    const transferred = await prisma.$transaction(async (tx) => {
+      const counts: Record<string, number> = {};
+      const operations: [string, Promise<{ count: number }>][] = [
+        ["companies", tx.company.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["contacts", tx.contact.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["deals", tx.deal.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["tickets", tx.ticket.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["tasks", tx.task.updateMany({ where: { assigneeId: target.id }, data: { assigneeId: actor.id } })],
+        ["activities", tx.activity.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["sequences", tx.sequence.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["conversations", tx.conversation.updateMany({ where: { assigneeId: target.id }, data: { assigneeId: actor.id } })],
+        ["templates", tx.emailTemplate.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["imports", tx.import.updateMany({ where: { importedById: target.id }, data: { importedById: actor.id } })],
+        ["savedViews", tx.savedView.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+      ];
+      for (const [label, promise] of operations) {
+        const result = await promise;
+        counts[label] = result.count;
+      }
+      await tx.session.deleteMany({ where: { userId: target.id } });
+      await tx.account.deleteMany({ where: { userId: target.id } });
+      await tx.user.delete({ where: { id: target.id } });
+      return counts;
+    });
+    const total = Object.values(transferred).reduce((sum, count) => sum + count, 0);
+    await audit(actor.id, "user.deleted", "user", target.id, `Deleted ${target.name} and transferred ${total} records`, {
+      email: target.email,
+      transferred,
+    });
+    return c.json({ ok: true, transferred });
   } catch (error) {
     return handleRouteError(c, error);
   }

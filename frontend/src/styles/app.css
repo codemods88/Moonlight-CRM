@@ -48,6 +48,17 @@ input, select, textarea { font-family: inherit; font-size: inherit; color: var(-
 svg { flex-shrink: 0; }
 ul, ol { margin: 0; padding-left: 20px; }
 ::placeholder { color: var(--placeholder); opacity: 1; }
+/* Keyboard focus stays visible on every interactive control. */
+:where(a, button, [role="menuitem"], [role="tab"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+.topnav :where(a, button, [role="menuitem"]):focus-visible,
+.modal-header :where(button, a):focus-visible,
+.drawer-header :where(button, a):focus-visible {
+  outline-color: #fff;
+}
+
 
 /* ───────────── Layout chrome ───────────── */
 .app-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; background: var(--navy); }
@@ -183,7 +194,7 @@ ul, ol { margin: 0; padding-left: 20px; }
 }
 .btn:hover { background: #dfe8f1; text-decoration: none; }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn-primary { background: var(--orange); color: #fff; }
+.btn-primary { background: var(--orange); color: #213343; }
 .btn-primary:hover { background: var(--orange-hover); }
 .btn-primary:active { background: var(--orange-press); }
 .btn-outline { background: #fff; border-color: var(--input-border); color: var(--heading); }
@@ -698,7 +709,7 @@ ul, ol { margin: 0; padding-left: 20px; }
     background: #fff; border-top: 1px solid var(--border); z-index: 60; padding-bottom: env(safe-area-inset-bottom);
   }
   .mobile-nav-item { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--muted); font-size: 12px; border: 0; background: none; min-height: 44px; text-decoration: none; }
-  .mobile-nav-item.active { color: var(--orange); font-weight: 500; }
+  .mobile-nav-item.active { color: #b8431f; font-weight: 500; }
   .inbox-shell { display: block; height: calc(100vh - 52px); }
   .inbox-col { height: 100%; border-right: 0; }
   .inbox-col.list, .inbox-col.details { display: none; }

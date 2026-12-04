@@ -45,7 +45,9 @@ bun run db:seed -- --reset
 | `bun run build` | Production frontend build |
 | `bun run typecheck` | Frontend and backend TypeScript |
 | `bun run lint` | oxlint over frontend and backend source |
-| `bun test backend/tests` | Auth, authorization, migrations, seed, list and mutation tests |
+| `bun run test` | Auth, authorization, migrations, seed, list, mutation, audit, export and notification tests (isolated per file) |
+| `bun run test:e2e` | Playwright smoke, keyboard and axe accessibility checks (run `bunx playwright install chromium` once) |
+| `bun run db:backup` | Write a consistent SQLite backup into `backups/` |
 | `bun run db:seed -- --reset` | Recreate the deterministic demo data |
 | `bun run db:migrate` | Apply Prisma migrations |
 
@@ -58,6 +60,25 @@ bun run db:seed -- --reset
 ## Demo data
 
 The seed creates 6 users, 3 teams, 120 companies, 400 contacts (230 company / 170 homeowner), 80 deals with the required stage distribution, 60 tickets, 110 tasks, 2,000 activities, 24 conversations, 4 sequences, 90 enrollments, 8 templates and one 42-row CSV import. Seeded dates are generated relative to the seed run and shift forward on startup for records the user has not modified. `Settings → Demo data → Reset demo data` recreates the seed and preserves the signed-in administrator.
+
+## Accounts, access and audit
+
+- Public signup always creates a **Member**; only admins can change roles or teams. Admins can suspend an account (which revokes its sessions), force a sign-out, or delete a member; owned records transfer to the acting admin before deletion.
+- Password resets are admin-issued because this demo never sends email. An admin uses **Settings → Users & Teams → Reset link** and sends the generated one-time link manually. The link lands on `/reset-password`; `/profile` covers changing a password, reviewing/revoking sessions and self-deletion (records transfer to a Super Admin).
+- Audit entries are admin-only. Settings supports text/action filters, pagination and CSV export. Signups, sign-ins (including failures), sign-outs, role changes, record mutations and demo resets are recorded; access changes store before/after metadata.
+- Public auth endpoints are rate-limited (Better Auth), and `SIGNUP_ALLOWED_DOMAINS` can restrict registration to approved email domains.
+
+## Exports and automation
+
+- Contacts, companies, deals and tickets export the current filtered view as CSV; the reports page exports its underlying deal rows.
+- **Process due steps** on a sequence advances each active enrollment at most one step per call, logs a simulated timeline activity, creates a task for manual steps and writes an audit entry. Nothing is ever emailed.
+- Notifications include one deduplicated reminder per overdue task and refresh in the top bar every minute while the tab is visible.
+
+## Operations
+
+- `GET /api/health` checks SQLite and returns 503 when the database is unavailable. Responses carry `X-Request-Id`, and one structured log line is written per request.
+- The API stops accepting connections, closes the server and disconnects Prisma on `SIGTERM`/`SIGINT`.
+- `bun run db:backup` checkpoints the WAL and writes a verified copy under `backups/` (gitignored).
 
 ## Notes
 

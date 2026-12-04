@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
-import {applyIdFilter, buildFilterClauses, getListContext, simple, toCsv, type FieldHandler } from "../lib/list";
+import {applyIdFilter, buildFilterClauses, getListContext, simple, type FieldHandler } from "../lib/list";
+import { csvResponse, toCsv } from "../lib/csv";
+
 import { audit, ensureCompany, ensureUser, setTicketCompany, setTicketContact } from "../services/recordWrite";
 import { createActivity, getTimeline } from "../services/activity";
 import { ticketSummary } from "../services/summary";
@@ -127,31 +129,39 @@ tickets.get("/tickets/export", async (c) => {
   try {
     const context = await getListContext(c, "ticket", { sort: "createDate", dir: "desc" });
     const where = applyIdFilter(await buildWhere(context), c.req.query("ids"));
+    // Exports are intentionally capped so a demo instance cannot be asked for an unbounded response.
     const rows = await prisma.ticket.findMany({
       where,
       include,
       orderBy: sortClause(context.sort, context.dir) as Prisma.TicketOrderByWithRelationInput[],
-      take: 5000,
+      take: 10000,
     });
+    const stamp = new Date().toISOString().slice(0, 10);
     const csv = toCsv(
-      ["Ticket name", "Status", "Priority", "Owner", "Created", "Source", "Contact", "Category"],
-      rows.map((row) => [
-        row.name,
-        row.status,
-        row.priority,
-        row.owner?.name,
-        row.createdAt.toISOString(),
-        row.source,
-        row.primaryContact ? `${row.primaryContact.firstName} ${row.primaryContact.lastName}` : "",
-        row.category,
-      ]),
+      [
+        { key: "name", label: "Ticket name" },
+        { key: "status", label: "Status" },
+        { key: "priority", label: "Priority" },
+        { key: "owner", label: "Owner" },
+        { key: "source", label: "Source" },
+        { key: "contact", label: "Contact" },
+        { key: "category", label: "Category" },
+        { key: "createdAt", label: "Created" },
+        { key: "closedAt", label: "Closed at" },
+      ],
+      rows.map((row) => ({
+        name: row.name,
+        status: row.status,
+        priority: row.priority,
+        owner: row.owner?.name,
+        source: row.source,
+        contact: row.primaryContact ? `${row.primaryContact.firstName} ${row.primaryContact.lastName}` : "",
+        category: row.category,
+        createdAt: row.createdAt.toISOString(),
+        closedAt: row.closedAt?.toISOString(),
+      })),
     );
-    return new Response(csv, {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="moonlight-tickets.csv"',
-      },
-    });
+    return csvResponse(csv, `moonlight-tickets-${stamp}.csv`);
   } catch (error) {
     return handleRouteError(c, error);
   }

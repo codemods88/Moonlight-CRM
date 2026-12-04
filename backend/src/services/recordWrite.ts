@@ -7,8 +7,18 @@ export async function audit(
   entityType: string,
   entityId: string | null,
   summary: string,
+  metadata?: Record<string, unknown>,
 ) {
-  await prisma.auditLog.create({ data: { actorId, action, entityType, entityId, summary } });
+  await prisma.auditLog.create({
+    data: {
+      actorId,
+      action,
+      entityType,
+      entityId,
+      summary,
+      metadata: metadata ? JSON.stringify(metadata) : null,
+    },
+  });
 }
 
 export async function ensureUser(userId: string | undefined | null): Promise<string> {

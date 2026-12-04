@@ -11,3 +11,11 @@ backend/prisma/dev.db-shm
 .DS_Store
 .vite
 coverage
+
+backups/
+test-results/
+playwright-report/
+backend/prisma/e2e.db
+backend/prisma/e2e.db-journal
+backend/prisma/e2e.db-wal
+backend/prisma/e2e.db-shm

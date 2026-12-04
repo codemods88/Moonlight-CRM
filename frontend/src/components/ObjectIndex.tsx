@@ -452,23 +452,25 @@ export function ObjectIndex<T extends { id: string }>(props: Props<T>) {
       </div>
 
       <div className="index-card">
-        <div className="view-tabs" role="tablist" aria-label="Saved views">
-          {views.data?.views.map((view) => (
-            <button
-              key={view.id}
-              type="button"
-              role="tab"
-              aria-selected={view.id === activeViewId}
-              className={`view-tab ${view.id === activeViewId ? "active" : ""}`}
-              onClick={() => {
-                setActiveViewId(view.id);
-                setSortOverride(null);
-                setLocalFilters([]);
-              }}
-            >
-              {view.name}
-            </button>
-          ))}
+        <div className="view-tabs">
+          <div role="tablist" aria-label="Saved views" style={{ display: "contents" }}>
+            {views.data?.views.map((view) => (
+              <button
+                key={view.id}
+                type="button"
+                role="tab"
+                aria-selected={view.id === activeViewId}
+                className={`view-tab ${view.id === activeViewId ? "active" : ""}`}
+                onClick={() => {
+                  setActiveViewId(view.id);
+                  setSortOverride(null);
+                  setLocalFilters([]);
+                }}
+              >
+                {view.name}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className="view-tab"

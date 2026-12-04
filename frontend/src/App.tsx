@@ -10,6 +10,8 @@ import { SprocketLogo } from "./components/Logo";
 
 const LoginPage = lazyWithRetry(() => import("./pages/LoginPage"));
 const SignupPage = lazyWithRetry(() => import("./pages/SignupPage"));
+const ResetPasswordPage = lazyWithRetry(() => import("./pages/ResetPasswordPage"));
+const ProfilePage = lazyWithRetry(() => import("./pages/ProfilePage"));
 const NotFoundPage = lazyWithRetry(() => import("./pages/NotFoundPage"));
 const ContactsPage = lazyWithRetry(() => import("./pages/contacts/ContactsPage"));
 const ContactPage = lazyWithRetry(() => import("./pages/contacts/ContactPage"));
@@ -77,6 +79,14 @@ export default function App() {
                 </Suspense>
               }
             />
+            <Route
+              path="/reset-password"
+              element={
+                <Suspense fallback={<Splash />}>
+                  <ResetPasswordPage />
+                </Suspense>
+              }
+            />
             <Route element={<ProtectedLayout />}>
               <Route index element={<Navigate to="/contacts" replace />} />
               <Route path="/contacts" element={<ContactsPage />} />
@@ -96,6 +106,7 @@ export default function App() {
               <Route path="/templates/:id" element={<TemplatePage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/profile" element={<ProfilePage />} />
               <Route path="/import" element={<ImportsPage />} />
               <Route path="/import/new" element={<ImportNewPage />} />
             </Route>

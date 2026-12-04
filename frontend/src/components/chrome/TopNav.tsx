@@ -80,21 +80,32 @@ export function TopNav() {
   const notifRef = useClickOutside<HTMLDivElement>(() => setNotifOpen(false), notifOpen);
   const [overdueCount, setOverdueCount] = useState(0);
 
-  useEffect(() => {
-    let active = true;
-    api
-      .get<NotificationResponse>("/notifications")
-      .then((data) => {
-        if (active) {
-          setNotificationData(data);
-          setOverdueCount(data.overdueCount);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
+  const loadNotifications = useCallback(async () => {
+    try {
+      const data = await api.get<NotificationResponse>("/notifications");
+      setNotificationData(data);
+      setOverdueCount(data.overdueCount);
+    } catch {
+      /* keep the last known counts when a poll fails */
+    }
   }, []);
+
+  useEffect(() => {
+    void loadNotifications();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadNotifications();
+    }, 60_000);
+    const refreshWhenVisible = () => {
+      if (!document.hidden) void loadNotifications();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
+    };
+  }, [loadNotifications]);
 
   useEffect(() => {
     if (!debounced.trim()) {
@@ -160,13 +171,7 @@ export function TopNav() {
   const openNotifications = async (toggle: () => void) => {
     toggle();
     setNotifOpen(true);
-    try {
-      const data = await api.get<NotificationResponse>("/notifications");
-      setNotificationData(data);
-      setOverdueCount(data.overdueCount);
-    } catch {
-      /* keep previous data */
-    }
+    await loadNotifications();
   };
 
   if (!user) return null;
@@ -206,13 +211,16 @@ export function TopNav() {
             }
           }}
           aria-label="Search Moonlight CRM"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls="global-search-results"
           aria-expanded={searchOpen}
         />
         <Search size={16} strokeWidth={1.75} className="global-search-icon" />
         <span className="global-search-hint">Ctrl K</span>
 
         {searchOpen && query.trim() ? (
-          <div className="search-results" role="listbox">
+          <div className="search-results" role="listbox" id="global-search-results">
             {flat.length === 0 ? (
               <div className="search-empty">{results.total === 0 ? `No results for “${query.trim()}”` : "Searching…"}</div>
             ) : (
@@ -371,7 +379,7 @@ export function TopNav() {
           <button
             type="button"
             className="icon-btn"
-            aria-label="Notifications"
+            aria-label={overdueCount > 0 ? `Notifications, ${overdueCount > 9 ? "9+" : overdueCount} overdue` : "Notifications"}
             title="Notifications"
             onClick={() => void openNotifications(() => setNotifOpen((value) => !value))}
           >
@@ -433,7 +441,7 @@ export function TopNav() {
             <button
               type="button"
               className="icon-btn"
-              aria-label="Account menu"
+              aria-label={`Account menu for ${user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? "").join("")}`}
               onClick={toggle}
               style={{ width: "auto", padding: "0 4px", gap: 4 }}
             >
@@ -463,7 +471,10 @@ export function TopNav() {
               </div>
               <div style={{ padding: 6 }}>
                 <Link to="/settings" className="menu-item" onClick={close}>
-                  <User size={16} strokeWidth={1.75} /> Profile &amp; Preferences
+                  <User size={16} strokeWidth={1.75} /> Settings &amp; Preferences
+                </Link>
+                <Link to="/profile" className="menu-item" onClick={close}>
+                  <Settings size={16} strokeWidth={1.75} /> Profile &amp; security
                 </Link>
                 <Link to="/inbox" className="menu-item" onClick={close}>
                   <Inbox size={16} strokeWidth={1.75} /> Inbox

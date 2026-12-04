@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
-import {applyIdFilter, buildFilterClauses, getListContext, simple, toCsv, type FieldHandler } from "../lib/list";
+import {applyIdFilter, buildFilterClauses, getListContext, simple, type FieldHandler } from "../lib/list";
+import { csvResponse, toCsv } from "../lib/csv";
+
 import { audit, ensureUser } from "../services/recordWrite";
 import { companySummary } from "../services/summary";
 import { createActivity, getTimeline } from "../services/activity";
@@ -97,31 +99,37 @@ companies.get("/companies/export", async (c) => {
   try {
     const context = await getListContext(c, "company", { sort: "name", dir: "asc" });
     const where = applyIdFilter(await buildWhere(context), c.req.query("ids"));
+    // Exports are intentionally capped so a demo instance cannot be asked for an unbounded response.
     const rows = await prisma.company.findMany({
       where,
       include,
       orderBy: sortClause(context.sort, context.dir) as Prisma.CompanyOrderByWithRelationInput[],
-      take: 5000,
+      take: 10000,
     });
+    const stamp = new Date().toISOString().slice(0, 10);
     const csv = toCsv(
-      ["Company name", "Owner", "Domain", "Phone", "City", "Industry", "Contacts", "Created"],
-      rows.map((row) => [
-        row.name,
-        row.owner.name,
-        row.domain,
-        row.phone,
-        row.city,
-        row.industry,
-        row._count.contacts,
-        row.createdAt.toISOString(),
-      ]),
+      [
+        { key: "name", label: "Company name" },
+        { key: "owner", label: "Owner" },
+        { key: "domain", label: "Domain" },
+        { key: "phone", label: "Phone" },
+        { key: "city", label: "City" },
+        { key: "industry", label: "Industry" },
+        { key: "contacts", label: "Contacts" },
+        { key: "createdAt", label: "Created" },
+      ],
+      rows.map((row) => ({
+        name: row.name,
+        owner: row.owner.name,
+        domain: row.domain,
+        phone: row.phone,
+        city: row.city,
+        industry: row.industry,
+        contacts: row._count.contacts,
+        createdAt: row.createdAt.toISOString(),
+      })),
     );
-    return new Response(csv, {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="moonlight-companies.csv"',
-      },
-    });
+    return csvResponse(csv, `moonlight-companies-${stamp}.csv`);
   } catch (error) {
     return handleRouteError(c, error);
   }

@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
 import { audit } from "../services/recordWrite";
+import { advanceDueSequence } from "../services/sequenceRunner";
 import { enumValue, idList, optionalString, requiredString } from "../lib/validate";
 
 const sequences = new Hono();
@@ -236,6 +237,24 @@ sequences.post("/sequences/:id/enroll", async (c) => {
     }
     await audit(user.id, "sequence.enrolled", "sequence", sequence.id, `Enrolled ${created} contacts in ${sequence.name}`);
     return c.json({ created });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+sequences.post("/sequences/:id/advance", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const sequence = await prisma.sequence.findUnique({
+      where: { id: c.req.param("id") },
+      select: { id: true, name: true, status: true },
+    });
+    if (!sequence) return jsonError(c, 404, "That sequence could not be found.");
+    if (sequence.status !== "active") {
+      return jsonError(c, 400, "Activate this sequence before processing its due steps.");
+    }
+    const result = await advanceDueSequence(sequence.id, user.id);
+    return c.json(result ?? { advanced: 0, completed: 0, enrollments: 0 });
   } catch (error) {
     return handleRouteError(c, error);
   }

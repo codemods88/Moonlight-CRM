@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, requireUser } from "../lib/http";
+import { csvResponse, toCsv } from "../lib/csv";
 
 const reports = new Hono();
 
@@ -245,6 +246,62 @@ function dealOwnerName(deals: { ownerId: string; owner: { id: string; name: stri
   const found = deals.find((deal) => deal.ownerId === ownerId);
   return found?.owner.name ?? "Unassigned";
 }
+
+reports.get("/reports/export", async (c) => {
+  try {
+    await requireUser(c);
+    const range = c.req.query("range") ?? "365";
+    const ownerId = c.req.query("ownerId") || undefined;
+    const pipelineId = c.req.query("pipelineId") || undefined;
+    const start = rangeStart(range);
+
+    // Mirrors the rows behind the sales KPIs: deals closed inside the range plus open pipeline.
+    const where: Prisma.DealWhereInput = { deletedAt: null };
+    if (ownerId) where.ownerId = ownerId;
+    if (pipelineId) where.pipelineId = pipelineId;
+    if (start) where.OR = [{ closedAt: { gte: start } }, { closedAt: null }];
+
+    const rows = await prisma.deal.findMany({
+      where,
+      include: {
+        stage: { select: { name: true, probability: true, isClosedWon: true, isClosedLost: true } },
+        owner: { select: { name: true } },
+        company: { select: { name: true } },
+        primaryContact: { select: { firstName: true, lastName: true } },
+      },
+      orderBy: [{ closeDate: "asc" }, { id: "asc" }],
+      take: 10000,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    const csv = toCsv(
+      [
+        { key: "name", label: "Deal name" },
+        { key: "stage", label: "Stage" },
+        { key: "amount", label: "Amount" },
+        { key: "probability", label: "Probability" },
+        { key: "closeDate", label: "Close date" },
+        { key: "closedAt", label: "Closed at" },
+        { key: "owner", label: "Owner" },
+        { key: "company", label: "Company" },
+        { key: "contact", label: "Primary contact" },
+      ],
+      rows.map((row) => ({
+        name: row.name,
+        stage: row.stage.name,
+        amount: row.amount,
+        probability: row.stage.probability,
+        closeDate: row.closeDate.toISOString(),
+        closedAt: row.closedAt?.toISOString(),
+        owner: row.owner.name,
+        company: row.company?.name,
+        contact: `${row.primaryContact.firstName} ${row.primaryContact.lastName}`,
+      })),
+    );
+    return csvResponse(csv, `moonlight-report-deals-${stamp}.csv`);
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
 
 reports.post("/reports/visibility", async (c) => {
   try {

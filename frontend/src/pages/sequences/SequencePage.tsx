@@ -10,6 +10,7 @@ import {
   Phone,
   Play,
   Plus,
+  RefreshCw,
   Settings2,
   Trash2,
   UserPlus,
@@ -100,6 +101,7 @@ export default function SequencePage() {
   const [editingStep, setEditingStep] = useState<SequenceStep | null>(null);
   const [contact, setContact] = useState<Contact | null>(null);
   const [busy, setBusy] = useState(false);
+  const [processing, setProcessing] = useState(false);
   const [form, setForm] = useState({ name: "", description: "" });
   const [settingsForm, setSettingsForm] = useState({
     name: "",
@@ -194,6 +196,30 @@ export default function SequencePage() {
     }
   };
 
+  const processDueSteps = async () => {
+    setProcessing(true);
+    try {
+      const result = await api.post<{ advanced: number; completed: number; enrollments: number }>(
+        `/sequences/${sequence.id}/advance`,
+        {},
+      );
+      if (result.advanced === 0) {
+        toast.info("No sequence steps are due yet.");
+      } else {
+        toast.success(
+          `Processed ${result.advanced} due step${result.advanced === 1 ? "" : "s"}${
+            result.completed ? ` · ${result.completed} enrollment${result.completed === 1 ? "" : "s"} completed` : ""
+          }.`,
+        );
+      }
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not process due steps.");
+    } finally {
+      setProcessing(false);
+    }
+  };
+
   const enrollContact = async () => {
     if (!contact) return;
     setBusy(true);
@@ -270,6 +296,16 @@ export default function SequencePage() {
           <div className="page-subtitle">{sequence.description || "No description yet."}</div>
         </div>
         <div className="page-actions">
+          <Button
+            variant="outline"
+            icon={<RefreshCw size={15} strokeWidth={1.75} />}
+            loading={processing}
+            disabled={sequence.status !== "active"}
+            title={sequence.status === "active" ? "Log the next due step for each active enrollment" : "Activate the sequence to process steps"}
+            onClick={() => void processDueSteps()}
+          >
+            Process due steps
+          </Button>
           <Button variant="primary" icon={<UserPlus size={15} strokeWidth={1.75} />} onClick={() => setEnrollOpen(true)}>
             Enroll contacts
           </Button>

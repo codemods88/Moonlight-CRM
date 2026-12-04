@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   Building2,
+  Copy,
   Database,
+  Download,
   GitBranch,
+  KeyRound,
+  LogOut,
+  PauseCircle,
+  PlayCircle,
   Plus,
   Save,
   Settings,
@@ -17,11 +23,13 @@ import {
   ConfirmDialog,
   ErrorState,
   LoadingState,
+  Modal,
+  Pagination,
   Select,
   TextInput,
 } from "../components/ui";
-import { api } from "../lib/api";
-import { useApi, useTitle } from "../lib/hooks";
+import { api, qs } from "../lib/api";
+import { useApi, useDebounced, useTitle } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../lib/toast";
 import { formatDate, formatDateTime } from "../lib/format";
@@ -36,6 +44,7 @@ type SettingsUser = {
   jobTitle: string | null;
   team: { id: string; name: string } | null;
   lastActiveAt: string | null;
+  disabledAt: string | null;
 };
 
 type SettingsData = {
@@ -43,9 +52,20 @@ type SettingsData = {
   teams: { id: string; name: string; description: string | null }[];
   pipelines: Pipeline[];
   counts: { contacts: number; companies: number; deals: number; tickets: number };
-  auditLogs: { id: string; action: string; summary: string; createdAt: string; actor: { name: string } | null }[];
+  canManage?: boolean;
   demo: { description: string; seedDate: string | null; seedVersion: string | null };
 };
+
+type AuditEntry = {
+  id: string;
+  action: string;
+  summary: string;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+  actor: { id: string; name: string } | null;
+};
+
+type AuditData = { rows: AuditEntry[]; total: number; page: number; pageSize: number };
 
 const SECTIONS = [
   { key: "users", label: "Users & Teams", icon: <Users size={15} strokeWidth={1.75} /> },
@@ -71,6 +91,17 @@ export default function SettingsPage() {
   const [resetting, setResetting] = useState(false);
   const [resetResult, setResetResult] = useState<{ counts: Record<string, number>; seedDate: string } | null>(null);
   const isAdmin = currentUser?.role === "super_admin" || currentUser?.role === "admin";
+  const [auditQuery, setAuditQuery] = useState("");
+  const [auditAction, setAuditAction] = useState("");
+  const [auditPage, setAuditPage] = useState(1);
+  const debouncedAuditQuery = useDebounced(auditQuery, 300);
+  const debouncedAuditAction = useDebounced(auditAction, 300);
+  const auditParams = { q: debouncedAuditQuery, action: debouncedAuditAction, page: auditPage, pageSize: 25 };
+  const audit = useApi<AuditData>(isAdmin ? `/settings/audit${qs(auditParams)}` : null);
+  const [deleteTarget, setDeleteTarget] = useState<SettingsUser | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [resetLink, setResetLink] = useState<{ name: string; email: string; url: string } | null>(null);
+  const [resetLinkLoading, setResetLinkLoading] = useState<string | null>(null);
 
   useEffect(() => {
     const hash = window.location.hash.replace("#", "");
@@ -92,6 +123,78 @@ export default function SettingsPage() {
       toast.error(err instanceof Error ? err.message : "Could not update this user.");
     } finally {
       setSavingUserId(null);
+    }
+  };
+
+  const setUserDisabled = async (user: SettingsUser, disabled: boolean) => {
+    setSavingUserId(user.id);
+    try {
+      await api.patch(`/settings/users/${user.id}`, { disabled });
+      toast.success(disabled ? `${user.name} suspended.` : `${user.name} reactivated.`);
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update this user.");
+    } finally {
+      setSavingUserId(null);
+    }
+  };
+
+  const forceSignOut = async (user: SettingsUser) => {
+    setSavingUserId(user.id);
+    try {
+      const result = await api.post<{ revoked: number }>(`/settings/users/${user.id}/sign-out`, {});
+      toast.success(`Revoked ${result.revoked} session${result.revoked === 1 ? "" : "s"} for ${user.name}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not revoke this user's sessions.");
+    } finally {
+      setSavingUserId(null);
+    }
+  };
+
+  const createResetLink = async (user: SettingsUser) => {
+    setResetLinkLoading(user.id);
+    try {
+      const result = await api.post<{ url: string; email: string }>(`/account/reset-link/${user.id}`, {});
+      setResetLink({ name: user.name, email: result.email, url: result.url });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create a reset link.");
+    } finally {
+      setResetLinkLoading(null);
+    }
+  };
+
+  const deleteUser = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const result = await api.del<{ transferred: Record<string, number> }>(`/settings/users/${deleteTarget.id}`);
+      const total = Object.values(result.transferred).reduce((sum, count) => sum + count, 0);
+      toast.success(`${deleteTarget.name} deleted. ${total} record${total === 1 ? "" : "s"} transferred to you.`);
+      setDeleteTarget(null);
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete this member.");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const exportAudit = async () => {
+    try {
+      await api.download(`/settings/audit/export${qs(auditParams)}`, "moonlight-audit-log.csv");
+      toast.success("Audit log exported.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not export the audit log.");
+    }
+  };
+
+  const copyResetLink = async () => {
+    if (!resetLink) return;
+    try {
+      await navigator.clipboard.writeText(resetLink.url);
+      toast.success("Reset link copied.");
+    } catch {
+      toast.error("Copy failed. Select the link and copy it manually.");
     }
   };
 
@@ -172,7 +275,7 @@ export default function SettingsPage() {
                 <Badge tone="neutral">{data.users.length} users</Badge>
               </div>
               {data.users.map((user) => (
-                <div className="user-row" key={user.id}>
+                <div className="user-row" key={user.id} style={{ flexWrap: "wrap" }}>
                   <Avatar name={user.name} image={user.image} size={38} />
                   <div className="user-main">
                     <div className="strong">{user.name}</div>
@@ -209,7 +312,49 @@ export default function SettingsPage() {
                         </option>
                       ))}
                     </Select>
+                    {user.disabledAt ? <Badge tone="danger">Suspended</Badge> : null}
                   </div>
+                  {isAdmin ? (
+                    <div className="inline" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end", width: "100%" }}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={user.disabledAt ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+                        loading={savingUserId === user.id}
+                        disabled={user.id === currentUser?.id}
+                        onClick={() => void setUserDisabled(user, !user.disabledAt)}
+                      >
+                        {user.disabledAt ? "Reactivate" : "Suspend"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<LogOut size={14} />}
+                        loading={savingUserId === user.id}
+                        onClick={() => void forceSignOut(user)}
+                      >
+                        Sign out
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<KeyRound size={14} />}
+                        loading={resetLinkLoading === user.id}
+                        onClick={() => void createResetLink(user)}
+                      >
+                        Reset link
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<Trash2 size={14} />}
+                        disabled={user.id === currentUser?.id}
+                        onClick={() => setDeleteTarget(user)}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
               {!isAdmin ? (
@@ -316,22 +461,70 @@ export default function SettingsPage() {
                 {!isAdmin ? <span className="small muted">Only administrators can reset the demo portal.</span> : null}
               </div>
 
-              {data.auditLogs.length ? (
+              {isAdmin ? (
                 <div style={{ marginTop: 24 }}>
-                  <h3 className="section-title" style={{ fontSize: 14, marginBottom: 8 }}>
-                    Recent audit log
-                  </h3>
-                  {data.auditLogs.slice(0, 6).map((entry) => (
+                  <div className="row-between" style={{ marginBottom: 8 }}>
+                    <h3 className="section-title" style={{ fontSize: 14, margin: 0 }}>
+                      Audit log
+                    </h3>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Download size={14} />}
+                      onClick={() => void exportAudit()}
+                    >
+                      Export CSV
+                    </Button>
+                  </div>
+                  <div className="inline" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+                    <TextInput
+                      value={auditQuery}
+                      placeholder="Search summary or actor"
+                      aria-label="Search audit log"
+                      style={{ maxWidth: 260 }}
+                      onChange={(event) => {
+                        setAuditQuery(event.target.value);
+                        setAuditPage(1);
+                      }}
+                    />
+                    <TextInput
+                      value={auditAction}
+                      placeholder="Action contains, e.g. user."
+                      aria-label="Filter audit log by action"
+                      style={{ maxWidth: 220 }}
+                      onChange={(event) => {
+                        setAuditAction(event.target.value);
+                        setAuditPage(1);
+                      }}
+                    />
+                  </div>
+                  {audit.loading ? <LoadingState label="Loading audit log" /> : null}
+                  {audit.error ? <div className="danger-box">{audit.error}</div> : null}
+                  {audit.data?.rows.map((entry) => (
                     <div key={entry.id} className="recent-activity">
                       <Badge tone="outline">{entry.action}</Badge>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="truncate">{entry.summary}</div>
                         <div className="tiny muted">
                           {entry.actor?.name ?? "System"} · {formatDateTime(entry.createdAt)}
+                          {entry.metadata ? ` · ${Object.keys(entry.metadata).join(", ")}` : ""}
                         </div>
                       </div>
                     </div>
                   ))}
+                  {audit.data && !audit.loading && !audit.data.rows.length ? (
+                    <div className="small muted" style={{ padding: "10px 0" }}>
+                      No audit entries match those filters.
+                    </div>
+                  ) : null}
+                  {audit.data && audit.data.total > audit.data.pageSize ? (
+                    <Pagination
+                      page={audit.data.page}
+                      pageSize={audit.data.pageSize}
+                      total={audit.data.total}
+                      onPage={(page) => setAuditPage(page)}
+                    />
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -348,6 +541,48 @@ export default function SettingsPage() {
         onCancel={() => setResetOpen(false)}
         onConfirm={() => void resetDemo()}
       />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={`Delete ${deleteTarget?.name ?? "this member"}?`}
+        message={
+          <>
+            This permanently deletes the account and revokes its sessions. Every record owned by this member — companies,
+            contacts, deals, tickets, tasks, activities, sequences, conversations, templates, imports and saved views —
+            is transferred to you before deletion.
+          </>
+        }
+        confirmLabel="Delete member"
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void deleteUser()}
+      />
+
+      <Modal
+        open={Boolean(resetLink)}
+        title="Password reset link"
+        subtitle="This demo does not send email. Copy the link and share it with the member manually."
+        onClose={() => setResetLink(null)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setResetLink(null)}>
+              Close
+            </Button>
+            <Button variant="primary" icon={<Copy size={14} />} onClick={() => void copyResetLink()}>
+              Copy link
+            </Button>
+          </>
+        }
+      >
+        {resetLink ? (
+          <div className="stack gap-12">
+            <div className="small muted">
+              For <span className="strong">{resetLink.name}</span> ({resetLink.email}). The link expires after one use.
+            </div>
+            <TextInput readOnly value={resetLink.url} aria-label="Password reset link" onFocus={(event) => event.target.select()} />
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

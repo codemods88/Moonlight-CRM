@@ -49,7 +49,7 @@ export async function getSessionUser(c: Context): Promise<{ user: DbUser; sessio
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
   if (!session?.user?.id) return null;
   const user = await prisma.user.findUnique({ where: { id: session.user.id } });
-  if (!user) return null;
+  if (!user || user.disabledAt) return null;
   return { user, sessionId: session.session?.id ?? "" };
 }
 

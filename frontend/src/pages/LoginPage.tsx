@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, LockKeyhole, Mail } from "lucide-react";
 import { SprocketLogo } from "../components/Logo";
-import { Button, Field, TextInput } from "../components/ui";
+import { Button, Field } from "../components/ui";
 import { useAuth } from "../lib/auth";
 import { useTitle } from "../lib/hooks";
 import { useToast } from "../lib/toast";
@@ -111,7 +111,7 @@ export default function LoginPage() {
 
           {forgot ? (
             <div className="inline-note" role="note">
-              Contact the portal administrator to reset your password. Demo portals do not send password-reset emails.
+              Ask a portal administrator to issue a one-time reset link from Settings → Users. This demo never sends email.
             </div>
           ) : null}
 

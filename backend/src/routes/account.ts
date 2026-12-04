@@ -1,0 +1,115 @@
+import { Hono } from "hono";
+import type { Prisma } from "@prisma/client";
+import { auth } from "../lib/auth";
+import { prisma } from "../lib/prisma";
+import { handleRouteError, jsonError, requireAdmin, requireUser } from "../lib/http";
+import { audit } from "../services/recordWrite";
+
+const account = new Hono();
+
+function appOrigin(requestOrigin?: string) {
+  return (requestOrigin ?? process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(
+    /\/+$/,
+    "",
+  );
+}
+
+/** Copies every record owned by a member to a safe owner before deletion. */
+async function transferOwnedRecords(tx: Prisma.TransactionClient, fromId: string, toId: string) {
+  await Promise.all([
+    tx.company.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.contact.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.deal.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.ticket.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.task.updateMany({ where: { assigneeId: fromId }, data: { assigneeId: toId } }),
+    tx.activity.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.conversation.updateMany({ where: { assigneeId: fromId }, data: { assigneeId: toId } }),
+    tx.sequence.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.emailTemplate.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.import.updateMany({ where: { importedById: fromId }, data: { importedById: toId } }),
+    tx.savedView.updateMany({ where: { ownerId: fromId }, data: { ownerId: toId } }),
+    tx.activityComment.updateMany({ where: { authorId: fromId }, data: { authorId: toId } }),
+  ]);
+}
+
+account.post("/account/reset-link/:id", async (c) => {
+  try {
+    const { user: actor } = await requireAdmin(c);
+    const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
+    if (!target) return jsonError(c, 404, "That user could not be found.");
+    if (target.disabledAt) return jsonError(c, 400, "This account is suspended. Re-enable it before issuing a reset link.");
+
+    const origin = appOrigin(c.req.header("origin"));
+    await auth.api.requestPasswordReset({
+      body: { email: target.email, redirectTo: `${origin}/reset-password` },
+      headers: c.req.raw.headers,
+    });
+
+    const entry = await prisma.auditLog.findFirst({
+      where: { action: "auth.password_reset_requested", entityId: target.id },
+      orderBy: { createdAt: "desc" },
+    });
+    let token: string | null = null;
+    if (entry?.metadata) {
+      try {
+        token = (JSON.parse(entry.metadata) as { token?: string }).token ?? null;
+      } catch {
+        token = null;
+      }
+    }
+    if (!token) return jsonError(c, 500, "Could not create a reset link. Try again.");
+
+    await audit(actor.id, "user.reset_link_issued", "user", target.id, `Issued a password reset link for ${target.name}`, {
+      targetEmail: target.email,
+    });
+
+    return c.json({
+      email: target.email,
+      token,
+      url: `${origin}/reset-password?token=${encodeURIComponent(token)}`,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+/** Deletes the signed-in member's own account after moving their records to a Super Admin. */
+account.delete("/account", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const body = await c.req.json().catch(() => ({}));
+    const confirmEmail = typeof body.confirmEmail === "string" ? body.confirmEmail.trim().toLowerCase() : "";
+    if (confirmEmail !== user.email.toLowerCase()) {
+      return jsonError(c, 400, "Type your email address to confirm account deletion.");
+    }
+    if (user.role === "super_admin") {
+      return jsonError(c, 400, "Super Admin accounts cannot be deleted from the profile page.");
+    }
+
+    const fallback = await prisma.user.findFirst({
+      where: { role: "super_admin", id: { not: user.id } },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!fallback) return jsonError(c, 400, "An administrator must exist before this account can be deleted.");
+
+    await prisma.$transaction(async (tx) => {
+      await transferOwnedRecords(tx, user.id, fallback.id);
+      await tx.notification.deleteMany({ where: { userId: user.id } });
+      await tx.session.deleteMany({ where: { userId: user.id } });
+      await tx.account.deleteMany({ where: { userId: user.id } });
+      await tx.user.delete({ where: { id: user.id } });
+    });
+
+    await audit(null, "user.self_deleted", "user", user.id, `Account deleted: ${user.email}`, {
+      email: user.email,
+      transferredTo: fallback.id,
+    });
+    return c.json({ ok: true });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+export { transferOwnedRecords };
+export default account;

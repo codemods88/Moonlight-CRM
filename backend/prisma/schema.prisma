@@ -19,6 +19,7 @@ model User {
   jobTitle      String?
   teamId        String?
   lastActiveAt  DateTime?
+  disabledAt    DateTime?
   isSeed        Boolean   @default(false)
   seedKey       String?   @unique
   seedDate      DateTime?
@@ -640,6 +641,7 @@ model Notification {
   title     String
   body      String?
   link      String?
+  dedupeKey String?  @unique
   read      Boolean  @default(false)
   createdAt DateTime @default(now())
 
@@ -655,11 +657,13 @@ model AuditLog {
   entityType String
   entityId   String?
   summary    String
+  metadata   String?
   createdAt  DateTime @default(now())
 
   actor User? @relation(fields: [actorId], references: [id])
 
   @@index([createdAt])
+  @@index([action])
 }
 
 model AppSetting {

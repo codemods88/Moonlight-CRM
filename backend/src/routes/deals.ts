@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser } from "../lib/http";
-import {applyIdFilter, buildFilterClauses, dateRangeFor, getListContext, simple, toCsv, type FieldHandler } from "../lib/list";
+import {applyIdFilter, buildFilterClauses, dateRangeFor, getListContext, simple, type FieldHandler } from "../lib/list";
+import { csvResponse, toCsv } from "../lib/csv";
+
 import { audit, ensureCompany, ensureUser, setDealCompany, setDealContact } from "../services/recordWrite";
 import { changeDealStage } from "../services/dealStage";
 import { dealSummary } from "../services/summary";
@@ -164,31 +166,41 @@ deals.get("/deals/export", async (c) => {
   try {
     const context = await getListContext(c, "deal", { sort: "closeDate", dir: "asc" });
     const where = applyIdFilter(await buildWhere(context), c.req.query("ids"));
+    // Exports are intentionally capped so a demo instance cannot be asked for an unbounded response.
     const rows = await prisma.deal.findMany({
       where,
       include,
       orderBy: sortClause(context.sort, context.dir) as Prisma.DealOrderByWithRelationInput[],
-      take: 5000,
+      take: 10000,
     });
+    const stamp = new Date().toISOString().slice(0, 10);
     const csv = toCsv(
-      ["Deal name", "Stage", "Close date", "Owner", "Amount", "Company", "Priority", "Created"],
-      rows.map((row) => [
-        row.name,
-        row.stage.name,
-        row.closeDate.toISOString(),
-        row.owner.name,
-        row.amount,
-        row.company?.name,
-        row.priority,
-        row.createdAt.toISOString(),
-      ]),
+      [
+        { key: "name", label: "Deal name" },
+        { key: "stage", label: "Stage" },
+        { key: "amount", label: "Amount" },
+        { key: "closeDate", label: "Close date" },
+        { key: "closedAt", label: "Closed at" },
+        { key: "owner", label: "Owner" },
+        { key: "company", label: "Company" },
+        { key: "contact", label: "Primary contact" },
+        { key: "priority", label: "Priority" },
+        { key: "createdAt", label: "Created" },
+      ],
+      rows.map((row) => ({
+        name: row.name,
+        stage: row.stage.name,
+        amount: row.amount,
+        closeDate: row.closeDate.toISOString(),
+        closedAt: row.closedAt?.toISOString(),
+        owner: row.owner.name,
+        company: row.company?.name,
+        contact: `${row.primaryContact.firstName} ${row.primaryContact.lastName}`,
+        priority: row.priority,
+        createdAt: row.createdAt.toISOString(),
+      })),
     );
-    return new Response(csv, {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="moonlight-deals.csv"',
-      },
-    });
+    return csvResponse(csv, `moonlight-deals-${stamp}.csv`);
   } catch (error) {
     return handleRouteError(c, error);
   }

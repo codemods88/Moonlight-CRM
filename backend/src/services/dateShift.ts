@@ -2,6 +2,20 @@ import { prisma } from "../lib/prisma";
 
 const DAY_MS = 86400000;
 
+/**
+ * Builds the SQLite SET expression for a date column. Kept pure so the SQL
+ * shape can be regression-tested without a database.
+ */
+export function buildDateShiftAssignment(
+  storage: "integer" | "text",
+  column: string,
+  days: number,
+): string {
+  return storage === "integer"
+    ? `${column} = ${column} + ${days * DAY_MS}`
+    : `${column} = datetime(${column}, '+${days} days')`;
+}
+
 async function setting(key: string): Promise<string | null> {
   const row = await prisma.appSetting.findUnique({ where: { key } });
   return row?.value ?? null;
@@ -43,10 +57,7 @@ export async function shiftSeedDates(now = new Date()): Promise<{ days: number; 
 
   const storage = await sqliteDateType("Contact", "lastActivityAt");
   if (storage === "none") return { days: 0, changed: 0 };
-  const delta = days * DAY_MS;
-  const op = storage === "integer" ? `+ ${delta}` : `, '+${days} days'`;
-  const shift = (column: string) =>
-    storage === "integer" ? `${column} = ${column} ${op}` : `${column} = datetime(${column}${op})`;
+  const shift = (column: string) => buildDateShiftAssignment(storage, column, days);
 
   const statements: string[] = [
     `UPDATE Contact SET ${shift("lastActivityAt")}, ${shift("createdAt")} WHERE isSeed = 1 AND userModified = 0 AND lastActivityAt IS NOT NULL`,

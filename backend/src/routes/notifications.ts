@@ -8,13 +8,44 @@ notifications.get("/notifications", async (c) => {
   try {
     const { user } = await requireUser(c);
     const now = new Date();
-    const [overdueTasks, unread, rows] = await Promise.all([
-      prisma.task.findMany({
-        where: { assigneeId: user.id, status: "open", dueDate: { lt: now } },
-        include: { contact: { select: { id: true, firstName: true, lastName: true } } },
-        orderBy: { dueDate: "asc" },
-        take: 20,
+    const overdueTasks = await prisma.task.findMany({
+      where: { assigneeId: user.id, status: "open", dueDate: { lt: now } },
+      include: { contact: { select: { id: true, firstName: true, lastName: true } } },
+      orderBy: { dueDate: "asc" },
+      take: 20,
+    });
+
+    // Lazily materialize one durable reminder per overdue task. Seed data may
+    // already contain a reminder for a task, so those are left untouched. New
+    // reminders carry a unique dedupeKey: repeated polls and restarts upsert
+    // the same row, and an empty update never flips a read reminder to unread.
+    const existing = await prisma.notification.findMany({
+      where: { userId: user.id, type: "task_overdue" },
+      select: { link: true },
+    });
+    const alreadyReminded = new Set(
+      existing.map((row) => row.link).filter((link): link is string => Boolean(link)),
+    );
+    await Promise.all(
+      overdueTasks.map((task) => {
+        const link = `/tasks?task=${task.id}`;
+        if (alreadyReminded.has(link)) return Promise.resolve();
+        return prisma.notification.upsert({
+          where: { dedupeKey: `overdue:${task.id}` },
+          create: {
+            userId: user.id,
+            type: "task_overdue",
+            title: `Overdue task: ${task.title}`,
+            body: task.contact ? `${task.contact.firstName} ${task.contact.lastName}` : task.title,
+            link,
+            dedupeKey: `overdue:${task.id}`,
+          },
+          update: {},
+        });
       }),
+    );
+
+    const [unread, rows] = await Promise.all([
       prisma.notification.count({ where: { userId: user.id, read: false } }),
       prisma.notification.findMany({
         where: { userId: user.id },
