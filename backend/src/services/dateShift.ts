@@ -45,7 +45,8 @@ export async function shiftSeedDates(now = new Date()): Promise<{ days: number; 
   if (storage === "none") return { days: 0, changed: 0 };
   const delta = days * DAY_MS;
   const op = storage === "integer" ? `+ ${delta}` : `, '+${days} days'`;
-  const shift = (column: string) => (storage === "integer" ? `${column} ${op}` : `datetime(${column}${op})`);
+  const shift = (column: string) =>
+    storage === "integer" ? `${column} = ${column} ${op}` : `${column} = datetime(${column}${op})`;
 
   const statements: string[] = [
     `UPDATE Contact SET ${shift("lastActivityAt")}, ${shift("createdAt")} WHERE isSeed = 1 AND userModified = 0 AND lastActivityAt IS NOT NULL`,
