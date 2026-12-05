@@ -6,7 +6,9 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 
 - **Workspace isolation** — every business table carries a `workspaceId`. A Prisma client extension injects the current workspace on writes and constrains reads, updates and deletes through `AsyncLocalStorage`, so route code cannot accidentally query another tenant.
 - **Onboarding** — create an account and a company workspace, or join with an invitation link. The first member of a workspace becomes its Super Admin.
-- **Team access** — Super Admin, Admin and Member roles; admins can invite teammates, change roles, assign teams, suspend accounts, revoke sessions, issue one-time reset links and transfer ownership before deleting a user. An optional workspace setting limits Members to records owned by their own team.
+- **Roles and access control** — Super Admin, Admin and Member roles plus per-user permission overrides, record scope (`workspace`, `team` or `own`), team membership and record-level shares. Admins can assign an access preset when inviting someone, change it later, suspend accounts, revoke sessions, issue one-time reset links and choose a record-transfer recipient before deleting a user. Only a Super Admin can change another Super Admin. An optional workspace policy requires MFA for administrators.
+- **MFA and session security** — TOTP authenticator apps with one-time backup codes, a per-account second-factor challenge, a forced-MFA policy for administrators, self-service session listing/revocation, and automatic session/key revocation when an account is suspended or deleted.
+- **Scoped API access** — service accounts and API keys with hashed secrets, public key prefixes, per-key scopes, expiry, rotation, revocation, last-used timestamps and audit entries. API keys are limited by both their scopes and their owner's permissions. The OpenAPI contract is served at `/api/openapi.json`.
 - **Daily CRM** — contacts, companies, deals with pipelines and stages, tickets, tasks, notes and activity timelines, an inbox, email templates, sequences and reports with CSV export.
 - **Safer imports** — CSV import validation, row-level errors, create/update modes and an import history.
 - **Trash and restore** — deleting contacts, companies, deals or tickets soft-deletes them. Workspace users can restore them from Settings → Trash; admins can permanently remove them.
@@ -54,6 +56,20 @@ Each mailbox is assigned to specific active users from its **Access** action. Su
 
 Access can be granted per user or per team, optionally with an expiry date, and a workspace default can apply to newly created mailboxes. Suspending a user revokes their direct grants and returns their open conversations to the unassigned queue. Only a Super Admin can grant or revoke mailbox access. On upgrade, existing active users receive reply access to mailboxes that already exist so the rollout does not hide current inboxes; new mailboxes start assigned only to the Super Admin until access is granted. Conversation assignment, reply authorization and attachment downloads are enforced by the API, not only the UI. The Email outbox is a send surface: View only users do not see its queued or failed messages, and cannot queue, send or retry mail. Mailbox access takes precedence over assignee-based team scoping for conversations in that mailbox: a shared-mailbox conversation stays visible even when it is unassigned or assigned to another team. Team scoping still governs conversations without a mailbox and all other owner-scoped records. Inbox SSE events and mailbox-scoped notifications are filtered by current access, so revoking a mailbox also stops its identifiers from reaching the user's open session and inbox. The outbox uses caller-supplied dedupe keys and `Idempotency-Key` headers for duplicate protection, retries only known transient failures with backoff, and recovers interrupted sends for review rather than blindly resending them.
 
+### Access control, MFA and API keys
+
+Open **Settings → Users & Teams** to edit a user's role, team, record scope and individual permissions. The built-in role provides a default permission set; saving an explicit set replaces those defaults for that user. Record scope works as follows:
+
+- **Workspace** — every workspace record (subject to mailbox grants for mail).
+- **Team** — records owned by the user's team; the workspace team-scoping setting remains the fallback for users without an explicit scope.
+- **Own** — only records the user owns, plus records explicitly shared with them.
+
+Admins and Super Admins always retain workspace-wide record scope. A record can be shared with one user or one team at read or write level from the record API; shared records are additive and do not widen the user's other list queries.
+
+Open **Settings → Security** to enroll an authenticator app. Enrollment requires the current password and a valid TOTP code; backup codes are shown once. A Super Admin can turn on **Require MFA for administrators** only after enrolling their own second factor, which prevents locking the workspace out of its highest privilege level.
+
+Open **Settings → API access** to create a service account and issue a key. The key's scopes are limited to the permissions of the signed-in owner. Use the key as a bearer token against the documented `/api` endpoints; the token is displayed once and cannot be recovered. Prefer one key per integration, set the shortest practical expiry, and rotate or revoke it when the integration changes.
+
 ### Environment variables
 
 | Variable | Purpose |
@@ -76,6 +92,11 @@ Access can be granted per user or per team, optionally with an expiry date, and 
 | `MAILBOX_SYNC_INTERVAL_MS` | Poll interval in milliseconds (default `900000`; minimum `60000`) |
 | `MAILBOX_ALLOW_PRIVATE_HOSTS` | Set to `true` only to allow a deliberate self-hosted mail server |
 | `API_PORT` | API port (default `8787`) |
+| `BACKUP_SCHEDULER` | Set to `off` to disable scheduled instance backups |
+| `BACKUP_DIR` | Backup output directory (default `backups/`; Docker uses `/data/backups`) |
+| `BACKUP_REMOTE_DIR` | Optional mounted offsite/remote directory for a second copy |
+| `BACKUP_ENCRYPTION_KEY` | Optional AES-256-GCM key for encrypted backups (at least 16 characters) |
+| `INSTANCE_ADMIN_EMAILS` | Comma-separated Super Admin emails allowed to manage backups on a multi-workspace instance |
 
 ## Commands
 
@@ -97,7 +118,7 @@ bun run db:generate:postgres  # regenerate the PostgreSQL Prisma client
 bun run db:deploy:postgres    # apply committed PostgreSQL migrations
 bun run db:smoke:postgres     # verify PostgreSQL tables, writes and search
 bun run mailbox:rotate-keys   # re-encrypt mailbox credentials after a key change (--dry-run first)
-bun run db:backup      # write a consistent SQLite backup to backups/
+bun run db:backup      # write a consistent database backup to backups/
 bun run db:restore backups/<file>.db --force
 ```
 
@@ -156,8 +177,8 @@ remains SQLite, so `docker compose up` is unchanged for local evaluation.
 
 #### PostgreSQL backups
 
-Use the PostgreSQL client tools against the database container; do not use the
-SQLite backup script for PostgreSQL:
+Use the PostgreSQL client tools against the database container, or the
+provider-aware `bun run db:backup` / `bun run db:restore` commands:
 
 ```bash
 docker compose -f docker-compose.postgres.yml exec -T db \
@@ -167,7 +188,7 @@ docker compose -f docker-compose.postgres.yml exec -T db \
   pg_restore -U moonlight -d moonlight --clean --if-exists < backups/<file>.dump
 ```
 
-Upload dumps off the host and schedule them outside the application process.
+The app can also run scheduled backups for PostgreSQL when the image includes the client tools (it does). Backups are written to `BACKUP_DIR`; in the PostgreSQL Compose file that is the `moonlight-backups` volume, separate from the database volume so a damaged database volume does not take the only backup with it.
 
 ### Concurrency limits
 
@@ -219,16 +240,26 @@ bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.dump \
 
 A relative Prisma URL such as `file:./dev.db` resolves against `backend/prisma`; `file:/data/...` is absolute. `--database` overrides `DATABASE_URL`, and `--out` defaults to `backups/`.
 
-Backup files are written owner-only (`0600`) because they contain account and CRM data. SQLite restore runs `PRAGMA integrity_check`, verifies required tables, keeps a `.pre-restore-*.db` safety copy, and refuses to overwrite without `--force`. PostgreSQL restore validates the dump with `pg_restore --list`, takes an automatic `.pre-restore-*.dump` before running `pg_restore --clean --if-exists`, and also requires `--force`. PostgreSQL restores need the `pg_dump` and `pg_restore` client tools; install them or set `PG_DUMP`/`PG_RESTORE` to their paths. Attachment archives are validated and staged before the database is replaced; an existing attachment directory is kept as `<dir>.pre-restore-*`. Schedule backups outside the app process and store them off the host.
+Backup files are written owner-only (`0600`) because they contain account and CRM data. SQLite restore runs `PRAGMA integrity_check`, verifies required tables, keeps a `.pre-restore-*.db` safety copy, and refuses to overwrite without `--force`. PostgreSQL restore validates the dump with `pg_restore --list`, takes an automatic `.pre-restore-*.dump` before running `pg_restore --clean --if-exists`, and also requires `--force`. PostgreSQL restores need the `pg_dump` and `pg_restore` client tools; install them or set `PG_DUMP`/`PG_RESTORE` to their paths. Attachment archives are validated and staged before the database is replaced; an existing attachment directory is kept as `<dir>.pre-restore-*`.
+
+### In-app scheduled backups
+
+A Super Admin of a single-workspace installation sees **Settings → Database backups**. Multi-workspace installations require the operator to list backup administrators in `INSTANCE_ADMIN_EMAILS`; this prevents one tenant's Super Admin from downloading every tenant's database.
+
+The policy supports independent daily, weekly and monthly runs, retention counts, optional AES-256-GCM encryption (`BACKUP_ENCRYPTION_KEY`), and a second copy to `BACKUP_REMOTE_DIR` (mount an offsite/remote directory there). Every backup is verified with `restore-db.ts --verify-only`, and verification also runs on demand from the history. The scheduler uses a database lease, so PostgreSQL replicas do not create duplicate runs. `BACKUP_SCHEDULER=off` disables it.
+
+The web app never replaces its own live database. **Restore** in the history shows the exact CLI command to run on the host after stopping the API. This keeps a restore from interrupting in-flight writes. Keep `BETTER_AUTH_SECRET`, `MAILBOX_ENCRYPTION_KEY`, and `BACKUP_ENCRYPTION_KEY` outside the backup; the database needs them to decrypt mail credentials and encrypted backup files.
 
 ### Security notes
 
 - Sessions are cookie-based; mutating API requests from an unexpected `Origin` are rejected.
 - Security headers are set on every response. A strict CSP is enabled when `NODE_ENV=production`.
 - New passwords must be at least 12 characters. Public reset endpoints are disabled; resets are issued by an admin from Settings → Users. The reset-link copy is encrypted at rest and survives an API restart.
-- Auth rate limits are enabled in Better Auth.
+- Auth rate limits are enabled in Better Auth, including a dedicated two-factor rate limit and account lockout after repeated failed challenges.
 - Every tenant query is workspace-scoped by the Prisma extension; add the same assertion to any raw SQL you introduce.
-- Admin-issued password reset links are stored encrypted at rest, expire after one hour, are replaced when a newer link is issued, and are cleared after a successful reset. Tokens are never written to the audit log, and an Admin cannot reset a Super Admin.
+- Invitation tokens are random, single-use and stored as SHA-256 hashes. The plaintext link is returned only once when the invitation is created. Pending invitations expire after seven days and cannot be duplicated for the same email.
+- Admin-issued password reset links are stored encrypted at rest, expire after one hour, are replaced when a newer link is issued, and are cleared after a successful reset. Tokens are never written to the audit log. Only a Super Admin can reset another administrator's password.
+- API keys are shown once, stored as SHA-256 digests, scoped to an explicit permission list and workspace, and rejected when expired, revoked, disabled or no longer covered by the owner's permissions. Rotating a key revokes the old key immediately. Do not put API keys in query strings or client-side code; send them as `Authorization: Bearer` headers.
 - Mailbox credentials and OAuth tokens are encrypted with AES-256-GCM under a versioned key id. To rotate `MAILBOX_ENCRYPTION_KEY`, set the new key plus `MAILBOX_ENCRYPTION_KEY_PREVIOUS` to the old one, run `bun run mailbox:rotate-keys --dry-run`, then run it for real and remove the previous key. Without a configured mailbox, email is still written to Settings → Email outbox and never delivered.
 - Mailbox hosts must resolve to public addresses unless `MAILBOX_ALLOW_PRIVATE_HOSTS=true`; this blocks SMTP/IMAP SSRF. The first sync imports the most recent 50 messages per folder, never deletes mail, and only marks messages read upstream when they were read in the CRM.
 - The attachment policy blocks executable extensions and magic bytes but is not a full antivirus engine. Put a real scanner in front of `scanAttachment` before accepting untrusted attachments at scale.

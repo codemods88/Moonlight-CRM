@@ -26,10 +26,12 @@ function applyWorkspacePreferences(user: AuthUser | null): void {
   applyBrand(user?.workspace?.brandColor ?? null);
 }
 
+type LoginResult = { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
+
 type AuthContextValue = {
   user: AuthUser | null;
   loading: boolean;
-  login: (email: string, password: string, rememberMe: boolean) => Promise<void>;
+  login: (email: string, password: string, rememberMe: boolean) => Promise<LoginResult>;
   signup: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -67,10 +69,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(
-    async (email: string, password: string, rememberMe: boolean) => {
-      await api.post("/auth/sign-in/email", { email, password, rememberMe });
+    async (email: string, password: string, rememberMe: boolean): Promise<LoginResult> => {
+      const result = await api.post<LoginResult>("/auth/sign-in/email", { email, password, rememberMe });
+      if (result?.twoFactorRedirect) return result;
       const data = await api.get<{ user: AuthUser }>("/me");
       setUser(data.user);
+      return result ?? {};
     },
     [],
   );

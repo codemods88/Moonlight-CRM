@@ -1,11 +1,32 @@
 import { Hono } from "hono";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { handleRouteError, isAdminRole, jsonError, requireAdmin, requireUser, requireWorkspace } from "../lib/http";
 import { audit } from "../services/recordWrite";
 import { requiredString, optionalString } from "../lib/validate";
+import {
+  effectivePermissions,
+  normalizeDataScope,
+  parsePermissionList,
+  serializePermissions,
+  type Permission,
+} from "../lib/permissions";
 
 const workspaces = new Hono();
+
+function inviteTokenHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function parseStringList(value: string | null | undefined): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 const DEFAULT_STAGES = [
   { name: "New", probability: 10, order: 1 },
@@ -43,7 +64,7 @@ function origin(c: { req: { header: (name: string) => string | undefined } }) {
 workspaces.get("/workspaces/invite/:token", async (c) => {
   try {
     const invite = await prismaUnscoped.workspaceInvite.findUnique({
-      where: { token: c.req.param("token") },
+      where: { token: inviteTokenHash(c.req.param("token")) },
       include: { workspace: { select: { name: true } } },
     });
     if (!invite || invite.acceptedAt || invite.expiresAt < new Date()) {
@@ -87,7 +108,9 @@ workspaces.post("/workspaces/accept", async (c) => {
     if (user.workspaceId) return jsonError(c, 409, "You already belong to a workspace.");
     const body = await c.req.json().catch(() => ({}));
     const token = requiredString(body.token, "Invitation", 200);
-    const invite = await prismaUnscoped.workspaceInvite.findUnique({ where: { token } });
+    const invite = await prismaUnscoped.workspaceInvite.findUnique({
+      where: { token: inviteTokenHash(token) },
+    });
     if (!invite || invite.acceptedAt || invite.expiresAt < new Date()) {
       return jsonError(c, 404, "This invitation is invalid or has expired.");
     }
@@ -96,10 +119,41 @@ workspaces.post("/workspaces/accept", async (c) => {
     }
     await prismaUnscoped.$transaction([
       prismaUnscoped.workspaceInvite.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } }),
-      prismaUnscoped.user.update({ where: { id: user.id }, data: { workspaceId: invite.workspaceId, role: invite.role } }),
+      prismaUnscoped.user.update({
+        where: { id: user.id },
+        data: {
+          workspaceId: invite.workspaceId,
+          role: invite.role,
+          permissions: invite.permissions,
+          dataScope: invite.dataScope,
+          teamId: invite.teamId,
+        },
+      }),
     ]);
     await runWithWorkspace(invite.workspaceId, async () => {
-      await audit(user.id, "workspace.joined", "workspace", invite.workspaceId, `Joined workspace via invitation (${user.email})`);
+      const mailboxIds = parseStringList(invite.mailboxIds);
+      if (mailboxIds.length) {
+        const mailboxes = await prisma.mailbox.findMany({
+          where: { id: { in: mailboxIds } },
+          select: { id: true },
+        });
+        if (mailboxes.length) {
+          await prisma.mailboxAccess.createMany({
+            data: mailboxes.map((mailbox) => ({
+              workspaceId: invite.workspaceId,
+              mailboxId: mailbox.id,
+              userId: user.id,
+              accessLevel: "view",
+              grantedById: invite.invitedById,
+            })),
+          }).catch(() => undefined);
+        }
+      }
+      await audit(user.id, "workspace.joined", "workspace", invite.workspaceId, `Joined workspace via invitation (${user.email})`, {
+        role: invite.role,
+        dataScope: invite.dataScope,
+        mailboxIds,
+      });
     });
     return c.json({ ok: true, workspaceId: invite.workspaceId });
   } catch (error) {
@@ -113,8 +167,25 @@ workspaces.get("/workspaces/invites", async (c) => {
     const invites = await prisma.workspaceInvite.findMany({
       where: { acceptedAt: null },
       orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        permissions: true,
+        dataScope: true,
+        teamId: true,
+        mailboxIds: true,
+        expiresAt: true,
+        createdAt: true,
+      },
     });
-    return c.json({ invites });
+    return c.json({
+      invites: invites.map((invite) => ({
+        ...invite,
+        permissions: parsePermissionList(invite.permissions) ?? [],
+        mailboxIds: parseStringList(invite.mailboxIds),
+      })),
+    });
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -129,19 +200,85 @@ workspaces.post("/workspaces/invites", async (c) => {
     const role = optionalString(body.role, "Role", 20) ?? "member";
     if (!["member", "admin"].includes(role)) return jsonError(c, 400, "Choose a valid role.");
     if (role === "admin" && !isAdminRole(user.role)) return jsonError(c, 403, "Only an admin can invite another admin.");
+
+    const actorPermissions = effectivePermissions(user);
+    const requestedPermissions: Permission[] | null = Array.isArray(body.permissions)
+      ? (body.permissions as unknown[]).filter(
+          (item: unknown): item is Permission => typeof item === "string",
+        )
+      : null;
+    const permissions = requestedPermissions
+      ? requestedPermissions.filter((permission: Permission) => actorPermissions.has(permission))
+      : null;
+    const dataScope = normalizeDataScope(body.dataScope);
+    if (!isAdminRole(user.role) && dataScope !== "own" && dataScope !== "team") {
+      return jsonError(c, 403, "Only an admin can invite a workspace-wide user.");
+    }
+    const teamId =
+      body.teamId === undefined || body.teamId === null || body.teamId === ""
+        ? null
+        : String(body.teamId);
+    if (teamId) {
+      const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true } });
+      if (!team) return jsonError(c, 400, "That team could not be found.");
+    }
+    const mailboxIds: string[] = Array.isArray(body.mailboxIds)
+      ? [...new Set((body.mailboxIds as unknown[]).filter((item: unknown): item is string => typeof item === "string"))]
+      : [];
+    if (mailboxIds.length) {
+      const count = await prisma.mailbox.count({ where: { id: { in: mailboxIds } } });
+      if (count !== mailboxIds.length) return jsonError(c, 400, "One or more mailboxes could not be found.");
+    }
+
+    const existing = await prisma.workspaceInvite.findFirst({
+      where: { email, acceptedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (existing) return jsonError(c, 409, "A pending invitation already exists for that email.");
+
     const token = randomUUID().replace(/-/g, "");
     const invite = await prisma.workspaceInvite.create({
       data: {
         workspaceId: user.workspaceId!,
         email,
         role,
-        token,
+        token: inviteTokenHash(token),
+        permissions: permissions ? serializePermissions(permissions) : null,
+        dataScope,
+        teamId,
+        mailboxIds: mailboxIds.length ? JSON.stringify(mailboxIds) : null,
         invitedById: user.id,
         expiresAt: new Date(Date.now() + 7 * 86400000),
       },
     });
-    await audit(user.id, "workspace.invited", "user", null, `Invited ${email} as ${role}`, { email, role });
-    return c.json({ invite, url: `${origin(c)}/signup?invite=${token}` }, 201);
+    await audit(user.id, "workspace.invited", "user", null, `Invited ${email} as ${role}`, {
+      email,
+      role,
+      dataScope,
+      permissions: permissions ?? "role defaults",
+      teamId,
+      mailboxIds,
+    });
+    return c.json(
+      {
+        invite: {
+          id: invite.id,
+          email: invite.email,
+          role: invite.role,
+          permissions: permissions ?? [],
+          dataScope: invite.dataScope,
+          teamId: invite.teamId,
+          mailboxIds,
+          expiresAt: invite.expiresAt,
+          createdAt: invite.createdAt,
+          // Returned only once, at creation time. The database stores a hash.
+          token,
+        },
+        token,
+        url: `${origin(c)}/signup?invite=${token}`,
+      },
+      201,
+    );
   } catch (error) {
     return handleRouteError(c, error);
   }

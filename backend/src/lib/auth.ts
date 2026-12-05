@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { betterAuth, APIError } from "better-auth";
+import { twoFactor } from "better-auth/plugins";
 import { hashPassword } from "better-auth/crypto";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import "./env";
@@ -188,6 +189,13 @@ export const auth = betterAuth({
       teamId: { type: "string", required: false, input: false },
     },
   },
+  plugins: [
+    twoFactor({
+      issuer: "Moonlight CRM",
+      skipVerificationOnEnable: false,
+      accountLockout: { enabled: true, maxFailedAttempts: 10, durationSeconds: 900 },
+    }),
+  ],
   databaseHooks: {
     user: {
       create: {

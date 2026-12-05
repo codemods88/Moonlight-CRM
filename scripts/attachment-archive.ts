@@ -24,6 +24,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 export type AttachmentManifestEntry = {
@@ -338,7 +339,22 @@ export function discardPreparedRestore(prepared: PreparedAttachmentRestore): voi
 
 /** Sibling archive name used by backup and auto-discovered by restore. */
 export function attachmentsArchiveFor(databaseBackup: string): string {
-  const match = /\.(db|dump)$/i.exec(databaseBackup);
-  if (!match) return `${databaseBackup}-attachments.tar.gz`;
-  return `${databaseBackup.slice(0, -match[0].length)}-attachments.tar.gz`;
+  const plain = databaseBackup.replace(/\.enc$/i, "");
+  const match = /\.(db|dump)$/i.exec(plain);
+  if (!match) return `${plain}-attachments.tar.gz`;
+  return `${plain.slice(0, -match[0].length)}-attachments.tar.gz`;
+}
+
+/** Validates an attachment archive without installing it. */
+export function verifyAttachmentsArchive(archive: string): { fileCount: number; totalBytes: number } {
+  const stage = mkdtempSync(join(tmpdir(), "moonlight-attachments-verify-"));
+  try {
+    validateArchiveEntries(archive);
+    runTar(["-xzf", archive, "-C", stage, "--no-same-owner", "--no-same-permissions"]);
+    const manifest = readManifest(stage);
+    verifyExtracted(stage, manifest);
+    return { fileCount: manifest.fileCount, totalBytes: manifest.totalBytes };
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
 }

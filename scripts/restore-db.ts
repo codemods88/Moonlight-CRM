@@ -14,6 +14,11 @@
  *   bun scripts/restore-db.ts backups/moonlight-<stamp>.dump --database postgresql://... --force
  *   bun scripts/restore-db.ts backups/moonlight-<stamp>.db --database file:/data/moonlight.db --force
  *   bun scripts/restore-db.ts backups/moonlight-<stamp>.db --attachments-dir /data/attachments --force
+ *   bun scripts/restore-db.ts backups/moonlight-<stamp>.db.enc --verify-only
+ *
+ * Encrypted backups are detected by their header and need the same
+ * BACKUP_ENCRYPTION_KEY that created them. --verify-only validates the
+ * database and sibling attachment archive without changing live data.
  */
 import { Database } from "bun:sqlite";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
@@ -23,8 +28,10 @@ import {
   discardPreparedRestore,
   installAttachments,
   prepareAttachmentsRestore,
+  verifyAttachmentsArchive,
   type PreparedAttachmentRestore,
 } from "./attachment-archive";
+import { decryptBackupToTemporary, isEncryptedBackup } from "./backup-crypto";
 import { loadBackendEnv } from "./load-env";
 
 loadBackendEnv();
@@ -41,23 +48,29 @@ type Options = {
   attachmentsDir?: string;
   skipAttachments: boolean;
   force: boolean;
+  verifyOnly: boolean;
 };
 
 function usage(): never {
   console.error(
     "Usage: bun scripts/restore-db.ts <backup-file> [--database <path-or-url>] " +
-      "[--attachments <archive>] [--attachments-dir <dir>] [--skip-attachments] --force",
+      "[--attachments <archive>] [--attachments-dir <dir>] [--skip-attachments] " +
+      "[--verify-only] --force",
   );
   process.exit(1);
 }
 
 function parseOptions(argv: string[]): Options {
-  const options: Options = { force: false, skipAttachments: false };
+  const options: Options = { force: false, skipAttachments: false, verifyOnly: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") usage();
     if (arg === "--force") {
       options.force = true;
+      continue;
+    }
+    if (arg === "--verify-only") {
+      options.verifyOnly = true;
       continue;
     }
     if (arg === "--skip-attachments") {
@@ -194,8 +207,7 @@ function restoreSqlite(source: string, database: string): void {
   if (existsSync(safety)) console.log(`[restore] previous database saved at ${safety}`);
 }
 
-async function restorePostgres(source: string, database: string): Promise<void> {
-  const pgDump = binary("PG_DUMP", "pg_dump");
+async function validatePostgresBackup(source: string): Promise<void> {
   const pgRestore = binary("PG_RESTORE", "pg_restore");
   const list = Bun.spawn({
     cmd: [pgRestore, "--list", source],
@@ -211,6 +223,12 @@ async function restorePostgres(source: string, database: string): Promise<void> 
       }`,
     );
   }
+}
+
+async function restorePostgres(source: string, database: string): Promise<void> {
+  const pgDump = binary("PG_DUMP", "pg_dump");
+  const pgRestore = binary("PG_RESTORE", "pg_restore");
+  await validatePostgresBackup(source);
 
   // Snapshot the current database before pg_restore --clean removes objects.
   const safety = join(
@@ -265,19 +283,41 @@ async function restorePostgres(source: string, database: string): Promise<void> 
 
 const options = parseOptions(Bun.argv.slice(2));
 if (!options.source) usage();
-const source = resolve(process.cwd(), options.source);
+const originalSource = resolve(process.cwd(), options.source);
 const database = configuredDatabase(options.database);
 const provider = providerFor(database);
+const temporaryDirectories = new Set<string>();
 
-if (!existsSync(source)) {
-  console.error(`[restore] backup not found at ${source}`);
+function cleanupTemporary(): void {
+  for (const directory of temporaryDirectories) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  temporaryDirectories.clear();
+}
+
+async function materialize(path: string): Promise<string> {
+  if (!isEncryptedBackup(path)) return path;
+  const decrypted = await decryptBackupToTemporary(path);
+  temporaryDirectories.add(dirname(decrypted));
+  return decrypted;
+}
+
+function siblingArchives(backup: string): string[] {
+  const plain = attachmentsArchiveFor(backup);
+  return backup.toLowerCase().endsWith(".enc")
+    ? [`${plain}.enc`, plain]
+    : [plain, `${plain}.enc`];
+}
+
+if (!existsSync(originalSource)) {
+  console.error(`[restore] backup not found at ${originalSource}`);
   process.exit(1);
 }
-if (statSync(source).size === 0) {
-  console.error(`[restore] backup is empty: ${source}`);
+if (statSync(originalSource).size === 0) {
+  console.error(`[restore] backup is empty: ${originalSource}`);
   process.exit(1);
 }
-if (!options.force) {
+if (!options.force && !options.verifyOnly) {
   console.error("[restore] refusing to overwrite live data without --force");
   process.exit(1);
 }
@@ -286,17 +326,58 @@ if (options.attachments && options.skipAttachments) {
   process.exit(1);
 }
 
+let source: string;
+try {
+  source = await materialize(originalSource);
+} catch (error) {
+  console.error(`[restore] ${error instanceof Error ? error.message : String(error)}`);
+  cleanupTemporary();
+  process.exit(1);
+}
+
 let attachmentsArchive: string | null = null;
 if (!options.skipAttachments) {
   if (options.attachments) {
-    attachmentsArchive = resolve(process.cwd(), options.attachments);
-    if (!existsSync(attachmentsArchive)) {
-      console.error(`[restore] attachment archive not found at ${attachmentsArchive}`);
+    const explicit = resolve(process.cwd(), options.attachments);
+    if (!existsSync(explicit)) {
+      console.error(`[restore] attachment archive not found at ${explicit}`);
+      cleanupTemporary();
       process.exit(1);
     }
+    attachmentsArchive = explicit;
   } else {
-    const sibling = attachmentsArchiveFor(source);
-    if (existsSync(sibling)) attachmentsArchive = sibling;
+    attachmentsArchive = siblingArchives(originalSource).find((candidate) => existsSync(candidate)) ?? null;
+  }
+}
+
+if (attachmentsArchive) {
+  try {
+    attachmentsArchive = await materialize(attachmentsArchive);
+  } catch (error) {
+    console.error(`[restore] ${error instanceof Error ? error.message : String(error)}`);
+    cleanupTemporary();
+    process.exit(1);
+  }
+}
+
+if (options.verifyOnly) {
+  try {
+    if (provider === "postgresql") {
+      await validatePostgresBackup(source);
+    } else {
+      validateSqliteBackup(source, sqlitePath(database));
+    }
+    if (attachmentsArchive) {
+      const result = verifyAttachmentsArchive(attachmentsArchive);
+      console.log(`[verify] attachments ok (${result.fileCount} files, ${result.totalBytes} bytes)`);
+    }
+    console.log(`[verify] ok ${basename(originalSource)}`);
+    cleanupTemporary();
+    process.exit(0);
+  } catch (error) {
+    console.error(`[verify] failed: ${error instanceof Error ? error.message : String(error)}`);
+    cleanupTemporary();
+    process.exit(1);
   }
 }
 
@@ -308,6 +389,7 @@ if (attachmentsArchive) {
       "[restore] an attachment archive was found; set MAILBOX_ATTACHMENT_DIR, " +
         "pass --attachments-dir <dir>, or use --skip-attachments",
     );
+    cleanupTemporary();
     process.exit(1);
   }
   try {
@@ -320,6 +402,7 @@ if (attachmentsArchive) {
     console.error(
       `[restore] attachment archive rejected: ${error instanceof Error ? error.message : String(error)}`,
     );
+    cleanupTemporary();
     process.exit(1);
   }
 }
@@ -333,6 +416,7 @@ try {
 } catch (error) {
   if (preparedAttachments) discardPreparedRestore(preparedAttachments);
   console.error(`[restore] failed: ${error instanceof Error ? error.message : String(error)}`);
+  cleanupTemporary();
   process.exit(1);
 }
 
@@ -354,3 +438,4 @@ if (preparedAttachments) {
     discardPreparedRestore(preparedAttachments);
   }
 }
+cleanupTemporary();

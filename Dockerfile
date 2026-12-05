@@ -14,10 +14,15 @@ ENV NODE_ENV=production
 ENV API_PORT=8787
 ENV DATABASE_PROVIDER=${DATABASE_PROVIDER}
 COPY --from=build /app /app
-RUN mkdir -p /data && chown -R bun:bun /data
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends postgresql-client \
+  && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /data/backups && chown -R bun:bun /data
 # SQLite is the local/default deployment. docker-compose.postgres.yml overrides
 # this with a PostgreSQL URL and builds with DATABASE_PROVIDER=postgresql.
 ENV DATABASE_URL=file:/data/moonlight.db
+# Scheduled backups must write to the persisted /data volume, not /app/backups.
+ENV BACKUP_DIR=/data/backups
 EXPOSE 8787
 USER bun
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=5 \

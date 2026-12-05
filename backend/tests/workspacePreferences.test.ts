@@ -43,15 +43,12 @@ beforeAll(async () => {
   superAdmin = await login(SUPER_ADMIN);
   const user = await prismaUnscoped.user.findUniqueOrThrow({ where: { id: superAdmin.userId } });
   await prismaUnscoped.workspace.update({ where: { id: user.workspaceId! }, data: DEFAULTS });
-  await apiJson(superAdmin, "/api/workspaces/invites", {
+  const createdInvite = await apiJson<{ invite: { token: string } }>(superAdmin, "/api/workspaces/invites", {
     method: "POST",
     json: { email: adminEmail, role: "admin" },
   });
   admin = await signup("Preferences Admin", adminEmail, adminPassword);
-  const invites = await apiJson<{ invites: { email: string; token: string }[] }>(superAdmin, "/api/workspaces/invites");
-  const invite = invites.invites.find((item) => item.email === adminEmail);
-  if (!invite) throw new Error("preferences admin invitation was not created");
-  await apiJson(admin, "/api/workspaces/accept", { method: "POST", json: { token: invite.token } });
+  await apiJson(admin, "/api/workspaces/accept", { method: "POST", json: { token: createdInvite.invite.token } });
 });
 
 afterAll(async () => {

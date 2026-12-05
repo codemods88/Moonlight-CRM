@@ -24,15 +24,12 @@ async function signup(name: string, email: string, password: string) {
 
 beforeAll(async () => {
   dana = await login(DANA);
-  await apiJson(dana, "/api/workspaces/invites", {
+  const created = await apiJson<{ invite: { token: string } }>(dana, "/api/workspaces/invites", {
     method: "POST",
     json: { email: memberEmail, role: "member" },
   });
   member = await signup("Settings QA", memberEmail, memberPassword);
-  const invite = await apiJson<{ invites: { email: string; token: string }[] }>(dana, "/api/workspaces/invites");
-  const pending = invite.invites.find((item) => item.email === memberEmail);
-  if (!pending) throw new Error("invite missing");
-  await apiJson(member, "/api/workspaces/accept", { method: "POST", json: { token: pending.token } });
+  await apiJson(member, "/api/workspaces/accept", { method: "POST", json: { token: created.invite.token } });
 });
 
 afterAll(async () => {

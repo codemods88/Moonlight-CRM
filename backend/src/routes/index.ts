@@ -15,6 +15,10 @@ import sequences from "./sequences";
 import templates from "./templates";
 import reports from "./reports";
 import settings from "./settings";
+import backups from "./backups";
+import apiKeys from "./apiKeys";
+import recordShares from "./recordShares";
+import openapi from "./openapi";
 import imports from "./imports";
 import account from "./account";
 import workspaces from "./workspaces";
@@ -27,7 +31,16 @@ import quarantine from "./quarantine";
 import mailboxExport from "./mailboxExport";
 import events from "./events";
 import unsubscribe from "./unsubscribe";
-import { getSessionUser, toSafeUser, type AppEnv } from "../lib/http";
+import { getSessionUser, HttpError, toSafeUser, type AppEnv } from "../lib/http";
+import { authenticateApiKey } from "../lib/apiKeys";
+import {
+  effectivePermissions,
+  isAdminRole,
+  requiredPermission,
+  requirePermission,
+  visibleOwnerIdsFor,
+} from "../lib/permissions";
+import { audit } from "../services/recordWrite";
 import { collectMetrics } from "../services/observability";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
@@ -35,9 +48,19 @@ import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
 const api = new Hono<AppEnv>();
 
 api.use("*", async (c, next) => {
-  const session = await getSessionUser(c);
-  c.set("sessionUser", session);
   const path = c.req.path.replace(/^\/api/, "") || "/";
+  const apiKey = path.startsWith("/auth") || path === "/health" || path === "/metrics"
+    ? null
+    : await authenticateApiKey(c.req.header("authorization"));
+  const session = apiKey
+    ? { user: apiKey.user, sessionId: "api-key" }
+    : await getSessionUser(c);
+  c.set("sessionUser", session);
+  c.set(
+    "apiKey",
+    apiKey ? { id: apiKey.keyId, scopes: apiKey.scopes, serviceAccountId: apiKey.serviceAccountId } : null,
+  );
+
   const allowedWithoutWorkspace =
     path === "/health" ||
     path === "/me" ||
@@ -47,20 +70,51 @@ api.use("*", async (c, next) => {
   if (session && !session.user.workspaceId && !allowedWithoutWorkspace) {
     return c.json({ error: "Create or join a workspace before using the CRM." }, 403);
   }
+
+  if (apiKey && path === "/settings") {
+    return c.json({ error: "API keys cannot read workspace administration settings." }, 403);
+  }
+
   if (session?.user.workspaceId) {
     const workspace = await prismaUnscoped.workspace.findUnique({
       where: { id: session.user.workspaceId },
-      select: { teamScoping: true },
+      select: { teamScoping: true, requireMfaForAdmins: true },
     });
-    let visibleOwnerIds: string[] | undefined;
+
+    if (
+      workspace?.requireMfaForAdmins &&
+      isAdminRole(session.user.role) &&
+      !session.user.twoFactorEnabled &&
+      !(path === "/settings" && c.req.method === "GET") &&
+      path !== "/me" &&
+      path !== "/health" &&
+      !path.startsWith("/account") &&
+      !path.startsWith("/workspaces")
+    ) {
+      return c.json(
+        { error: "Multi-factor authentication is required for administrators.", code: "MFA_REQUIRED" },
+        403,
+      );
+    }
+
+    const teamScoping = Boolean(workspace?.teamScoping);
+    const members = !isAdminRole(session.user.role)
+      ? await prismaUnscoped.user.findMany({
+          where: {
+            workspaceId: session.user.workspaceId,
+            teamId: session.user.teamId ?? session.user.id,
+          },
+          select: { id: true },
+        })
+      : [];
+    const visibleOwnerIds = visibleOwnerIdsFor(
+      session.user,
+      teamScoping,
+      members.map((member) => member.id),
+    );
+
     let accessibleMailboxIds: string[] | undefined;
-    if (workspace?.teamScoping && !["super_admin", "admin"].includes(session.user.role)) {
-      const members = await prismaUnscoped.user.findMany({
-        where: { workspaceId: session.user.workspaceId, teamId: session.user.teamId ?? session.user.id },
-        select: { id: true },
-      });
-      visibleOwnerIds = members.map((member) => member.id);
-      if (!visibleOwnerIds.length) visibleOwnerIds = [session.user.id];
+    if (!isAdminRole(session.user.role)) {
       const now = new Date();
       const [grants, teamGrants] = await Promise.all([
         prismaUnscoped.mailboxAccess.findMany({
@@ -82,12 +136,48 @@ api.use("*", async (c, next) => {
             })
           : Promise.resolve([]),
       ]);
-      const mailboxIds = [
-        ...new Set([...grants, ...teamGrants].map((grant) => grant.mailboxId)),
-      ];
-      if (mailboxIds.length) accessibleMailboxIds = mailboxIds;
+      accessibleMailboxIds = [...new Set([...grants, ...teamGrants].map((grant) => grant.mailboxId))];
     }
-    return runWithWorkspace(session.user.workspaceId, next, { visibleOwnerIds, accessibleMailboxIds });
+
+    const sharedReadIds: Record<string, string[]> = {};
+    const sharedWriteIds: Record<string, string[]> = {};
+    if (!isAdminRole(session.user.role) && visibleOwnerIds) {
+      const shares = await prismaUnscoped.recordShare.findMany({
+        where: {
+          workspaceId: session.user.workspaceId,
+          OR: [{ userId: session.user.id }, ...(session.user.teamId ? [{ teamId: session.user.teamId }] : [])],
+        },
+        select: { resourceType: true, resourceId: true, level: true },
+      });
+      for (const share of shares) {
+        (sharedReadIds[share.resourceType] ??= []).push(share.resourceId);
+        if (share.level === "write") (sharedWriteIds[share.resourceType] ??= []).push(share.resourceId);
+      }
+    }
+
+    return runWithWorkspace(
+      session.user.workspaceId,
+      async () => {
+        const permission = requiredPermission(c.req.method, path);
+        try {
+          if (permission) await requirePermission(c, permission);
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 403) {
+            await audit(
+              session.user.id,
+              "access.denied",
+              "permission",
+              null,
+              `Denied ${c.req.method} ${path}`,
+              { permission: permission ?? null, apiKey: apiKey?.keyId ?? null },
+            ).catch(() => undefined);
+          }
+          throw error;
+        }
+        await next();
+      },
+      { visibleOwnerIds, accessibleMailboxIds, sharedReadIds, sharedWriteIds },
+    );
   }
   return next();
 });
@@ -153,6 +243,12 @@ api.get("/me", async (c) => {
       ...toSafeUser(session.user),
       team,
       workspace,
+      permissions: [...effectivePermissions(session.user)],
+      mfaRequired: Boolean(
+        workspace?.requireMfaForAdmins &&
+          isAdminRole(session.user.role) &&
+          !session.user.twoFactorEnabled,
+      ),
     },
   });
 });
@@ -182,6 +278,10 @@ api.route("/", sequences);
 api.route("/", templates);
 api.route("/", reports);
 api.route("/", settings);
+api.route("/", backups);
+api.route("/", apiKeys);
+api.route("/", recordShares);
+api.route("/", openapi);
 api.route("/", imports);
 api.route("/", account);
 

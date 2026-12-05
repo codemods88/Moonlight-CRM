@@ -6,7 +6,13 @@ export const prismaUnscoped = new PrismaClient({
   log: process.env.PRISMA_DEBUG ? ["query", "warn", "error"] : ["warn", "error"],
 });
 
-type WorkspaceStore = { workspaceId: string; visibleOwnerIds?: string[]; accessibleMailboxIds?: string[] };
+type WorkspaceStore = {
+  workspaceId: string;
+  visibleOwnerIds?: string[];
+  accessibleMailboxIds?: string[];
+  sharedReadIds?: Record<string, string[]>;
+  sharedWriteIds?: Record<string, string[]>;
+};
 
 export const workspaceContext = new AsyncLocalStorage<WorkspaceStore>();
 
@@ -14,7 +20,12 @@ export const workspaceContext = new AsyncLocalStorage<WorkspaceStore>();
 export function runWithWorkspace<T>(
   workspaceId: string,
   callback: () => T,
-  scope?: { visibleOwnerIds?: string[]; accessibleMailboxIds?: string[] },
+  scope?: {
+    visibleOwnerIds?: string[];
+    accessibleMailboxIds?: string[];
+    sharedReadIds?: Record<string, string[]>;
+    sharedWriteIds?: Record<string, string[]>;
+  },
 ): T {
   return workspaceContext.run({ workspaceId, ...scope }, callback);
 }
@@ -54,6 +65,9 @@ const TENANT_MODELS = new Set([
   "MailboxAccess",
   "MailboxAttachment",
   "SequenceRun",
+  "ApiKey",
+  "ServiceAccount",
+  "RecordShare",
 ]);
 
 const READ_OPERATIONS = new Set([
@@ -103,6 +117,13 @@ const WHERE_OPERATIONS = new Set([
 // WhereUniqueInput supports non-unique filters).
 const UNIQUE_WHERE_OPERATIONS = new Set(["findUnique", "findUniqueOrThrow", "update", "delete"]);
 
+const SHARE_RESOURCE: Record<string, string> = {
+  Contact: "contact",
+  Company: "company",
+  Deal: "deal",
+  Ticket: "ticket",
+};
+
 function scopedArgs(
   operation: string,
   input: unknown,
@@ -110,12 +131,18 @@ function scopedArgs(
   model: string,
   visibleOwnerIds?: string[],
   accessibleMailboxIds?: string[],
+  sharedReadIds?: Record<string, string[]>,
+  sharedWriteIds?: Record<string, string[]>,
 ) {
   const args = (input && typeof input === "object" ? { ...(input as Record<string, unknown>) } : {}) as Record<string, any>;
   const ownerField = OWNER_FIELD[model];
-  const restrict = (current: unknown) => {
+  const shareResource = SHARE_RESOURCE[model];
+  const sharedFor = (write: boolean) =>
+    shareResource ? (write ? sharedWriteIds?.[shareResource] : sharedReadIds?.[shareResource]) : undefined;
+  const restrict = (current: unknown, write = false) => {
     if (!visibleOwnerIds || !ownerField) return current;
     const ownerScope = { [ownerField]: { in: visibleOwnerIds } };
+    const shared = sharedFor(write);
     // Mailbox access is explicit: a shared mailbox should not disappear from
     // the inbox just because its conversations are unassigned or owned by
     // another team. Team scoping still applies to non-mailbox conversations.
@@ -124,17 +151,26 @@ function scopedArgs(
         AND: [current ?? {}, { OR: [ownerScope, { mailboxId: { in: accessibleMailboxIds } }] }],
       };
     }
+    if (shared?.length) {
+      return { AND: [current ?? {}, { OR: [ownerScope, { id: { in: shared } }] }] };
+    }
     return { AND: [current ?? {}, ownerScope] };
   };
 
   if (UNIQUE_WHERE_OPERATIONS.has(operation)) {
     const where = { ...(args.where ?? {}), workspaceId };
+    const shared = sharedFor(operation === "update" || operation === "delete");
     if (!visibleOwnerIds || !ownerField) {
       args.where = where;
     } else if (model === "Conversation" && accessibleMailboxIds?.length) {
       args.where = {
         ...where,
         OR: [{ [ownerField]: { in: visibleOwnerIds } }, { mailboxId: { in: accessibleMailboxIds } }],
+      };
+    } else if (shared?.length) {
+      args.where = {
+        ...where,
+        OR: [{ [ownerField]: { in: visibleOwnerIds } }, { id: { in: shared } }],
       };
     } else {
       args.where = { ...where, [ownerField]: { in: visibleOwnerIds } };
@@ -161,7 +197,10 @@ function scopedArgs(
     return args;
   }
   if (WHERE_OPERATIONS.has(operation)) {
-    args.where = restrict({ ...(args.where ?? {}), workspaceId });
+    args.where = restrict(
+      { ...(args.where ?? {}), workspaceId },
+      operation === "update" || operation === "updateMany" || operation === "delete" || operation === "deleteMany",
+    );
     return args;
   }
   return args;
@@ -188,6 +227,8 @@ export const prisma = prismaUnscoped.$extends({
           model,
           store?.visibleOwnerIds,
           store?.accessibleMailboxIds,
+          store?.sharedReadIds,
+          store?.sharedWriteIds,
         ) as typeof args,
       );
     },

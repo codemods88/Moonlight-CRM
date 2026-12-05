@@ -15,6 +15,7 @@ export type WorkspacePreferences = {
   notifyTaskDue: boolean;
   notifyInbox: boolean;
   mailboxSendMode: "approval" | "automatic";
+  requireMfaForAdmins?: boolean;
 };
 
 export type AuthUser = {
@@ -25,6 +26,10 @@ export type AuthUser = {
   role: string;
   jobTitle: string | null;
   teamId: string | null;
+  permissions?: string[];
+  dataScope?: string;
+  twoFactorEnabled?: boolean;
+  mfaRequired?: boolean;
   team?: { id: string; name: string } | null;
   workspace?: ({ id: string; name: string; slug: string } & WorkspacePreferences) | null;
 };

@@ -33,6 +33,7 @@ model Workspace {
   mailboxDefaultAccessLevel String @default("none")
   mailboxRetentionDays  Int?
   mailboxDlpRules       String?
+  requireMfaForAdmins   Boolean @default(false)
   createdAt   DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -69,6 +70,9 @@ model Workspace {
   suppressions  EmailSuppression[]
   sequenceRuns  SequenceRun[]
   realtimeEvents RealtimeEvent[]
+  apiKeys        ApiKey[]
+  serviceAccounts ServiceAccount[]
+  recordShares   RecordShare[]
 }
 
 model WorkspaceInvite {
@@ -77,6 +81,10 @@ model WorkspaceInvite {
   email        String
   role         String    @default("member")
   token        String    @unique
+  permissions  String?
+  dataScope    String    @default("workspace")
+  teamId       String?
+  mailboxIds   String?
   invitedById  String?
   expiresAt    DateTime
   acceptedAt   DateTime?
@@ -103,6 +111,9 @@ model User {
   jobTitle      String?
   teamId        String?
   emailSignature String?
+  permissions   String?
+  dataScope     String    @default("workspace")
+  twoFactorEnabled Boolean @default(false)
 
   lastActiveAt  DateTime?
   disabledAt    DateTime?
@@ -133,6 +144,10 @@ model User {
   savedViews    SavedView[]
   comments      ActivityComment[]
   mailboxAccess MailboxAccess[]
+  twoFactor     TwoFactor?
+  apiKeys       ApiKey[]         @relation("ApiKeyOwner")
+  createdApiKeys ApiKey[]        @relation("ApiKeyCreator")
+  serviceAccounts ServiceAccount[] @relation("ServiceAccountCreator")
 
   @@index([teamId])
 
@@ -184,6 +199,22 @@ model Verification {
   updatedAt  DateTime @updatedAt
 
   @@index([identifier])
+}
+
+model TwoFactor {
+  id                      String    @id @default(cuid())
+  userId                  String    @unique
+  secret                  String
+  backupCodes             String
+  verified                Boolean   @default(true)
+  failedVerificationCount Int       @default(0)
+  lockedUntil             DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("twoFactor")
 }
 
 model PasswordResetLink {
@@ -1222,6 +1253,65 @@ model EmailSuppression {
   @@index([workspaceId, reason])
 }
 
+model ServiceAccount {
+  id          String    @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  disabledAt  DateTime?
+  createdById String?
+  createdBy   User?     @relation("ServiceAccountCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  apiKeys     ApiKey[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+
+model ApiKey {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name             String
+  prefix           String    @unique
+  secretHash       String
+  scopes           String
+  userId           String?
+  user             User?     @relation("ApiKeyOwner", fields: [userId], references: [id], onDelete: Cascade)
+  serviceAccountId String?
+  serviceAccount   ServiceAccount? @relation(fields: [serviceAccountId], references: [id], onDelete: Cascade)
+  createdById      String?
+  createdBy        User?     @relation("ApiKeyCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  expiresAt        DateTime?
+  lastUsedAt       DateTime?
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  @@index([workspaceId, revokedAt])
+  @@index([userId])
+  @@index([serviceAccountId])
+}
+
+model RecordShare {
+  id           String   @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  resourceType String
+  resourceId   String
+  userId       String?
+  teamId       String?
+  level        String   @default("read")
+  createdById  String?
+  createdAt    DateTime @default(now())
+
+  @@unique([resourceType, resourceId, userId, teamId])
+  @@index([workspaceId, resourceType, resourceId])
+  @@index([userId])
+  @@index([teamId])
+}
+
 model JobLease {
   name      String   @id
   ownerId   String
@@ -1229,6 +1319,56 @@ model JobLease {
   updatedAt DateTime @updatedAt
 
   @@index([expiresAt])
+}
+
+// Instance-wide backup policy and history. These are deliberately not
+// workspace-scoped: a database backup contains every workspace.
+model BackupPolicy {
+  id                String   @id @default("instance")
+  enabled           Boolean  @default(false)
+  timezone          String   @default("UTC")
+  dailyEnabled      Boolean  @default(true)
+  dailyHour         Int      @default(2)
+  dailyRetention    Int      @default(30)
+  weeklyEnabled     Boolean  @default(true)
+  weeklyDay         Int      @default(0)
+  weeklyRetention   Int      @default(12)
+  monthlyEnabled    Boolean  @default(true)
+  monthlyDay        Int      @default(1)
+  monthlyRetention  Int      @default(12)
+  copyToRemote      Boolean  @default(false)
+  encrypt           Boolean  @default(false)
+  lastDailyAt       DateTime?
+  lastWeeklyAt      DateTime?
+  lastMonthlyAt     DateTime?
+  lastSuccessAt     DateTime?
+  lastError         String?
+  updatedAt         DateTime @updatedAt
+}
+
+model BackupRun {
+  id                     String    @id @default(cuid())
+  trigger                String
+  status                 String    @default("running")
+  filename               String?
+  path                   String?
+  attachmentsPath        String?
+  remotePath             String?
+  remoteAttachmentsPath  String?
+  sizeBytes              Int?
+  sha256                 String?
+  attachmentsIncluded    Boolean   @default(false)
+  encrypted              Boolean   @default(false)
+  verifiedAt             DateTime?
+  verificationError      String?
+  error                  String?
+  createdById            String?
+  startedAt              DateTime  @default(now())
+  completedAt            DateTime?
+  prunedAt               DateTime?
+
+  @@index([startedAt])
+  @@index([trigger, startedAt])
 }
 
 model RealtimeEvent {

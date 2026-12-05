@@ -76,8 +76,8 @@ account.post("/account/reset-link/:id", async (c) => {
     const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
     if (!target) return jsonError(c, 404, "That user could not be found.");
     if (target.disabledAt) return jsonError(c, 400, "This account is suspended. Re-enable it before issuing a reset link.");
-    if (target.role === "super_admin" && actor.role !== "super_admin") {
-      return jsonError(c, 403, "Only a Super Admin can issue a reset link for another Super Admin.");
+    if (target.role !== "member" && actor.role !== "super_admin") {
+      return jsonError(c, 403, "Only a Super Admin can issue a reset link for an administrator.");
     }
 
     const origin = appOrigin();
@@ -146,6 +146,8 @@ account.delete("/account", async (c) => {
 
     await prisma.$transaction(async (tx) => {
       await transferOwnedRecords(tx, user.id, fallback.id);
+      await tx.apiKey.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.serviceAccount.deleteMany({ where: { createdById: user.id } });
       await tx.notification.deleteMany({ where: { userId: user.id } });
       await tx.session.deleteMany({ where: { userId: user.id } });
       await tx.account.deleteMany({ where: { userId: user.id } });

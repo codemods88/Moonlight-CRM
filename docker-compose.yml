@@ -10,6 +10,11 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
       DATABASE_PROVIDER: sqlite
       DATABASE_URL: file:/data/moonlight.db
+      BACKUP_DIR: /data/backups
+      BACKUP_SCHEDULER: ${BACKUP_SCHEDULER:-on}
+      BACKUP_REMOTE_DIR: ${BACKUP_REMOTE_DIR:-}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
+      INSTANCE_ADMIN_EMAILS: ${INSTANCE_ADMIN_EMAILS:-}
     volumes:
       - moonlight-data:/data
     healthcheck:

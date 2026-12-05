@@ -2,9 +2,20 @@ import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma, prismaUnscoped } from "../lib/prisma";
 import { handleRouteError, HttpError, isAdminRole, jsonError, requireAdmin, requireWorkspace } from "../lib/http";
+import {
+  effectivePermissions,
+  hasPermission,
+  isValidDataScope,
+  parsePermissionList,
+  PERMISSIONS,
+  PERMISSION_KEYS,
+  serializePermissions,
+  type Permission,
+} from "../lib/permissions";
 import { audit } from "../services/recordWrite";
 import { optionalString, requiredString } from "../lib/validate";
 import { csvResponse, toCsv } from "../lib/csv";
+import { canManageInstanceBackups } from "../services/instanceBackups";
 import {
   getWorkspaceSettings,
   isWorkspaceCurrency,
@@ -99,8 +110,13 @@ settings.get("/settings", async (c) => {
       prisma.ticket.count({ where: { deletedAt: null } }),
       getWorkspaceSettings(workspaceId),
     ]);
-    const canManage = isAdminRole(viewer.role);
-    const auditLogs = canManage
+    const canManage = hasPermission(viewer, "users.manage");
+    const canInvite = hasPermission(viewer, "users.invite");
+    const canManageSettings = hasPermission(viewer, "settings.manage");
+    const canAudit = hasPermission(viewer, "audit.read");
+    const canManageApiKeys = hasPermission(viewer, "api_keys.manage");
+    const canManageBackups = await canManageInstanceBackups(viewer.role, viewer.email);
+    const auditLogs = canAudit
       ? await prisma.auditLog.findMany({
           orderBy: { createdAt: "desc" },
           take: 20,
@@ -118,12 +134,22 @@ settings.get("/settings", async (c) => {
         team: user.team,
         lastActiveAt: user.lastActiveAt,
         disabledAt: user.disabledAt,
+        permissions: parsePermissionList(user.permissions),
+        effectivePermissions: [...effectivePermissions(user)],
+        dataScope: user.dataScope,
+        twoFactorEnabled: user.twoFactorEnabled,
       })),
       teams,
       pipelines,
       counts: { contacts, companies, deals, tickets },
       auditLogs,
       canManage,
+      canInvite,
+      canManageSettings,
+      canAudit,
+      canManageApiKeys,
+      canManageBackups,
+      permissionCatalog: PERMISSIONS,
       workspace,
     });
   } catch (error) {
@@ -282,24 +308,75 @@ settings.delete("/settings/teams/:id", async (c) => {
 
 settings.patch("/settings/users/:id", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor } = await requireWorkspace(c);
     const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
-    if (!target) return jsonError(c, 404, "That user could not be found.");
+    if (!target || target.workspaceId !== actor.workspaceId) {
+      return jsonError(c, 404, "That user could not be found.");
+    }
+
+    const actorIsSuper = actor.role === "super_admin";
+    const actorIsAdmin = isAdminRole(actor.role);
+    if (target.role === "super_admin" && !actorIsSuper) {
+      return jsonError(c, 403, "Only a Super Admin can change another Super Admin.");
+    }
+
     const body = await c.req.json().catch(() => ({}));
-    const data: { role?: string; jobTitle?: string | null; teamId?: string | null; disabledAt?: Date | null } = {};
+    const data: {
+      role?: string;
+      jobTitle?: string | null;
+      teamId?: string | null;
+      disabledAt?: Date | null;
+      permissions?: string | null;
+      dataScope?: string;
+    } = {};
 
     if (body.role !== undefined) {
+      if (!actorIsAdmin) return jsonError(c, 403, "Only an admin can change roles.");
       const role = requiredString(body.role, "Role", 40);
       if (!["super_admin", "admin", "member"].includes(role)) return jsonError(c, 400, "Choose a valid role.");
-      if (role === "super_admin" && actor.role !== "super_admin") {
+      if (role === "super_admin" && !actorIsSuper) {
         return jsonError(c, 403, "Only a Super Admin can grant Super Admin access.");
       }
+      if (target.id === actor.id && role !== target.role) {
+        return jsonError(c, 400, "You cannot change your own role.");
+      }
       if (target.role === "super_admin" && role !== "super_admin") {
-        const admins = await prisma.user.count({ where: { role: "super_admin" } });
-        if (admins <= 1) return jsonError(c, 400, "At least one Super Admin must remain.");
+        const activeRemaining = await prisma.user.count({
+          where: { workspaceId: actor.workspaceId, role: "super_admin", disabledAt: null, id: { not: target.id } },
+        });
+        if (activeRemaining < 1) return jsonError(c, 400, "At least one active Super Admin must remain.");
       }
       data.role = role;
     }
+
+    if (body.permissions !== undefined) {
+      if (body.permissions === null) {
+        data.permissions = null;
+      } else {
+        if (!Array.isArray(body.permissions)) return jsonError(c, 400, "Permissions must be a list.");
+        const requested = (body.permissions as unknown[]).filter(
+          (item: unknown): item is Permission =>
+            typeof item === "string" && PERMISSION_KEYS.includes(item as Permission),
+        );
+        const invalid = (body.permissions as unknown[]).find(
+          (item: unknown) => typeof item !== "string" || !PERMISSION_KEYS.includes(item as Permission),
+        );
+        if (invalid) return jsonError(c, 400, `Unknown permission: ${String(invalid)}`);
+        const actorPermissions = effectivePermissions(actor);
+        const escalated = requested.find((item: Permission) => !actorPermissions.has(item));
+        if (escalated) return jsonError(c, 403, `You cannot grant the ${escalated} permission.`);
+        data.permissions = serializePermissions(requested as Permission[]);
+      }
+    }
+
+    if (body.dataScope !== undefined) {
+      if (!isValidDataScope(body.dataScope)) return jsonError(c, 400, "Choose workspace, team or own record access.");
+      if (!actorIsAdmin && body.dataScope === "workspace") {
+        return jsonError(c, 403, "Only an admin can grant workspace-wide record access.");
+      }
+      data.dataScope = body.dataScope;
+    }
+
     if (body.jobTitle !== undefined) data.jobTitle = optionalString(body.jobTitle, "Job title", 120);
     if (body.teamId !== undefined) {
       if (body.teamId === null || body.teamId === "") {
@@ -314,10 +391,10 @@ settings.patch("/settings/users/:id", async (c) => {
       const disabled = Boolean(body.disabled);
       if (disabled && target.id === actor.id) return jsonError(c, 400, "You cannot suspend your own account.");
       if (disabled && target.role === "super_admin") {
-        const activeAdmins = await prisma.user.count({
-          where: { role: "super_admin", disabledAt: null },
+        const activeRemaining = await prisma.user.count({
+          where: { workspaceId: actor.workspaceId, role: "super_admin", disabledAt: null, id: { not: target.id } },
         });
-        if (activeAdmins <= 1) return jsonError(c, 400, "At least one active Super Admin must remain.");
+        if (activeRemaining < 1) return jsonError(c, 400, "At least one active Super Admin must remain.");
       }
       data.disabledAt = disabled ? new Date() : null;
     }
@@ -327,6 +404,8 @@ settings.patch("/settings/users/:id", async (c) => {
       jobTitle: target.jobTitle,
       teamId: target.teamId,
       disabledAt: target.disabledAt,
+      permissions: parsePermissionList(target.permissions),
+      dataScope: target.dataScope,
     };
     const updated = await prisma.$transaction(async (tx) => {
       const next = await tx.user.update({
@@ -338,6 +417,12 @@ settings.patch("/settings/users/:id", async (c) => {
         await tx.team.updateMany({
           where: { id: target.teamId, leadId: target.id },
           data: { leadId: null },
+        });
+      }
+      if (data.disabledAt || (data.role !== undefined && data.role !== target.role)) {
+        await tx.apiKey.updateMany({
+          where: { userId: target.id, revokedAt: null },
+          data: { revokedAt: new Date() },
         });
       }
       if (data.disabledAt) {
@@ -360,6 +445,8 @@ settings.patch("/settings/users/:id", async (c) => {
         jobTitle: updated.jobTitle,
         teamId: updated.teamId,
         disabledAt: updated.disabledAt,
+        permissions: parsePermissionList(updated.permissions),
+        dataScope: updated.dataScope,
       },
     });
     return c.json({
@@ -373,6 +460,10 @@ settings.patch("/settings/users/:id", async (c) => {
         team: updated.team,
         lastActiveAt: updated.lastActiveAt,
         disabledAt: updated.disabledAt,
+        permissions: parsePermissionList(updated.permissions),
+        effectivePermissions: [...effectivePermissions(updated)],
+        dataScope: updated.dataScope,
+        twoFactorEnabled: updated.twoFactorEnabled,
       },
     });
   } catch (error) {
@@ -382,9 +473,14 @@ settings.patch("/settings/users/:id", async (c) => {
 
 settings.post("/settings/users/:id/sign-out", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor } = await requireWorkspace(c);
     const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
-    if (!target) return jsonError(c, 404, "That user could not be found.");
+    if (!target || target.workspaceId !== actor.workspaceId) {
+      return jsonError(c, 404, "That user could not be found.");
+    }
+    if (target.role === "super_admin" && actor.role !== "super_admin") {
+      return jsonError(c, 403, "Only a Super Admin can revoke another Super Admin's sessions.");
+    }
     const result = await prisma.session.deleteMany({ where: { userId: target.id } });
     await audit(actor.id, "user.signed_out", "user", target.id, `Revoked sessions for ${target.name}`, {
       sessions: result.count,
@@ -397,34 +493,55 @@ settings.post("/settings/users/:id/sign-out", async (c) => {
 
 settings.delete("/settings/users/:id", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor } = await requireWorkspace(c);
     const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
-    if (!target) return jsonError(c, 404, "That user could not be found.");
+    if (!target || target.workspaceId !== actor.workspaceId) {
+      return jsonError(c, 404, "That user could not be found.");
+    }
     if (target.id === actor.id) return jsonError(c, 400, "You cannot delete your own account.");
     if (target.role === "super_admin") {
-      const admins = await prisma.user.count({ where: { role: "super_admin" } });
-      if (admins <= 1) return jsonError(c, 400, "At least one Super Admin must remain.");
+      if (actor.role !== "super_admin") {
+        return jsonError(c, 403, "Only a Super Admin can delete another Super Admin.");
+      }
+      const activeRemaining = await prisma.user.count({
+        where: { workspaceId: actor.workspaceId, role: "super_admin", disabledAt: null, id: { not: target.id } },
+      });
+      if (activeRemaining < 1) return jsonError(c, 400, "At least one active Super Admin must remain.");
+    }
+
+    const body = await c.req.json().catch(() => ({}));
+    const requestedRecipient = typeof body.transferToId === "string" ? body.transferToId : "";
+    const recipient = requestedRecipient
+      ? await prisma.user.findFirst({
+          where: { id: requestedRecipient, workspaceId: actor.workspaceId, disabledAt: null },
+        })
+      : actor;
+    if (!recipient || recipient.id === target.id) {
+      return jsonError(c, 400, "Choose an active workspace member to receive the records.");
     }
 
     const transferred = await prisma.$transaction(async (tx) => {
       const counts: Record<string, number> = {};
       const operations: [string, Promise<{ count: number }>][] = [
-        ["companies", tx.company.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
-        ["contacts", tx.contact.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
-        ["deals", tx.deal.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
-        ["tickets", tx.ticket.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
-        ["tasks", tx.task.updateMany({ where: { assigneeId: target.id }, data: { assigneeId: actor.id } })],
-        ["activities", tx.activity.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
-        ["sequences", tx.sequence.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
-        ["conversations", tx.conversation.updateMany({ where: { assigneeId: target.id }, data: { assigneeId: actor.id } })],
-        ["templates", tx.emailTemplate.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
-        ["imports", tx.import.updateMany({ where: { importedById: target.id }, data: { importedById: actor.id } })],
-        ["savedViews", tx.savedView.updateMany({ where: { ownerId: target.id }, data: { ownerId: actor.id } })],
+        ["companies", tx.company.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["contacts", tx.contact.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["deals", tx.deal.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["tickets", tx.ticket.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["tasks", tx.task.updateMany({ where: { assigneeId: target.id }, data: { assigneeId: recipient.id } })],
+        ["activities", tx.activity.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["sequences", tx.sequence.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["conversations", tx.conversation.updateMany({ where: { assigneeId: target.id }, data: { assigneeId: recipient.id } })],
+        ["templates", tx.emailTemplate.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["imports", tx.import.updateMany({ where: { importedById: target.id }, data: { importedById: recipient.id } })],
+        ["savedViews", tx.savedView.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
+        ["activityComments", tx.activityComment.updateMany({ where: { authorId: target.id }, data: { authorId: recipient.id } })],
       ];
       for (const [label, promise] of operations) {
         const result = await promise;
         counts[label] = result.count;
       }
+      await tx.apiKey.updateMany({ where: { userId: target.id, revokedAt: null }, data: { revokedAt: new Date() } });
+      await tx.serviceAccount.deleteMany({ where: { createdById: target.id } });
       await tx.session.deleteMany({ where: { userId: target.id } });
       await tx.account.deleteMany({ where: { userId: target.id } });
       await tx.user.delete({ where: { id: target.id } });
@@ -434,6 +551,7 @@ settings.delete("/settings/users/:id", async (c) => {
     await audit(actor.id, "user.deleted", "user", target.id, `Deleted ${target.name} and transferred ${total} records`, {
       email: target.email,
       transferred,
+      transferToId: recipient.id,
     });
     return c.json({ ok: true, transferred });
   } catch (error) {
@@ -457,6 +575,21 @@ settings.patch("/settings/workspace", async (c) => {
       data.teamScoping = body.teamScoping;
       before.teamScoping = current.teamScoping;
       changed.push("team record scoping");
+    }
+
+    if (body.requireMfaForAdmins !== undefined) {
+      if (typeof body.requireMfaForAdmins !== "boolean") {
+        return jsonError(c, 400, "requireMfaForAdmins must be true or false.");
+      }
+      if (actor.role !== "super_admin") {
+        return jsonError(c, 403, "Only a Super Admin can require MFA for administrators.");
+      }
+      if (body.requireMfaForAdmins && !actor.twoFactorEnabled) {
+        return jsonError(c, 400, "Enable MFA on your own account before requiring it for administrators.");
+      }
+      data.requireMfaForAdmins = body.requireMfaForAdmins;
+      before.requireMfaForAdmins = current.requireMfaForAdmins;
+      changed.push("MFA requirement");
     }
 
     if (body.currency !== undefined) {

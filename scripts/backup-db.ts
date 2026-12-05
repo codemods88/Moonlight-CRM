@@ -8,16 +8,20 @@
  *   bun scripts/backup-db.ts --database file:/data/moonlight.db --out backups
  *   bun scripts/backup-db.ts --database postgresql://user:pass@host/db --out backups
  *   bun scripts/backup-db.ts --attachments-dir /data/attachments
+ *   bun scripts/backup-db.ts --encrypt --json
  *
  * DATABASE_URL is used when --database is omitted. A relative Prisma file URL
  * such as file:./dev.db is resolved against backend/prisma, matching Prisma.
  * When MAILBOX_ATTACHMENT_DIR is set (or --attachments-dir is passed), a
  * sibling -attachments.tar.gz with a hashed manifest is written too.
+ * --encrypt requires BACKUP_ENCRYPTION_KEY; --json prints a machine-readable
+ * result for the in-app scheduler.
  */
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { attachmentsArchiveFor, createAttachmentsArchive } from "./attachment-archive";
+import { encryptBackupFile, requireBackupEncryptionKey } from "./backup-crypto";
 import { loadBackendEnv } from "./load-env";
 
 loadBackendEnv();
@@ -32,21 +36,31 @@ type Options = {
   out?: string;
   attachmentsDir?: string;
   skipAttachments: boolean;
+  encrypt: boolean;
+  json: boolean;
 };
 
 function usage(): never {
   console.error(
     "Usage: bun scripts/backup-db.ts [--database <path-or-url>] [--out <dir>] " +
-      "[--attachments-dir <dir>] [--skip-attachments]",
+      "[--attachments-dir <dir>] [--skip-attachments] [--encrypt] [--json]",
   );
   process.exit(1);
 }
 
 function parseOptions(argv: string[]): Options {
-  const options: Options = { skipAttachments: false };
+  const options: Options = { skipAttachments: false, encrypt: false, json: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") usage();
+    if (arg === "--encrypt") {
+      options.encrypt = true;
+      continue;
+    }
+    if (arg === "--json") {
+      options.json = true;
+      continue;
+    }
     if (arg === "--skip-attachments") {
       options.skipAttachments = true;
       continue;
@@ -170,7 +184,8 @@ const database = configuredDatabase(options.database);
 const provider = providerFor(database);
 const outDir = options.out
   ? resolve(process.cwd(), options.out)
-  : join(root, "backups");
+  : resolve(process.env.BACKUP_DIR?.trim() || join(root, "backups"));
+const encryptionKey = options.encrypt ? requireBackupEncryptionKey() : null;
 
 mkdirSync(outDir, { recursive: true, mode: 0o700 });
 const target = uniqueTarget(outDir, provider === "postgresql" ? "dump" : "db");
@@ -178,6 +193,16 @@ const attachmentDirectory = options.skipAttachments
   ? null
   : (options.attachmentsDir ?? process.env.MAILBOX_ATTACHMENT_DIR)?.trim() || null;
 let attachmentsArchive: string | null = null;
+let finalTarget = target;
+let finalAttachments: string | null = null;
+
+function ownerOnly(path: string) {
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    /* non-POSIX filesystems may not support chmod */
+  }
+}
 
 try {
   if (provider === "postgresql") {
@@ -186,11 +211,7 @@ try {
     await backupSqlite(database, target);
   }
   // Backups contain credentials and customer data; keep them owner-only.
-  try {
-    chmodSync(target, 0o600);
-  } catch {
-    /* non-POSIX filesystems may not support chmod */
-  }
+  ownerOnly(target);
   if (attachmentDirectory) {
     const directory = resolve(process.cwd(), attachmentDirectory);
     if (!existsSync(directory) || !statSync(directory).isDirectory()) {
@@ -203,10 +224,37 @@ try {
       `[backup] attachments: ${result.archive} (${result.manifest.fileCount} files, ${result.manifest.totalBytes} bytes)`,
     );
   }
-  console.log(target);
+  if (encryptionKey) {
+    finalTarget = `${target}.enc`;
+    await encryptBackupFile(target, finalTarget, encryptionKey);
+    rmSync(target, { force: true });
+    ownerOnly(finalTarget);
+    if (attachmentsArchive) {
+      finalAttachments = `${attachmentsArchive}.enc`;
+      await encryptBackupFile(attachmentsArchive, finalAttachments, encryptionKey);
+      rmSync(attachmentsArchive, { force: true });
+      ownerOnly(finalAttachments);
+    }
+  } else if (attachmentsArchive) {
+    finalAttachments = attachmentsArchive;
+  }
+  if (options.json) {
+    console.log(
+      JSON.stringify({
+        path: finalTarget,
+        attachments: finalAttachments,
+        encrypted: Boolean(encryptionKey),
+        provider,
+      }),
+    );
+  } else {
+    console.log(finalTarget);
+  }
 } catch (error) {
   rmSync(target, { force: true });
+  rmSync(finalTarget, { force: true });
   if (attachmentsArchive) rmSync(attachmentsArchive, { force: true });
+  if (finalAttachments) rmSync(finalAttachments, { force: true });
   console.error(`[backup] failed: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }

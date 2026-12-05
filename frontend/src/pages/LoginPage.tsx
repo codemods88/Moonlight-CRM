@@ -3,12 +3,13 @@ import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, LockKeyhole, Mail } from "lucide-react";
 import { SprocketLogo } from "../components/Logo";
 import { Button, Field } from "../components/ui";
+import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useTitle } from "../lib/hooks";
 import { useToast } from "../lib/toast";
 
 export default function LoginPage() {
-  const { user, login } = useAuth();
+  const { user, login, refresh } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   useTitle("Log in");
@@ -20,6 +21,9 @@ export default function LoginPage() {
   const [forgot, setForgot] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [twoFactor, setTwoFactor] = useState(false);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [useBackupCode, setUseBackupCode] = useState(false);
 
   if (user?.workspace) return <Navigate to="/contacts" replace />;
 
@@ -27,11 +31,37 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      await login(nextEmail.trim(), nextPassword, rememberMe);
+      const result = await login(nextEmail.trim(), nextPassword, rememberMe);
+      if (result.twoFactorRedirect) {
+        setTwoFactor(true);
+        setTwoFactorCode("");
+        return;
+      }
       toast.success("Welcome back to Moonlight CRM.");
       navigate("/contacts", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "We could not sign you in. Check your email and password.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifySecondFactor = async () => {
+    setError(null);
+    if (twoFactorCode.trim().length < 6) {
+      setError("Enter the six-digit code from your authenticator app.");
+      return;
+    }
+    setLoading(true);
+    try {
+      await api.post(useBackupCode ? "/auth/two-factor/verify-backup-code" : "/auth/two-factor/verify-totp", {
+        code: twoFactorCode.trim(),
+      });
+      await refresh();
+      toast.success("Welcome back to Moonlight CRM.");
+      navigate("/contacts", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That verification code was not accepted.");
     } finally {
       setLoading(false);
     }
@@ -49,9 +79,53 @@ export default function LoginPage() {
           className="form-stack"
           onSubmit={(event) => {
             event.preventDefault();
-            void submit();
+            if (twoFactor) void verifySecondFactor();
+            else void submit();
           }}
         >
+          {twoFactor ? (
+            <>
+              <div className="info-box" role="note">
+                Enter the code from your authenticator app. You can use one of your one-time backup codes instead.
+              </div>
+              <Field label={useBackupCode ? "Backup code" : "Authentication code"} required>
+                <input
+                  className="input"
+                  inputMode={useBackupCode ? "text" : "numeric"}
+                  autoComplete="one-time-code"
+                  autoFocus
+                  value={twoFactorCode}
+                  onChange={(event) => setTwoFactorCode(event.target.value)}
+                  placeholder={useBackupCode ? "One-time backup code" : "123456"}
+                  required
+                />
+              </Field>
+              <div className="row-between">
+                <button
+                  type="button"
+                  className="btn-link"
+                  onClick={() => {
+                    setUseBackupCode((value) => !value);
+                    setTwoFactorCode("");
+                  }}
+                >
+                  {useBackupCode ? "Use authenticator code" : "Use a backup code"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-link"
+                  onClick={() => {
+                    setTwoFactor(false);
+                    setTwoFactorCode("");
+                    setError(null);
+                  }}
+                >
+                  Start over
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
           <Field label="Email address" required>
             <div style={{ position: "relative" }}>
               <Mail size={16} className="search-strip-icon" style={{ top: 10 }} strokeWidth={1.75} />
@@ -111,6 +185,8 @@ export default function LoginPage() {
               Ask a workspace administrator to issue a one-time reset link from Settings → Users.
             </div>
           ) : null}
+            </>
+          )}
 
           {error ? (
             <div className="danger-box" role="alert">
@@ -119,7 +195,7 @@ export default function LoginPage() {
           ) : null}
 
           <Button type="submit" variant="primary" size="lg" loading={loading} className="btn-block">
-            Log in
+            {twoFactor ? "Verify and log in" : "Log in"}
           </Button>
         </form>
 

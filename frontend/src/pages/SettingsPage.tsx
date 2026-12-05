@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Building2,
   Copy,
+  DatabaseBackup,
   Download,
   GitBranch,
   KeyRound,
@@ -14,6 +15,7 @@ import {
   Save,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Mail,
   Trash2,
@@ -40,6 +42,9 @@ import type { Pipeline, Stage, WorkspacePreferences } from "../types";
 import { CustomFieldsSection, OutboxSection, TrashSection } from "../components/settings/WorkspaceTools";
 import { WorkspacePreferencesSection } from "../components/settings/WorkspacePreferences";
 import { MailboxesSection } from "../components/settings/MailboxesSection";
+import { BackupsSection } from "../components/settings/BackupsSection";
+import { ApiAccessSection } from "../components/settings/ApiAccessSection";
+import { SecuritySection } from "../components/settings/SecuritySection";
 
 type SettingsUser = {
   id: string;
@@ -51,6 +56,10 @@ type SettingsUser = {
   team: { id: string; name: string } | null;
   lastActiveAt: string | null;
   disabledAt: string | null;
+  permissions: string[] | null;
+  effectivePermissions: string[];
+  dataScope: string;
+  twoFactorEnabled: boolean;
 };
 
 type SettingsTeam = { id: string; name: string; description: string | null; lead: { id: string; name: string } | null };
@@ -61,14 +70,25 @@ type SettingsData = {
   pipelines: Pipeline[];
   counts: { contacts: number; companies: number; deals: number; tickets: number };
   canManage?: boolean;
-  workspace: (WorkspacePreferences & { id: string; name: string; slug: string; teamScoping: boolean }) | null;
+  canInvite?: boolean;
+  canManageSettings?: boolean;
+  canAudit?: boolean;
+  canManageApiKeys?: boolean;
+  canManageBackups?: boolean;
+  permissionCatalog?: { key: string; label: string }[];
+  workspace:
+    | (WorkspacePreferences & { id: string; name: string; slug: string; teamScoping: boolean; requireMfaForAdmins?: boolean })
+    | null;
 };
 
 type WorkspaceInvite = {
   id: string;
   email: string;
   role: string;
-  token: string;
+  permissions: string[];
+  dataScope: string;
+  teamId: string | null;
+  mailboxIds: string[];
   expiresAt: string;
   createdAt: string;
 };
@@ -89,10 +109,13 @@ const SECTIONS = [
   { key: "teams", label: "Teams", icon: <Building2 size={15} strokeWidth={1.75} /> },
   { key: "pipelines", label: "Deal pipelines", icon: <GitBranch size={15} strokeWidth={1.75} /> },
   { key: "workspace", label: "Workspace & access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
+  { key: "security", label: "Security", icon: <ShieldCheck size={15} strokeWidth={1.75} /> },
+  { key: "api", label: "API access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
   { key: "preferences", label: "Workspace preferences", icon: <Palette size={15} strokeWidth={1.75} /> },
   { key: "fields", label: "Custom fields", icon: <SlidersHorizontal size={15} strokeWidth={1.75} /> },
   { key: "outbox", label: "Email outbox", icon: <Mail size={15} strokeWidth={1.75} /> },
   { key: "mailboxes", label: "Mailboxes", icon: <Mail size={15} strokeWidth={1.75} /> },
+  { key: "backups", label: "Database backups", icon: <DatabaseBackup size={15} strokeWidth={1.75} /> },
   { key: "trash", label: "Trash", icon: <Trash2 size={15} strokeWidth={1.75} /> },
 ];
 
@@ -111,8 +134,19 @@ export default function SettingsPage() {
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState("member");
+  const [inviteDataScope, setInviteDataScope] = useState("workspace");
+  const [inviteTeamId, setInviteTeamId] = useState("");
   const [inviteBusy, setInviteBusy] = useState(false);
+  const [createdInvite, setCreatedInvite] = useState<{ email: string; url: string } | null>(null);
+  const [inviteOpener, setInviteOpener] = useState<HTMLElement | null>(null);
+  const [accessTarget, setAccessTarget] = useState<SettingsUser | null>(null);
+  const [accessRole, setAccessRole] = useState("member");
+  const [accessTeamId, setAccessTeamId] = useState("");
+  const [accessDataScope, setAccessDataScope] = useState("workspace");
+  const [accessPermissions, setAccessPermissions] = useState<string[]>([]);
+  const [accessBusy, setAccessBusy] = useState(false);
   const [scopeBusy, setScopeBusy] = useState(false);
+  const [mfaPolicyBusy, setMfaPolicyBusy] = useState(false);
   const [teamName, setTeamName] = useState("");
   const [teamDescription, setTeamDescription] = useState("");
   const [teamBusy, setTeamBusy] = useState(false);
@@ -125,15 +159,20 @@ export default function SettingsPage() {
   const [deletingTeam, setDeletingTeam] = useState(false);
   const isSuperAdmin = currentUser?.role === "super_admin";
   const isAdmin = isSuperAdmin || currentUser?.role === "admin";
-  const visibleSections = SECTIONS.filter((item) => item.key !== "mailboxes" || isSuperAdmin);
+  const visibleSections = SECTIONS.filter(
+    (item) =>
+      (item.key !== "mailboxes" || isSuperAdmin) &&
+      (item.key !== "api" || Boolean(data?.canManageApiKeys)) &&
+      (item.key !== "backups" || Boolean(data?.canManageBackups)),
+  );
   const [auditQuery, setAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState("");
   const [auditPage, setAuditPage] = useState(1);
   const debouncedAuditQuery = useDebounced(auditQuery, 300);
   const debouncedAuditAction = useDebounced(auditAction, 300);
   const auditParams = { q: debouncedAuditQuery, action: debouncedAuditAction, page: auditPage, pageSize: 25 };
-  const audit = useApi<AuditData>(isAdmin ? `/settings/audit${qs(auditParams)}` : null);
-  const invites = useApi<{ invites: WorkspaceInvite[] }>(isAdmin ? "/workspaces/invites" : null);
+  const audit = useApi<AuditData>(data?.canAudit ? `/settings/audit${qs(auditParams)}` : null);
+  const invites = useApi<{ invites: WorkspaceInvite[] }>(data?.canInvite ? "/workspaces/invites" : null);
   const [deleteTarget, setDeleteTarget] = useState<SettingsUser | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [resetLink, setResetLink] = useState<{ name: string; email: string; url: string } | null>(null);
@@ -329,12 +368,47 @@ export default function SettingsPage() {
     }
   };
 
+  const openAccess = (user: SettingsUser) => {
+    setAccessTarget(user);
+    setAccessRole(user.role);
+    setAccessTeamId(user.team?.id ?? "");
+    setAccessDataScope(user.dataScope || "workspace");
+    setAccessPermissions(user.permissions ?? user.effectivePermissions);
+  };
+
+  const saveAccess = async () => {
+    if (!accessTarget) return;
+    setAccessBusy(true);
+    try {
+      await api.patch(`/settings/users/${accessTarget.id}`, {
+        role: accessRole,
+        teamId: accessTeamId || null,
+        dataScope: accessDataScope,
+        permissions: accessPermissions,
+      });
+      toast.success(`Access updated for ${accessTarget.name}.`);
+      setAccessTarget(null);
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update this user's access.");
+    } finally {
+      setAccessBusy(false);
+    }
+  };
+
   const createInvite = async () => {
+    setInviteOpener(document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setInviteBusy(true);
     try {
-      await api.post("/workspaces/invites", { email: inviteEmail.trim(), role: inviteRole });
+      const result = await api.post<{ invite: { email: string }; url: string }>("/workspaces/invites", {
+        email: inviteEmail.trim(),
+        role: inviteRole,
+        dataScope: inviteDataScope,
+        teamId: inviteTeamId || null,
+      });
       setInviteEmail("");
-      toast.success("Invitation created.");
+      setCreatedInvite({ email: result.invite.email, url: result.url });
+      toast.success("Invitation created. Copy the one-time link now.");
       invites.reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not create the invitation.");
@@ -353,14 +427,34 @@ export default function SettingsPage() {
     }
   };
 
-  const copyInvite = async (invite: WorkspaceInvite) => {
-    const url = `${window.location.origin}/signup?invite=${invite.token}`;
+  const copyInvite = async () => {
+    if (!createdInvite) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(createdInvite.url);
       toast.success("Invitation link copied.");
     } catch {
       toast.error("Copy failed. Select the link and copy it manually.");
     }
+  };
+
+  const setMfaPolicy = async (required: boolean) => {
+    setMfaPolicyBusy(true);
+    try {
+      await api.patch("/settings/workspace", { requireMfaForAdmins: required });
+      toast.success(required ? "MFA is now required for administrators." : "MFA requirement removed.");
+      await refreshAuth();
+      reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update the MFA policy.");
+    } finally {
+      setMfaPolicyBusy(false);
+    }
+  };
+
+  const toggleAccessPermission = (permission: string) => {
+    setAccessPermissions((current) =>
+      current.includes(permission) ? current.filter((item) => item !== permission) : [...current, permission],
+    );
   };
 
   if (loading && !data) {
@@ -433,7 +527,9 @@ export default function SettingsPage() {
                     <div className="inline" style={{ gap: 6, marginTop: 4, flexWrap: "wrap" }}>
                       <span className="tiny muted">{user.jobTitle ?? "Team member"}</span>
                       {user.team ? <Badge tone="outline">{user.team.name}</Badge> : null}
+                      {user.twoFactorEnabled ? <Badge tone="success">MFA</Badge> : null}
                       <span className="tiny muted">Last active {user.lastActiveAt ? formatDateTime(user.lastActiveAt) : "--"}</span>
+                      <span className="tiny muted">{user.effectivePermissions.length} permissions</span>
                     </div>
                   </div>
                   <div className="inline" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -441,18 +537,18 @@ export default function SettingsPage() {
                       className="role-select"
                       aria-label={`Role for ${user.name}`}
                       value={user.role}
-                      disabled={!isAdmin || savingUserId === user.id}
+                      disabled={!data.canManage || savingUserId === user.id}
                       onChange={(event) => void updateUser(user.id, { role: event.target.value })}
                     >
                       <option value="member">Member</option>
                       <option value="admin">Admin</option>
-                      <option value="super_admin">Super Admin</option>
+                      {isSuperAdmin ? <option value="super_admin">Super Admin</option> : null}
                     </Select>
                     <Select
                       aria-label={`Team for ${user.name}`}
                       value={user.team?.id ?? ""}
                       style={{ width: 160 }}
-                      disabled={!isAdmin || savingUserId === user.id}
+                      disabled={!data.canManage || savingUserId === user.id}
                       onChange={(event) => void updateUser(user.id, { teamId: event.target.value || null })}
                     >
                       <option value="">No team</option>
@@ -464,8 +560,16 @@ export default function SettingsPage() {
                     </Select>
                     {user.disabledAt ? <Badge tone="danger">Suspended</Badge> : null}
                   </div>
-                  {isAdmin ? (
+                  {data.canManage ? (
                     <div className="inline" style={{ gap: 4, flexWrap: "wrap", justifyContent: "flex-end", width: "100%" }}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<ShieldCheck size={14} />}
+                        onClick={() => openAccess(user)}
+                      >
+                        Access
+                      </Button>
                       <Button
                         size="sm"
                         variant="ghost"
@@ -507,10 +611,9 @@ export default function SettingsPage() {
                   ) : null}
                 </div>
               ))}
-              {!isAdmin ? (
+              {!data.canManage ? (
                 <div className="info-box" style={{ marginTop: 12 }}>
-                  Sign in as a Super Admin or Admin to change roles and team membership. The server also rejects
-                  unauthorized role changes.
+                  You do not have permission to change roles, record scope or user access.
                 </div>
               ) : null}
             </div>
@@ -668,7 +771,11 @@ export default function SettingsPage() {
           {section === "fields" ? <CustomFieldsSection isAdmin={isAdmin} /> : null}
           {section === "outbox" ? <OutboxSection isAdmin={isAdmin} /> : null}
           {section === "mailboxes" && isSuperAdmin ? <MailboxesSection /> : null}
+          {section === "backups" && data.canManageBackups ? <BackupsSection /> : null}
           {section === "trash" ? <TrashSection isAdmin={isAdmin} /> : null}
+
+          {section === "security" ? <SecuritySection /> : null}
+          {section === "api" && data.canManageApiKeys ? <ApiAccessSection /> : null}
 
           {section === "preferences" && data.workspace ? (
             <WorkspacePreferencesSection
@@ -728,6 +835,27 @@ export default function SettingsPage() {
                     <span className="small">{data.workspace?.teamScoping ? "Enabled" : "Disabled"}</span>
                   </label>
                 </div>
+                {isSuperAdmin ? (
+                  <div className="row-between" style={{ marginTop: 18, gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <div className="strong">Require MFA for administrators</div>
+                      <div className="small muted">
+                        Admins and Super Admins must enroll an authenticator before using the CRM. Enroll your own MFA
+                        first.
+                      </div>
+                    </div>
+                    <label className="inline" style={{ gap: 7, cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        className="checkbox"
+                        checked={Boolean(data.workspace?.requireMfaForAdmins)}
+                        disabled={mfaPolicyBusy || !currentUser?.twoFactorEnabled}
+                        onChange={(event) => void setMfaPolicy(event.target.checked)}
+                      />
+                      <span className="small">{data.workspace?.requireMfaForAdmins ? "Enabled" : "Disabled"}</span>
+                    </label>
+                  </div>
+                ) : null}
               </div>
 
               <div className="settings-card">
@@ -735,28 +863,55 @@ export default function SettingsPage() {
                 <p className="small muted" style={{ marginBottom: 14 }}>
                   Invitations are tied to the invitee&apos;s email address and expire after seven days.
                 </p>
-                {isAdmin ? (
+                {data.canInvite ? (
                   <>
                     <div className="inline" style={{ gap: 8, flexWrap: "wrap" }}>
                       <TextInput
                         value={inviteEmail}
                         placeholder="teammate@company.com"
                         aria-label="Invite email address"
-                        style={{ minWidth: 240, flex: 1 }}
+                        style={{ minWidth: 220, flex: 1 }}
                         onChange={(event) => setInviteEmail(event.target.value)}
                       />
                       <Select
                         aria-label="Invite role"
                         value={inviteRole}
-                        style={{ width: 130, flex: "0 0 130px" }}
+                        style={{ width: 120, flex: "0 0 120px" }}
                         onChange={(event) => setInviteRole(event.target.value)}
                       >
                         <option value="member">Member</option>
                         <option value="admin">Admin</option>
                       </Select>
+                      <Select
+                        aria-label="Invite record scope"
+                        value={inviteDataScope}
+                        style={{ width: 150, flex: "0 0 150px" }}
+                        onChange={(event) => setInviteDataScope(event.target.value)}
+                      >
+                        <option value="workspace">All records</option>
+                        <option value="team">Team records</option>
+                        <option value="own">Own records</option>
+                      </Select>
+                      <Select
+                        aria-label="Invite team"
+                        value={inviteTeamId}
+                        style={{ width: 160, flex: "0 0 160px" }}
+                        onChange={(event) => setInviteTeamId(event.target.value)}
+                      >
+                        <option value="">No team</option>
+                        {data.teams.map((team) => (
+                          <option key={team.id} value={team.id}>
+                            {team.name}
+                          </option>
+                        ))}
+                      </Select>
                       <Button variant="primary" icon={<Plus size={14} />} loading={inviteBusy} onClick={() => void createInvite()}>
                         Create invite
                       </Button>
+                    </div>
+                    <div className="inline-note" style={{ marginTop: 8 }}>
+                      The invitation link is shown once after creation. Adjust individual permissions from the user's
+                      Access action after they join.
                     </div>
                     {invites.error ? <div className="danger-box" style={{ marginTop: 10 }}>{invites.error}</div> : null}
                     <div style={{ marginTop: 16 }}>
@@ -766,12 +921,9 @@ export default function SettingsPage() {
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div className="truncate">{invite.email}</div>
                             <div className="tiny muted">
-                              {roleLabel(invite.role)} · expires {formatDateTime(invite.expiresAt)}
+                              {roleLabel(invite.role)} · {invite.dataScope} records · expires {formatDateTime(invite.expiresAt)}
                             </div>
                           </div>
-                          <Button size="sm" variant="ghost" icon={<Copy size={14} />} onClick={() => void copyInvite(invite)}>
-                            Copy link
-                          </Button>
                           <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => void revokeInvite(invite)}>
                             Revoke
                           </Button>
@@ -783,11 +935,11 @@ export default function SettingsPage() {
                     </div>
                   </>
                 ) : (
-                  <div className="info-box">Only administrators can invite teammates.</div>
+                  <div className="info-box">You do not have permission to invite teammates.</div>
                 )}
               </div>
 
-              {isAdmin ? (
+              {data.canAudit ? (
                 <div className="settings-card">
                   <div className="row-between" style={{ marginBottom: 8 }}>
                     <h2 className="section-title" style={{ margin: 0 }}>Audit log</h2>
@@ -876,6 +1028,123 @@ export default function SettingsPage() {
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void deleteUser()}
       />
+
+      <Modal
+        open={Boolean(accessTarget)}
+        title={`Access for ${accessTarget?.name ?? "user"}`}
+        subtitle="Role defaults plus an optional explicit permission set and record scope."
+        size="lg"
+        onClose={() => setAccessTarget(null)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setAccessTarget(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" loading={accessBusy} onClick={() => void saveAccess()}>
+              Save access
+            </Button>
+          </>
+        }
+      >
+        <div className="stack gap-12">
+          <div className="inline" style={{ gap: 8, flexWrap: "wrap" }}>
+            <Select
+              aria-label="User role"
+              value={accessRole}
+              style={{ minWidth: 150 }}
+              disabled={accessTarget?.role === "super_admin" && !isSuperAdmin}
+              onChange={(event) => setAccessRole(event.target.value)}
+            >
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+              <option value="super_admin">Super Admin</option>
+            </Select>
+            <Select
+              aria-label="User team"
+              value={accessTeamId}
+              style={{ minWidth: 170 }}
+              onChange={(event) => setAccessTeamId(event.target.value)}
+            >
+              <option value="">No team</option>
+              {data.teams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name}
+                </option>
+              ))}
+            </Select>
+            <Select
+              aria-label="Record scope"
+              value={accessDataScope}
+              style={{ minWidth: 170 }}
+              onChange={(event) => setAccessDataScope(event.target.value)}
+            >
+              <option value="workspace">All workspace records</option>
+              <option value="team">Team records</option>
+              <option value="own">Own records</option>
+            </Select>
+          </div>
+          <div>
+            <div className="strong" style={{ marginBottom: 4 }}>
+              Permissions
+            </div>
+            <div className="small muted" style={{ marginBottom: 10 }}>
+              Saving an explicit set replaces the role defaults. Admins and Super Admins always see all records.
+            </div>
+            <div
+              className="small"
+              style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 8 }}
+            >
+              {(data.permissionCatalog ?? []).map((permission) => (
+                <label key={permission.key} className="inline" style={{ gap: 7, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    className="checkbox"
+                    checked={accessPermissions.includes(permission.key)}
+                    onChange={() => toggleAccessPermission(permission.key)}
+                  />
+                  <span>
+                    <span className="strong">{permission.label}</span>
+                    <span className="tiny muted"> · {permission.key}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(createdInvite)}
+        title="Invitation created"
+        subtitle="This link is shown once. The database stores only its hash."
+        returnFocus={inviteOpener}
+        onClose={() => setCreatedInvite(null)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setCreatedInvite(null)}>
+              Close
+            </Button>
+            <Button variant="primary" icon={<Copy size={14} />} onClick={() => void copyInvite()}>
+              Copy link
+            </Button>
+          </>
+        }
+      >
+        {createdInvite ? (
+          <div className="stack gap-12">
+            <div className="small muted">
+              Send this to <span className="strong">{createdInvite.email}</span>. It expires after seven days and can
+              only be used once.
+            </div>
+            <TextInput
+              readOnly
+              value={createdInvite.url}
+              aria-label="One-time invitation link"
+              onFocus={(event) => event.target.select()}
+            />
+          </div>
+        ) : null}
+      </Modal>
 
       <Modal
         open={Boolean(resetLink)}

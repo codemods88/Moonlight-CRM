@@ -17,7 +17,7 @@ export async function collectMetrics(now = new Date(), workspaceId?: string): Pr
   // Bearer-token scrapes are deployment-wide; a signed-in Super Admin sees
   // only their own workspace so metrics cannot leak another tenant's volume.
   const scope = workspaceId ? { workspaceId } : {};
-  const [outboxCounts, oldestQueued, syncMailboxes, slaTotal, slaActive, realtimeBacklog] =
+  const [outboxCounts, oldestQueued, syncMailboxes, slaTotal, slaActive, realtimeBacklog, backupPolicy, backupCounts] =
     await Promise.all([
       prismaUnscoped.emailOutbox.groupBy({
         by: ["status"],
@@ -51,6 +51,8 @@ export async function collectMetrics(now = new Date(), workspaceId?: string): Pr
           createdAt: { gte: new Date(now.getTime() - REALTIME_BACKLOG_WINDOW_MS) },
         },
       }),
+      prismaUnscoped.backupPolicy.findUnique({ where: { id: "instance" } }),
+      prismaUnscoped.backupRun.groupBy({ by: ["status"], _count: { _all: true } }),
     ]);
 
   const counts = new Map(outboxCounts.map((row) => [row.status, row._count._all]));
@@ -61,6 +63,10 @@ export async function collectMetrics(now = new Date(), workspaceId?: string): Pr
   const oldestQueuedAge = oldestQueued
     ? Math.max(0, Math.floor((now.getTime() - oldestQueued.createdAt.getTime()) / 1000))
     : 0;
+  const backupCountsByStatus = new Map(backupCounts.map((row) => [row.status, row._count._all]));
+  const backupAge = backupPolicy?.lastSuccessAt
+    ? Math.max(0, Math.floor((now.getTime() - backupPolicy.lastSuccessAt.getTime()) / 1000))
+    : -1;
 
   const lines = [
     metric(
@@ -106,6 +112,26 @@ export async function collectMetrics(now = new Date(), workspaceId?: string): Pr
       "Fan-out events written in the last five minutes; sustained growth indicates a delivery backlog.",
       "gauge",
       [`moonlight_realtime_backlog_events ${realtimeBacklog}`],
+    ),
+    metric(
+      "moonlight_backup_schedule_enabled",
+      "Whether instance backup scheduling is enabled (1) or disabled (0).",
+      "gauge",
+      [`moonlight_backup_schedule_enabled ${backupPolicy?.enabled ? 1 : 0}`],
+    ),
+    metric(
+      "moonlight_backup_last_success_age_seconds",
+      "Age in seconds of the last successful instance backup; -1 when no backup has succeeded.",
+      "gauge",
+      [`moonlight_backup_last_success_age_seconds ${backupAge}`],
+    ),
+    metric(
+      "moonlight_backup_runs_total",
+      "Instance backup runs by current status.",
+      "gauge",
+      ["succeeded", "failed", "running", "pruned", "deleted"].map(
+        (status) => `moonlight_backup_runs_total{status="${status}"} ${backupCountsByStatus.get(status) ?? 0}`,
+      ),
     ),
   ];
 

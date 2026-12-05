@@ -38,6 +38,7 @@ export const WORKSPACE_SETTINGS_SELECT = {
   name: true,
   slug: true,
   teamScoping: true,
+  requireMfaForAdmins: true,
   currency: true,
   timezone: true,
   dateFormat: true,

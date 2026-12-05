@@ -12,6 +12,9 @@ export type SafeUser = {
   jobTitle: string | null;
   teamId: string | null;
   workspaceId: string | null;
+  permissions: string | null;
+  dataScope: string;
+  twoFactorEnabled: boolean;
 };
 
 export type SessionUser = { user: DbUser; sessionId: string };
@@ -21,6 +24,7 @@ export type AppEnv = {
     user: SafeUser;
     sessionId: string;
     sessionUser: SessionUser | null;
+    apiKey: { id: string; scopes: string[]; serviceAccountId: string | null } | null;
   };
 };
 
@@ -34,6 +38,9 @@ export function toSafeUser(user: DbUser): SafeUser {
     jobTitle: user.jobTitle,
     teamId: user.teamId,
     workspaceId: user.workspaceId,
+    permissions: user.permissions,
+    dataScope: user.dataScope,
+    twoFactorEnabled: user.twoFactorEnabled,
   };
 }
 

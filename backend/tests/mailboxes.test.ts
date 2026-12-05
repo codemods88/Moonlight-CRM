@@ -45,12 +45,11 @@ beforeAll(async () => {
   await prismaUnscoped.mailbox.deleteMany({ where: { workspaceId } });
   await prismaUnscoped.workspace.update({ where: { id: workspaceId }, data: { mailboxSendMode: "approval" } });
 
-  await apiJson(superAdmin, "/api/workspaces/invites", {
+  const createdInvite = await apiJson<{ invite: { email: string; token: string } }>(superAdmin, "/api/workspaces/invites", {
     method: "POST",
     json: { email: adminEmail, role: "admin" },
   });
-  const invites = await apiJson<{ invites: { email: string; token: string }[] }>(superAdmin, "/api/workspaces/invites");
-  const invite = invites.invites.find((item) => item.email === adminEmail);
+  const invite = createdInvite.invite;
   if (!invite) throw new Error("mailbox admin invitation was not created");
   admin = await login(adminEmail, adminPassword).catch(async () => {
     const { url } = await getTestServer();
