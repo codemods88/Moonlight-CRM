@@ -118,7 +118,9 @@ export function requiredPermission(
   // Quarantine review is deliberately self-enforcing: a mailbox manager can
   // review their mailbox without holding the workspace-wide mailboxes.manage
   // permission, so the router checks mailbox access (or Super Admin) itself.
-  if (normalized.startsWith("/attachments")) return read ? "mailboxes.read" : "mailboxes.reply";
+  if (normalized.startsWith("/attachments") || normalized.startsWith("/attachment-quarantine")) {
+    return read ? "mailboxes.read" : "mailboxes.reply";
+  }
   if (normalized === "/events") return "records.read";
   if (normalized.startsWith("/settings/audit")) return "audit.read";
   if (normalized.startsWith("/settings/users")) return "users.manage";

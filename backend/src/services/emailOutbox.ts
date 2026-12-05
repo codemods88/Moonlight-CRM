@@ -1,5 +1,6 @@
 import { prisma, currentWorkspaceId } from "../lib/prisma";
 import { HttpError } from "../lib/http";
+import { assertSendableFrom } from "../lib/sendableFrom";
 import { checkDlp, findSuppressedRecipient } from "./mailboxPolicy";
 import { maybeAutoSend } from "./mailboxSender";
 
@@ -25,24 +26,6 @@ export type QueuedEmail = {
   dedupeKey?: string | null;
 };
 
-/** From addresses may only be the mailbox itself or one of its configured aliases. */
-export function assertSendableFrom(mailbox: { email: string; aliases: string | null }, fromEmail?: string | null) {
-  if (!fromEmail) return null;
-  const value = fromEmail.trim().toLowerCase();
-  if (value === mailbox.email.toLowerCase()) return mailbox.email;
-  let aliases: string[] = [];
-  try {
-    const parsed = mailbox.aliases ? (JSON.parse(mailbox.aliases) as unknown) : [];
-    if (Array.isArray(parsed)) aliases = parsed.map((entry) => String(entry).trim().toLowerCase()).filter(Boolean);
-  } catch {
-    aliases = [];
-  }
-  if (!aliases.includes(value)) {
-    throw new HttpError(400, "Choose the mailbox address or one of its verified aliases as the sender.");
-  }
-  return value;
-}
-
 /**
  * Queues an email and, when the workspace allows it, sends it through the
  * configured mailbox immediately. Approval mode leaves it queued for an admin.
@@ -60,6 +43,9 @@ export async function queueEmail(input: QueuedEmail) {
     (await prisma.mailbox.findFirst({ where: { enabled: true }, orderBy: { createdAt: "asc" } }));
 
   const fromEmail = mailbox ? assertSendableFrom(mailbox, input.fromEmail) : null;
+  if (!mailbox && input.fromEmail) {
+    throw new HttpError(400, "Configure an enabled mailbox before choosing a sender.");
+  }
   // Drafts are never delivered, so policy checks wait until someone sends them.
   const isDraft = input.status === "draft";
   // Sequence mail is marketing; replies and manual mail must still reach an

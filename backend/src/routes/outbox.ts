@@ -6,6 +6,7 @@ import { queueEmail } from "../services/emailOutbox";
 import { sendOutboxEmail } from "../services/mailboxSender";
 import { audit } from "../services/recordWrite";
 import { mailboxIdsForLevel, requireMailboxAccess, resolveSendableMailbox } from "../lib/mailboxAccess";
+import { assertSendableFrom } from "../lib/sendableFrom";
 import { emailAddress, emailList, optionalString, requiredString } from "../lib/validate";
 import {
   MAX_OUTBOUND_ATTACHMENT_BYTES,
@@ -76,7 +77,7 @@ outbox.post("/outbox/attachments", async (c) => {
         filename,
         contentType,
         size: bytes.length,
-        content: stored.content,
+        content: new Uint8Array(stored.content),
         storageKey: stored.storageKey,
         sha256: stored.sha256,
         scanStatus: inspection.status,
@@ -270,7 +271,13 @@ outbox.patch("/outbox/:id", async (c) => {
     if (body.htmlBody !== undefined) data.htmlBody = htmlValue(body.htmlBody);
     if (body.scheduledAt !== undefined) data.scheduledAt = scheduledValue(body.scheduledAt);
     if (body.toEmail !== undefined) data.toEmail = emailAddress(body.toEmail);
-    if (body.fromEmail !== undefined) data.fromEmail = optionalString(body.fromEmail, "From address", 200);
+    if (body.fromEmail !== undefined) {
+      const mailbox = existing.mailboxId
+        ? await prisma.mailbox.findUnique({ where: { id: existing.mailboxId }, select: { email: true, aliases: true } })
+        : null;
+      if (!mailbox) return jsonError(c, 400, "Choose a mailbox before setting the sender address.");
+      data.fromEmail = assertSendableFrom(mailbox, optionalString(body.fromEmail, "From address", 200));
+    }
     if (body.ccEmails !== undefined || body.cc !== undefined) {
       const cc = emailList(body.ccEmails ?? body.cc, "CC");
       data.ccEmails = cc.length ? JSON.stringify(cc) : null;

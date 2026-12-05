@@ -5,7 +5,7 @@ import { handleRouteError, isAdminRole, jsonError, requireUser, requireWorkspace
 import { audit } from "../services/recordWrite";
 import { requiredString, optionalString } from "../lib/validate";
 import { emailVerificationRequired } from "../lib/emailVerification";
-import { consumeRateLimit } from "../lib/rateLimit";
+import { consumeRateLimit, rateLimitClientKey } from "../lib/rateLimit";
 import { errorFields, logger } from "../lib/logger";
 import {
   BootstrapClaimLostError,
@@ -20,6 +20,7 @@ import {
   normalizeDataScope,
   parsePermissionList,
   PERMISSION_KEYS,
+  roleDefaults,
   serializePermissions,
   type Permission,
 } from "../lib/permissions";
@@ -32,16 +33,6 @@ class WorkspaceAlreadyJoinedError extends Error {
     super("You already belong to a workspace.");
     this.name = "WorkspaceAlreadyJoinedError";
   }
-}
-
-function setupTokenClientKey(c: { req: { header: (name: string) => string | undefined } }): string {
-  const forwarded = c.req.header("x-forwarded-for");
-  return (
-    forwarded?.split(",")[0]?.trim() ||
-    c.req.header("x-real-ip") ||
-    c.req.header("cf-connecting-ip") ||
-    "unknown"
-  );
 }
 
 function inviteTokenHash(token: string): string {
@@ -116,7 +107,7 @@ workspaces.post("/workspaces", async (c) => {
     }
     if (access.setupTokenRequired) {
       const attempt = await consumeRateLimit(
-        `setup-token:${setupTokenClientKey(c)}`,
+        `setup-token:${rateLimitClientKey(c)}`,
         5,
         15 * 60_000,
       );
@@ -349,14 +340,30 @@ workspaces.post("/workspaces/invites", async (c) => {
       if (escalated) return jsonError(c, 403, `You cannot grant the ${escalated} permission.`);
       permissions = [...new Set(requested)];
     }
+    if (!isAdminRole(user.role) && permissions === null) {
+      const defaults = roleDefaults(role);
+      const escalated = defaults.find((permission) => !actorPermissions.has(permission));
+      if (escalated) {
+        return jsonError(c, 403, `Choose invitation permissions you already hold; ${escalated} is not one.`);
+      }
+    }
     const dataScope = normalizeDataScope(body.dataScope);
     if (!isAdminRole(user.role) && dataScope !== "own" && dataScope !== "team") {
       return jsonError(c, 403, "Only an admin can invite a workspace-wide user.");
     }
-    const teamId =
+    let teamId =
       body.teamId === undefined || body.teamId === null || body.teamId === ""
         ? null
         : String(body.teamId);
+    if (!isAdminRole(user.role)) {
+      if (teamId && teamId !== user.teamId) {
+        return jsonError(c, 403, "You can only invite members into your own team.");
+      }
+      if (dataScope === "team") {
+        if (!user.teamId) return jsonError(c, 400, "Join a team before inviting a team-scoped member.");
+        teamId = user.teamId;
+      }
+    }
     if (teamId) {
       const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true } });
       if (!team) return jsonError(c, 400, "That team could not be found.");

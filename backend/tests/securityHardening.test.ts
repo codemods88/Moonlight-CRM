@@ -1,6 +1,8 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
 import { consumeRateLimit, resetRateLimits } from "../src/lib/rateLimit";
+import { toCsv } from "../src/lib/csv";
+import { toCsv as toListCsv } from "../src/lib/list";
 import { getTestServer, login, ORIGIN, request } from "./helpers";
 
 const previousCap = process.env.SESSION_MAX_ACTIVE;
@@ -43,6 +45,16 @@ describe("cookie mutation protection", () => {
     expect(allowed.status).toBe(201);
     const body = (await allowed.json()) as { record: { id: string } };
     await request(session, `/api/contacts/${body.record.id}`, { method: "DELETE" });
+  });
+});
+
+describe("CSV formula protection", () => {
+  it("neutralises formula-leading text but leaves numbers untouched", () => {
+    expect(toCsv([{ key: "name", label: "Name" }], [{ name: "=HYPERLINK(\"https://evil\")" }])).toContain(
+      "'=HYPERLINK",
+    );
+    expect(toCsv([{ key: "amount", label: "Amount" }], [{ amount: -5 }])).toContain("\n-5\r\n");
+    expect(toListCsv(["Name"], [["+cmd"]])).toContain("'+cmd");
   });
 });
 

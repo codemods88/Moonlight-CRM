@@ -21,6 +21,7 @@ import {
 import { api, qs } from "../lib/api";
 import { useApi, useTitle } from "../lib/hooks";
 import { useMeta } from "../lib/meta";
+import { useCreateQuery } from "../lib/useCreateQuery";
 import { useToast } from "../lib/toast";
 import { addBusinessDays, dueLabel, formatDate, localDateInput, toIsoFromDateInput } from "../lib/format";
 import type { Activity, Task } from "../types";
@@ -440,7 +441,7 @@ export default function TasksPage() {
   const toast = useToast();
   const { meta } = useMeta();
   const [params, setParams] = useSearchParams();
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, openCreate, closeCreate] = useCreateQuery("task");
   const [reloadKey, setReloadKey] = useState(0);
   const [completedIds, setCompletedIds] = useState<Set<string>>(new Set());
   const [followUpTask, setFollowUpTask] = useState<Task | null>(null);
@@ -460,11 +461,6 @@ export default function TasksPage() {
   useEffect(() => {
     const next = new URLSearchParams(params);
     let changed = false;
-    if (params.get("create") === "task") {
-      setCreateOpen(true);
-      next.delete("create");
-      changed = true;
-    }
     if (params.get("task")) {
       setStartTaskId(params.get("task"));
       setTaskModeOpen(true);
@@ -706,7 +702,7 @@ export default function TasksPage() {
             defaultSort="dueDate"
             defaultDir="asc"
             createLabel="Create task"
-            onCreate={() => setCreateOpen(true)}
+            onCreate={openCreate}
             onRowClick={() => undefined}
             onOpenRecord={(row) => `/tasks?task=${row.id}`}
             rowLabel={(row) => row.title}
@@ -794,11 +790,11 @@ export default function TasksPage() {
         </>
       )}
 
-      <Drawer open={createOpen} title="Create task" subtitle="Track a follow-up for your team" onClose={() => setCreateOpen(false)} wide>
+      <Drawer open={createOpen} title="Create task" subtitle="Track a follow-up for your team" onClose={closeCreate} wide>
         <TaskForm
-          onCancel={() => setCreateOpen(false)}
+          onCancel={closeCreate}
           onSaved={() => {
-            setCreateOpen(false);
+            closeCreate();
             refresh();
           }}
         />

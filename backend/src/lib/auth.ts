@@ -112,6 +112,10 @@ export async function resetPasswordWithToken(token: string, newPassword: string)
   await prismaUnscoped.$transaction([
     prismaUnscoped.account.update({ where: { id: account.id }, data: { password } }),
     prismaUnscoped.session.deleteMany({ where: { userId } }),
+    prismaUnscoped.apiKey.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    }),
     prismaUnscoped.passwordResetLink.deleteMany({ where: { userId } }),
     prismaUnscoped.verification.deleteMany({
       where: { value: userId, identifier: { startsWith: "reset-password:" } },

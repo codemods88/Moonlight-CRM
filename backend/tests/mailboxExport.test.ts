@@ -157,7 +157,7 @@ beforeAll(async () => {
       filename: "../invoice\r\n.pdf",
       contentType: "application/pdf",
       size: cleanBytes.length,
-      content: cleanBytes,
+      content: new Uint8Array(cleanBytes),
       scanStatus: "clean",
     },
   });

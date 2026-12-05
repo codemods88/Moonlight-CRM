@@ -1,9 +1,9 @@
 import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { handleRouteError, jsonError, requireUser } from "../lib/http";
+import { handleRouteError, HttpError, jsonError, requireUser } from "../lib/http";
 import {applyIdFilter, buildFilterClauses, dateRangeFor, getListContext, simple, toCsv, type FieldHandler } from "../lib/list";
-import { audit, ensureUser } from "../services/recordWrite";
+import { audit, ensureCompany, ensureUser } from "../services/recordWrite";
 import { createActivity } from "../services/activity";
 import { dateValue, enumValue, idList, optionalString, requiredString } from "../lib/validate";
 import { PRIORITIES } from "../seed/dataset";
@@ -11,6 +11,23 @@ import { PRIORITIES } from "../seed/dataset";
 const tasks = new Hono();
 
 const TASK_TYPES = ["Call", "Email", "To-do"] as const;
+
+async function ensureTaskContact(contactId: string | null | undefined): Promise<string | null> {
+  if (!contactId) return null;
+  const contact = await prisma.contact.findFirst({
+    where: { id: contactId, deletedAt: null },
+    select: { id: true },
+  });
+  if (!contact) throw new HttpError(400, "That contact no longer exists.");
+  return contact.id;
+}
+
+async function ensureTaskQueue(queueId: string | null | undefined): Promise<string | null> {
+  if (!queueId) return null;
+  const queue = await prisma.taskQueue.findFirst({ where: { id: queueId }, select: { id: true } });
+  if (!queue) throw new HttpError(400, "That task queue no longer exists.");
+  return queue.id;
+}
 
 const FILTERS: Record<string, FieldHandler> = {
   assigneeId: simple("assigneeId"),
@@ -151,9 +168,15 @@ tasks.post("/tasks", async (c) => {
     const title = requiredString(body.title, "Task title", 200);
     const dueDate = dateValue(body.dueDate ?? new Date().toISOString(), "Due date");
     const assigneeId = await ensureUser(body.assigneeId ?? user.id);
-    const contactId = typeof body.contactId === "string" && body.contactId ? body.contactId : null;
-    const companyId = typeof body.companyId === "string" && body.companyId ? body.companyId : null;
-    const queueId = typeof body.queueId === "string" && body.queueId ? body.queueId : null;
+    const contactId = await ensureTaskContact(
+      typeof body.contactId === "string" && body.contactId ? body.contactId : null,
+    );
+    const companyId = await ensureCompany(
+      typeof body.companyId === "string" && body.companyId ? body.companyId : null,
+    );
+    const queueId = await ensureTaskQueue(
+      typeof body.queueId === "string" && body.queueId ? body.queueId : null,
+    );
     const created = await prisma.task.create({
       data: {
         title,
@@ -243,9 +266,18 @@ tasks.patch("/tasks/:id", async (c) => {
     if (body.priority !== undefined) data.priority = enumValue(body.priority, PRIORITIES, "Priority");
     if (body.notes !== undefined) data.notes = optionalString(body.notes, "Notes", 2000);
     if (body.assigneeId !== undefined) data.assignee = { connect: { id: await ensureUser(body.assigneeId) } };
-    if (body.queueId !== undefined) data.queue = body.queueId ? { connect: { id: String(body.queueId) } } : { disconnect: true };
-    if (body.contactId !== undefined) data.contact = body.contactId ? { connect: { id: String(body.contactId) } } : { disconnect: true };
-    if (body.companyId !== undefined) data.company = body.companyId ? { connect: { id: String(body.companyId) } } : { disconnect: true };
+    if (body.queueId !== undefined) {
+      const queueId = await ensureTaskQueue(body.queueId ? String(body.queueId) : null);
+      data.queue = queueId ? { connect: { id: queueId } } : { disconnect: true };
+    }
+    if (body.contactId !== undefined) {
+      const contactId = await ensureTaskContact(body.contactId ? String(body.contactId) : null);
+      data.contact = contactId ? { connect: { id: contactId } } : { disconnect: true };
+    }
+    if (body.companyId !== undefined) {
+      const companyId = await ensureCompany(body.companyId ? String(body.companyId) : null);
+      data.company = companyId ? { connect: { id: companyId } } : { disconnect: true };
+    }
     const updated = await prisma.task.update({ where: { id: existing.id }, data, include });
     await audit(user.id, "task.updated", "task", existing.id, `Updated task ${updated.title}`);
     return c.json({ record: updated });

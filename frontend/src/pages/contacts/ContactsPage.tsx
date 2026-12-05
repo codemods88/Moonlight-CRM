@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { Plus, Trash2, UserCog, UserRound, Users } from "lucide-react";
 import { ObjectIndex, type BulkAction, type IndexColumn, type IndexFilter } from "../../components/ObjectIndex";
 import { Drawer, Avatar, Badge, Button, ConfirmDialog, Field, Modal, Select, TextInput } from "../../components/ui";
 import { AssignDialog, ContactForm } from "../../components/forms";
 import { api, qs } from "../../lib/api";
 import { useApi, useTitle } from "../../lib/hooks";
+import { useCreateQuery } from "../../lib/useCreateQuery";
 import { useMeta } from "../../lib/meta";
 import { useToast } from "../../lib/toast";
 import { formatDate, formatRelativeActivity, fullName } from "../../lib/format";
@@ -13,11 +14,10 @@ import type { Contact, Sequence } from "../../types";
 
 export default function ContactsPage() {
   useTitle("Contacts");
-  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const toast = useToast();
   const { meta } = useMeta();
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, openCreate, closeCreate] = useCreateQuery("contact");
   const [reloadKey, setReloadKey] = useState(0);
   const [bulkIds, setBulkIds] = useState<string[]>([]);
   const [assignOpen, setAssignOpen] = useState(false);
@@ -50,16 +50,6 @@ export default function ContactsPage() {
       return next;
     });
   }, [duplicates.data]);
-
-  useEffect(() => {
-    if (params.get("create") === "contact") {
-      setCreateOpen(true);
-      const next = new URLSearchParams(params);
-      next.delete("create");
-      setParams(next, { replace: true });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const mergeGroup = async (group: { email: string; contacts: { id: string }[] }) => {
     const targetId = mergeTargets[group.email] ?? group.contacts[0]?.id;
@@ -222,7 +212,7 @@ export default function ContactsPage() {
         defaultSort="lastActivity"
         defaultDir="desc"
         createLabel="Create contact"
-        onCreate={() => setCreateOpen(true)}
+        onCreate={openCreate}
         onImport={() => navigate("/import/new")}
         onRowClick={() => undefined}
         onOpenRecord={(row) => `/contacts/${row.id}`}
@@ -305,11 +295,11 @@ export default function ContactsPage() {
         )}
       />
 
-      <Drawer open={createOpen} title="Create contact" subtitle="Add a person to your workspace" onClose={() => setCreateOpen(false)} wide>
+      <Drawer open={createOpen} title="Create contact" subtitle="Add a person to your workspace" onClose={closeCreate} wide>
         <ContactForm
-          onCancel={() => setCreateOpen(false)}
+          onCancel={closeCreate}
           onSaved={() => {
-            setCreateOpen(false);
+            closeCreate();
             setReloadKey((value) => value + 1);
           }}
         />

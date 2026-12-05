@@ -1,13 +1,15 @@
-/** Escapes one CSV cell. Values are quoted only when needed. */
-function cell(value: unknown): string {
+/** Escapes one CSV cell and neutralises spreadsheet formulas. */
+export function csvCell(value: unknown): string {
   const text = value === null || value === undefined ? "" : String(value);
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  const safe =
+    typeof value !== "number" && /^[\s]*[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 export function toCsv(headers: { key: string; label: string }[], rows: Record<string, unknown>[]): string {
-  const lines = [headers.map((header) => cell(header.label)).join(",")];
+  const lines = [headers.map((header) => csvCell(header.label)).join(",")];
   for (const row of rows) {
-    lines.push(headers.map((header) => cell(row[header.key])).join(","));
+    lines.push(headers.map((header) => csvCell(row[header.key])).join(","));
   }
   return `${lines.join("\r\n")}\r\n`;
 }

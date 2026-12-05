@@ -411,12 +411,22 @@ mailboxes.delete("/mailboxes/:id", async (c) => {
     if (!existing) return jsonError(c, 404, "That mailbox could not be found.");
     // Deleting the mailbox would null the conversation FK and make this mail
     // visible to every workspace member. Require an explicit cleanup instead.
-    const conversations = await prisma.conversation.count({ where: { mailboxId: existing.id } });
+    const [conversations, outboxRows] = await Promise.all([
+      prisma.conversation.count({ where: { mailboxId: existing.id } }),
+      prisma.emailOutbox.count({ where: { mailboxId: existing.id } }),
+    ]);
     if (conversations > 0) {
       return jsonError(
         c,
         409,
         `This mailbox still has ${conversations} conversation${conversations === 1 ? "" : "s"}. Export or delete that mail, or reassign it to another mailbox, before deleting the mailbox.`,
+      );
+    }
+    if (outboxRows > 0) {
+      return jsonError(
+        c,
+        409,
+        `This mailbox still has ${outboxRows} outbox record${outboxRows === 1 ? "" : "s"}. Archive or discard that outgoing mail before deleting the mailbox.`,
       );
     }
     await prisma.mailbox.delete({ where: { id: existing.id } });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { Building2, Trash2, UserCog } from "lucide-react";
 import { ObjectIndex, type BulkAction, type IndexColumn, type IndexFilter } from "../../components/ObjectIndex";
 import { Drawer, Avatar, Badge, Button, ConfirmDialog, Field, Modal, Select } from "../../components/ui";
@@ -7,6 +7,7 @@ import { AssignDialog, CompanyForm } from "../../components/forms";
 import { api, qs } from "../../lib/api";
 import { useTitle } from "../../lib/hooks";
 import { useMeta } from "../../lib/meta";
+import { useCreateQuery } from "../../lib/useCreateQuery";
 import { useToast } from "../../lib/toast";
 import { formatDate, formatNumber } from "../../lib/format";
 import type { Company } from "../../types";
@@ -51,8 +52,7 @@ export default function CompaniesPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const { meta } = useMeta();
-  const [params, setParams] = useSearchParams();
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, openCreate, closeCreate] = useCreateQuery("company");
   const [reloadKey, setReloadKey] = useState(0);
   const [bulkIds, setBulkIds] = useState<string[]>([]);
   const [assignOpen, setAssignOpen] = useState(false);
@@ -60,16 +60,6 @@ export default function CompaniesPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [editValues, setEditValues] = useState({ industry: "", city: "", ownerId: "" });
-
-  useEffect(() => {
-    if (params.get("create") === "company") {
-      setCreateOpen(true);
-      const next = new URLSearchParams(params);
-      next.delete("create");
-      setParams(next, { replace: true });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const runBulk = async (action: string, payload: Record<string, unknown>) => {
     setBusy(true);
@@ -175,7 +165,7 @@ export default function CompaniesPage() {
         defaultSort="name"
         defaultDir="asc"
         createLabel="Create company"
-        onCreate={() => setCreateOpen(true)}
+        onCreate={openCreate}
         onImport={() => navigate("/import/new")}
         onRowClick={() => undefined}
         onOpenRecord={(row) => `/companies/${row.id}`}
@@ -242,11 +232,11 @@ export default function CompaniesPage() {
         )}
       />
 
-      <Drawer open={createOpen} title="Create company" subtitle="Add a company to your workspace" onClose={() => setCreateOpen(false)} wide>
+      <Drawer open={createOpen} title="Create company" subtitle="Add a company to your workspace" onClose={closeCreate} wide>
         <CompanyForm
-          onCancel={() => setCreateOpen(false)}
+          onCancel={closeCreate}
           onSaved={() => {
-            setCreateOpen(false);
+            closeCreate();
             setReloadKey((value) => value + 1);
           }}
         />

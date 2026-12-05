@@ -14,6 +14,10 @@ import { logger } from "./lib/logger";
 import { rateLimit } from "./lib/rateLimit";
 import { emailVerificationWarnings, productionBootstrapError } from "./lib/emailVerification";
 
+function requestLogPath(path: string): string {
+  return path.replace(/\/(invite|unsubscribe)\/[^/]+/g, "/$1/[redacted]");
+}
+
 async function ensureSchema() {
   try {
     await prisma.$queryRawUnsafe('SELECT 1 FROM "Pipeline" LIMIT 1');
@@ -130,7 +134,7 @@ export async function startServer() {
       const fields = {
         requestId,
         method: c.req.method,
-        path: c.req.path,
+        path: requestLogPath(c.req.path),
         status,
         durationMs,
         userId: sessionUser?.user?.id,

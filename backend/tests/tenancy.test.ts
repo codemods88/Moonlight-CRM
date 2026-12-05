@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
+import { prismaUnscoped } from "../src/lib/prisma";
 import { apiJson, getTestServer, login, markEmailVerified, ORIGIN, request, type Session } from "./helpers";
 
 const run = Date.now().toString(36);
@@ -89,10 +90,93 @@ describe("workspace isolation", () => {
     });
     expect(foreignAssignee.status).toBe(400);
 
+    const foreignTaskContact = await request(a, "/api/tasks", {
+      method: "POST",
+      json: {
+        title: `Cross-tenant task contact ${run}`,
+        dueDate: new Date(Date.now() + 86400000).toISOString(),
+        assigneeId: a.userId,
+        contactId: created.record.id,
+      },
+    });
+    expect(foreignTaskContact.status).toBe(400);
+
+    const ownTask = await apiJson<{ record: { id: string } }>(a, "/api/tasks", {
+      method: "POST",
+      json: {
+        title: `Own task ${run}`,
+        dueDate: new Date(Date.now() + 86400000).toISOString(),
+        assigneeId: a.userId,
+      },
+    });
+    const foreignTaskUpdate = await request(a, `/api/tasks/${ownTask.record.id}`, {
+      method: "PATCH",
+      json: { contactId: created.record.id },
+    });
+    expect(foreignTaskUpdate.status).toBe(400);
+
+    const sequence = await apiJson<{ sequence: { id: string } }>(a, "/api/sequences", {
+      method: "POST",
+      json: { name: `Cross-tenant sequence ${run}` },
+    });
+    const foreignEnrollment = await request(a, `/api/sequences/${sequence.sequence.id}/enroll`, {
+      method: "POST",
+      json: { contactIds: [created.record.id] },
+    });
+    expect(foreignEnrollment.status).toBe(400);
+
+    const bUser = await prismaUnscoped.user.findUniqueOrThrow({ where: { id: b.userId } });
+    const suppression = await prismaUnscoped.emailSuppression.create({
+      data: {
+        workspaceId: bUser.workspaceId!,
+        email: `suppressed.${run}@example.test`,
+        reason: "manual",
+      },
+    });
+    const suppressions = await apiJson<{ suppressions: { id: string; email: string }[] }>(
+      a,
+      "/api/mailboxes/suppressions",
+    );
+    expect(suppressions.suppressions.some((row) => row.id === suppression.id)).toBe(false);
+    expect((await request(a, `/api/mailboxes/suppressions/${suppression.id}`, { method: "DELETE" })).status).toBe(
+      404,
+    );
+
+    const attachment = await prismaUnscoped.emailOutboxAttachment.create({
+      data: {
+        workspaceId: bUser.workspaceId!,
+        filename: `foreign-${run}.txt`,
+        contentType: "text/plain",
+        size: 3,
+        content: Buffer.from("nope"),
+        scanStatus: "quarantined",
+        scanDetail: "test",
+      },
+    });
+    const foreignAttachments = await apiJson<{ attachments: { id: string }[] }>(
+      a,
+      "/api/attachment-quarantine",
+    );
+    expect(foreignAttachments.attachments.some((row) => row.id === attachment.id)).toBe(false);
+    expect(
+      (await request(a, `/api/attachment-quarantine/outbox/${attachment.id}/reject`, { method: "POST", json: {} }))
+        .status,
+    ).toBe(404);
+
     const company = await apiJson<{ record: { id: string } }>(b, "/api/companies", {
       method: "POST",
       json: { name: `Isolated Company ${run}` },
     });
+    const foreignTaskCompany = await request(a, "/api/tasks", {
+      method: "POST",
+      json: {
+        title: `Cross-tenant task company ${run}`,
+        dueDate: new Date(Date.now() + 86400000).toISOString(),
+        assigneeId: a.userId,
+        companyId: company.record.id,
+      },
+    });
+    expect(foreignTaskCompany.status).toBe(400);
     expect((await request(a, `/api/companies/${company.record.id}`)).status).toBe(404);
     expect(
       (

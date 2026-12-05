@@ -4,9 +4,18 @@
  * URL themselves, so pass them a sanitised target and apply a non-public
  * schema explicitly with --schema.
  */
-export function libpqTarget(database: string): { url: string; schema: string | null } {
+export function libpqTarget(database: string): { url: string; schema: string | null; password: string | null } {
   const parsed = new URL(database);
   const schema = parsed.searchParams.get("schema");
+  let password: string | null = null;
+  if (parsed.password) {
+    try {
+      password = decodeURIComponent(parsed.password);
+    } catch {
+      password = parsed.password;
+    }
+    parsed.password = "";
+  }
   for (const key of [
     "schema",
     "connection_limit",
@@ -19,5 +28,6 @@ export function libpqTarget(database: string): { url: string; schema: string | n
   return {
     url: parsed.toString(),
     schema: schema && schema !== "public" ? schema : null,
+    password,
   };
 }

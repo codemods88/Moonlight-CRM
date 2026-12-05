@@ -8,7 +8,11 @@ import crypto from "node:crypto";
  * previous secret.
  */
 function currentSecret(): string {
-  const secret = process.env.MAILBOX_ENCRYPTION_KEY ?? process.env.BETTER_AUTH_SECRET;
+  const configured = process.env.MAILBOX_ENCRYPTION_KEY;
+  if (configured !== undefined && configured.trim().length < 32) {
+    throw new Error("MAILBOX_ENCRYPTION_KEY must be at least 32 characters of high-entropy secret.");
+  }
+  const secret = configured ?? process.env.BETTER_AUTH_SECRET;
   if (!secret) throw new Error("MAILBOX_ENCRYPTION_KEY or BETTER_AUTH_SECRET is required.");
   return secret;
 }

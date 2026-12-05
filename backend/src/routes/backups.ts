@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { AppEnv } from "../lib/http";
 import { handleRouteError, HttpError, jsonError, requireSuperAdmin } from "../lib/http";
+import { appendAuditEntry } from "../services/auditChain";
 import { prismaUnscoped } from "../lib/prisma";
 import {
   backupDirectory,
@@ -36,18 +37,15 @@ async function auditBackup(
   entityId: string,
   summary: string,
 ) {
-  await prismaUnscoped.auditLog
-    .create({
-      data: {
-        workspaceId: user.workspaceId,
-        actorId: user.id,
-        action,
-        entityType: "backup",
-        entityId,
-        summary,
-      },
-    })
-    .catch(() => undefined);
+  await appendAuditEntry({
+    workspaceId: user.workspaceId,
+    actorId: user.id,
+    action,
+    entityType: "backup",
+    entityId,
+    summary,
+    metadata: null,
+  }).catch(() => undefined);
 }
 
 function boolean(value: unknown, fallback: boolean): boolean {

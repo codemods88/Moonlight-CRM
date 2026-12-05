@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
@@ -52,6 +52,7 @@ import { AssignDialog, TicketForm } from "../../components/forms";
 import { api, qs } from "../../lib/api";
 import { useApi, useDebounced, useTitle } from "../../lib/hooks";
 import { useMeta } from "../../lib/meta";
+import { useCreateQuery } from "../../lib/useCreateQuery";
 import { useToast } from "../../lib/toast";
 import { formatDate, fullName } from "../../lib/format";
 import type { Pipeline, Stage, Ticket } from "../../types";
@@ -70,13 +71,12 @@ export default function TicketsPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const { meta } = useMeta();
-  const [params, setParams] = useSearchParams();
   const [view, setView] = useState<"board" | "list">("board");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounced(search, 250);
   const [ownerFilter, setOwnerFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, openCreate, closeCreate] = useCreateQuery("ticket");
   const [listKey, setListKey] = useState(0);
   const [bulkIds, setBulkIds] = useState<string[]>([]);
   const [assignOpen, setAssignOpen] = useState(false);
@@ -85,16 +85,6 @@ export default function TicketsPage() {
   const [busy, setBusy] = useState(false);
   const [editValues, setEditValues] = useState({ status: "", priority: "" });
   const [columns, setColumns] = useState<BoardColumn[]>([]);
-
-  useEffect(() => {
-    if (params.get("create") === "ticket") {
-      setCreateOpen(true);
-      const next = new URLSearchParams(params);
-      next.delete("create");
-      setParams(next, { replace: true });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const boardPath =
     view === "board"
@@ -272,11 +262,11 @@ export default function TicketsPage() {
 
   const overlays = (
     <>
-      <Drawer open={createOpen} title="Create ticket" subtitle="Log a support request for your workspace" onClose={() => setCreateOpen(false)} wide>
+      <Drawer open={createOpen} title="Create ticket" subtitle="Log a support request for your workspace" onClose={closeCreate} wide>
         <TicketForm
-          onCancel={() => setCreateOpen(false)}
+          onCancel={closeCreate}
           onSaved={() => {
-            setCreateOpen(false);
+            closeCreate();
             if (view === "board") reload();
             else setListKey((value) => value + 1);
           }}
@@ -365,7 +355,7 @@ export default function TicketsPage() {
           defaultSort="createDate"
           defaultDir="desc"
           createLabel="Create ticket"
-          onCreate={() => setCreateOpen(true)}
+          onCreate={openCreate}
           onImport={() => navigate("/import/new")}
           onRowClick={() => undefined}
           onOpenRecord={(row) => `/tickets/${row.id}`}
@@ -452,7 +442,7 @@ export default function TicketsPage() {
         </div>
         <div className="page-actions">
           {viewToggle}
-          <Button variant="primary" icon={<Plus size={16} strokeWidth={2} />} onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" icon={<Plus size={16} strokeWidth={2} />} onClick={openCreate}>
             New ticket
           </Button>
         </div>

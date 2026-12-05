@@ -587,8 +587,15 @@ contacts.post("/contacts/bulk", async (c) => {
       const sequenceId = requiredString(payload.sequenceId, "Sequence", 80);
       const sequence = await prisma.sequence.findUnique({ where: { id: sequenceId } });
       if (!sequence) return jsonError(c, 404, "That sequence no longer exists.");
+      const scopedContacts = await prisma.contact.findMany({
+        where: { id: { in: ids }, deletedAt: null },
+        select: { id: true },
+      });
+      if (scopedContacts.length !== ids.length) {
+        return jsonError(c, 400, "One or more contacts no longer exist in this workspace.");
+      }
       let created = 0;
-      for (const contactId of ids) {
+      for (const contactId of scopedContacts.map((contact) => contact.id)) {
         const existing = await prisma.enrollment.findUnique({
           where: { sequenceId_contactId: { sequenceId, contactId } },
         });

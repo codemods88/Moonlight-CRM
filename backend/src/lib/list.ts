@@ -155,8 +155,9 @@ export function nameSearch(search: string | undefined, fields: string[]): Record
 export function csvEscape(value: unknown): string {
   if (value === null || value === undefined) return "";
   const text = String(value);
-  if (/[",\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
-  return text;
+  const safe = typeof value !== "number" && /^[\s]*[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  if (/[",\n\r]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+  return safe;
 }
 
 export function toCsv(headers: string[], rows: (string | number | null | undefined)[][]): string {

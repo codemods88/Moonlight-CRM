@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { prisma } from "../lib/prisma";
+import { currentWorkspaceScope, prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireWorkspace } from "../lib/http";
 import { hasPermission } from "../lib/permissions";
 import { audit } from "../services/recordWrite";
@@ -18,12 +18,19 @@ function resourceType(value: string): ResourceType | null {
   return value in RESOURCE_MODEL ? (value as ResourceType) : null;
 }
 
-async function recordExists(type: ResourceType, id: string): Promise<boolean> {
-  const row = await (prisma[RESOURCE_MODEL[type]] as typeof prisma.contact).findFirst({
+async function findRecord(type: ResourceType, id: string) {
+  return (prisma[RESOURCE_MODEL[type]] as typeof prisma.contact).findFirst({
     where: { id },
-    select: { id: true },
+    select: { id: true, ownerId: true },
   });
-  return Boolean(row);
+}
+
+function canWriteRecord(type: ResourceType, id: string, ownerId: string | null): boolean {
+  const scope = currentWorkspaceScope();
+  if (!scope) return false;
+  if (!scope.visibleOwnerIds) return true;
+  if (ownerId && scope.visibleOwnerIds.includes(ownerId)) return true;
+  return Boolean(scope.sharedWriteIds?.[type]?.includes(id));
 }
 
 recordShares.get("/records/:type/:id/shares", async (c) => {
@@ -32,7 +39,7 @@ recordShares.get("/records/:type/:id/shares", async (c) => {
     const type = resourceType(c.req.param("type"));
     if (!type) return jsonError(c, 404, "That record type is not supported.");
     const id = c.req.param("id");
-    if (!(await recordExists(type, id))) return jsonError(c, 404, "That record could not be found.");
+    if (!(await findRecord(type, id))) return jsonError(c, 404, "That record could not be found.");
     const shares = await prisma.recordShare.findMany({
       where: { resourceType: type, resourceId: id },
       orderBy: { createdAt: "desc" },
@@ -69,12 +76,16 @@ recordShares.post("/records/:type/:id/shares", async (c) => {
     const type = resourceType(c.req.param("type"));
     if (!type) return jsonError(c, 404, "That record type is not supported.");
     const id = c.req.param("id");
-    if (!(await recordExists(type, id))) return jsonError(c, 404, "That record could not be found.");
+    const record = await findRecord(type, id);
+    if (!record) return jsonError(c, 404, "That record could not be found.");
 
     const body = await c.req.json().catch(() => ({}));
     const userId = typeof body.userId === "string" ? body.userId : null;
     const teamId = typeof body.teamId === "string" ? body.teamId : null;
     const level = body.level === "write" ? "write" : "read";
+    if (level === "write" && !canWriteRecord(type, id, record.ownerId)) {
+      return jsonError(c, 403, "You can only re-share this record for reading.");
+    }
     if (Boolean(userId) === Boolean(teamId)) {
       return jsonError(c, 400, "Choose one user or one team to share with.");
     }

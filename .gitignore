@@ -4,6 +4,7 @@ dist
 !.env.example
 backend/.env
 !backend/.env.example
+backend/prisma/dev.db
 backend/prisma/dev.db-journal
 backend/prisma/dev.db-wal
 backend/prisma/dev.db-shm

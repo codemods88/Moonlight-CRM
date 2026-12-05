@@ -650,15 +650,17 @@ export default function SettingsPage() {
                       >
                         Sign out
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        icon={<KeyRound size={14} />}
-                        loading={resetLinkLoading === user.id}
-                        onClick={() => void createResetLink(user)}
-                      >
-                        Reset link
-                      </Button>
+                      {isAdmin ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={<KeyRound size={14} />}
+                          loading={resetLinkLoading === user.id}
+                          onClick={() => void createResetLink(user)}
+                        >
+                          Reset link
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="ghost"

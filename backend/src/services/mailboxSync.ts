@@ -391,7 +391,7 @@ async function storeAttachments(
         filename,
         contentType,
         size: bytes.length,
-        content: stored.content,
+        content: new Uint8Array(stored.content),
         storageKey: stored.storageKey,
         sha256: stored.sha256,
         scanStatus: scan.status,

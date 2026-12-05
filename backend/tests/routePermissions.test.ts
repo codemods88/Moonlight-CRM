@@ -49,9 +49,9 @@ const CASES: Array<[method: string, path: string, permission: ReturnType<typeof 
   // Quarantine routes enforce mailbox-level access inside the router, so they
   // intentionally have no central permission (a delegated mailbox manager may
   // not hold the workspace-wide mailboxes.manage permission).
-  ["GET", "/api/attachment-quarantine", null],
-  ["POST", "/api/attachment-quarantine/message/abc/release", null],
-  ["POST", "/api/attachment-quarantine/outbox/abc/reject", null],
+  ["GET", "/api/attachment-quarantine", "mailboxes.read"],
+  ["POST", "/api/attachment-quarantine/message/abc/release", "mailboxes.reply"],
+  ["POST", "/api/attachment-quarantine/outbox/abc/reject", "mailboxes.reply"],
   ["GET", "/api/attachments/message/abc", "mailboxes.read"],
 
   // Notification stream

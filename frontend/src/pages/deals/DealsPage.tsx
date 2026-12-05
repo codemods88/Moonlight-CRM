@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   closestCorners,
   DndContext,
@@ -47,6 +47,7 @@ import { AssignDialog, DealForm } from "../../components/forms";
 import { api, qs } from "../../lib/api";
 import { useApi, useDebounced, useTitle } from "../../lib/hooks";
 import { useMeta } from "../../lib/meta";
+import { useCreateQuery } from "../../lib/useCreateQuery";
 import { useToast } from "../../lib/toast";
 import { formatDate, formatMoney, formatRelativeActivity } from "../../lib/format";
 import type { Deal, Pipeline, Stage } from "../../types";
@@ -65,7 +66,6 @@ const SORTS = [
 
 export default function DealsPage() {
   useTitle("Deals");
-  const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const toast = useToast();
   const { meta } = useMeta();
@@ -78,7 +78,7 @@ export default function DealsPage() {
   const [columns, setColumns] = useState<BoardColumn[]>([]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [cardOptions, setCardOptions] = useState({ company: true, owner: true, lastActivity: true });
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, openCreate, closeCreate] = useCreateQuery("deal");
   const [pendingLost, setPendingLost] = useState<PendingLost>(null);
   const [lostReason, setLostReason] = useState("");
   const [savingLost, setSavingLost] = useState(false);
@@ -99,16 +99,6 @@ export default function DealsPage() {
   useEffect(() => {
     if (board.data) setColumns(board.data.columns);
   }, [board.data]);
-
-  useEffect(() => {
-    if (params.get("create") === "deal") {
-      setCreateOpen(true);
-      const next = new URLSearchParams(params);
-      next.delete("create");
-      setParams(next, { replace: true });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   useEffect(() => {
     setEditValues((current) => ({ ...current, ownerId: current.ownerId || meta.users[0]?.id || "" }));
@@ -331,7 +321,7 @@ export default function DealsPage() {
           <Button variant="outline" icon={<Settings2 size={15} strokeWidth={1.75} />} onClick={() => navigate("/settings")}>
             Edit stages
           </Button>
-          <Button variant="primary" icon={<Plus size={16} strokeWidth={2} />} onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" icon={<Plus size={16} strokeWidth={2} />} onClick={openCreate}>
             Create deal
           </Button>
         </div>
@@ -459,7 +449,7 @@ export default function DealsPage() {
           defaultSort="closeDate"
           defaultDir="asc"
           createLabel="Create deal"
-          onCreate={() => setCreateOpen(true)}
+          onCreate={openCreate}
           onImport={() => navigate("/import/new")}
           onRowClick={() => undefined}
           onOpenRecord={(row) => `/deals/${row.id}`}
@@ -550,13 +540,13 @@ export default function DealsPage() {
         open={createOpen}
         title="Create deal"
         subtitle="Add a deal to the Sales Pipeline"
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreate}
         wide
       >
         <DealForm
-          onCancel={() => setCreateOpen(false)}
+          onCancel={closeCreate}
           onSaved={() => {
-            setCreateOpen(false);
+            closeCreate();
             setListKey((value) => value + 1);
             board.reload();
           }}

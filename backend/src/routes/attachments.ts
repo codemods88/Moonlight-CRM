@@ -190,6 +190,9 @@ attachments.post("/attachment-quarantine/:kind/:id/release", async (c) => {
     const attachment = await loadAttachment(kind, c.req.param("id"));
     if (!attachment) return jsonError(c, 404, "That quarantined attachment could not be found.");
     const { user } = await requireManager(c, attachment.mailboxId);
+    if (attachment.scanStatus !== "quarantined") {
+      return jsonError(c, 409, "That attachment is not quarantined.");
+    }
 
     const bytes = await readAttachmentBytes(attachment);
     const scan = inspectAttachment(attachment.filename, attachment.contentType, bytes);
@@ -239,6 +242,9 @@ attachments.post("/attachment-quarantine/:kind/:id/reject", async (c) => {
     const attachment = await loadAttachment(kind, c.req.param("id"));
     if (!attachment) return jsonError(c, 404, "That quarantined attachment could not be found.");
     const { user } = await requireManager(c, attachment.mailboxId);
+    if (attachment.scanStatus !== "quarantined") {
+      return jsonError(c, 409, "That attachment is not quarantined.");
+    }
 
     await deleteAttachmentBytes(attachment.storageKey);
     if (kind === "message") {

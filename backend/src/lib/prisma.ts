@@ -41,6 +41,11 @@ export function currentWorkspaceId(): string {
   return id;
 }
 
+/** The active request scope, used where a route must mirror the Prisma filters. */
+export function currentWorkspaceScope(): WorkspaceStore | undefined {
+  return workspaceContext.getStore();
+}
+
 const TENANT_MODELS = new Set([
   "User",
   "Team",
@@ -65,6 +70,8 @@ const TENANT_MODELS = new Set([
   "WorkspaceInvite",
   "CustomField",
   "EmailOutbox",
+  "EmailOutboxAttachment",
+  "EmailSuppression",
   "EmailSendAttempt",
   "Mailbox",
   "MailboxAccess",
@@ -200,7 +207,11 @@ function scopedArgs(
     return args;
   }
   if (operation === "upsert") {
-    args.where = { ...(args.where ?? {}), workspaceId };
+    const where = { ...(args.where ?? {}), workspaceId };
+    args.where =
+      visibleOwnerIds && ownerField
+        ? { ...where, [ownerField]: { in: visibleOwnerIds } }
+        : where;
     args.create = { ...(args.create ?? {}), workspaceId };
     return args;
   }

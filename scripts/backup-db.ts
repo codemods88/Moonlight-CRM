@@ -160,7 +160,7 @@ async function backupSqlite(database: string, target: string): Promise<void> {
 
 async function backupPostgres(database: string, target: string): Promise<void> {
   const pgDump = binary("PG_DUMP", "pg_dump");
-  const { url, schema } = libpqTarget(database);
+  const { url, schema, password } = libpqTarget(database);
   const args = [
     pgDump,
     "--format=custom",
@@ -175,6 +175,7 @@ async function backupPostgres(database: string, target: string): Promise<void> {
     cmd: args,
     stdout: "inherit",
     stderr: "inherit",
+    env: password ? { ...process.env, PGPASSWORD: password } : process.env,
   });
   const code = await proc.exited;
   if (code !== 0) {

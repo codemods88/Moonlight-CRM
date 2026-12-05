@@ -421,6 +421,9 @@ settings.patch("/settings/users/:id", async (c) => {
 
     const actorIsSuper = actor.role === "super_admin";
     const actorIsAdmin = isAdminRole(actor.role);
+    if (!actorIsAdmin && (target.teamId ?? null) !== (actor.teamId ?? null)) {
+      return jsonError(c, 403, "You can only manage members of your own team.");
+    }
     if (target.role === "super_admin" && !actorIsSuper) {
       return jsonError(c, 403, "Only a Super Admin can change another Super Admin.");
     }
@@ -459,6 +462,14 @@ settings.patch("/settings/users/:id", async (c) => {
 
     if (body.permissions !== undefined) {
       if (body.permissions === null) {
+        if (!actorIsAdmin) {
+          const actorPermissions = effectivePermissions(actor);
+          const defaults = effectivePermissions({ ...target, permissions: null });
+          const escalated = [...defaults].find((permission) => !actorPermissions.has(permission));
+          if (escalated) {
+            return jsonError(c, 403, `You cannot grant the ${escalated} permission.`);
+          }
+        }
         data.permissions = null;
       } else {
         if (!Array.isArray(body.permissions)) return jsonError(c, 400, "Permissions must be a list.");
@@ -487,6 +498,9 @@ settings.patch("/settings/users/:id", async (c) => {
 
     if (body.jobTitle !== undefined) data.jobTitle = optionalString(body.jobTitle, "Job title", 120);
     if (body.teamId !== undefined) {
+      if (!actorIsAdmin) {
+        return jsonError(c, 403, "Only an admin can change team membership.");
+      }
       if (body.teamId === null || body.teamId === "") {
         data.teamId = null;
       } else {

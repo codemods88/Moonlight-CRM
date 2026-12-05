@@ -251,6 +251,7 @@ async function restorePostgres(source: string, database: string): Promise<void> 
     cmd: snapshotArgs,
     stdout: "inherit",
     stderr: "inherit",
+    env: target.password ? { ...process.env, PGPASSWORD: target.password } : process.env,
   });
   const snapshotCode = await snapshot.exited;
   if (snapshotCode !== 0) {
@@ -277,6 +278,7 @@ async function restorePostgres(source: string, database: string): Promise<void> 
     cmd: restoreArgs,
     stdout: "inherit",
     stderr: "inherit",
+    env: target.password ? { ...process.env, PGPASSWORD: target.password } : process.env,
   });
   const restoreCode = await restore.exited;
   if (restoreCode !== 0) {

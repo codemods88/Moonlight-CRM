@@ -225,8 +225,15 @@ sequences.post("/sequences/:id/enroll", async (c) => {
     if (!sequence) return jsonError(c, 404, "That sequence could not be found.");
     const body = await c.req.json().catch(() => ({}));
     const contactIds = idList(body.contactIds ?? body.ids);
+    const scopedContacts = await prisma.contact.findMany({
+      where: { id: { in: contactIds }, deletedAt: null },
+      select: { id: true },
+    });
+    if (scopedContacts.length !== contactIds.length) {
+      return jsonError(c, 400, "One or more contacts no longer exist in this workspace.");
+    }
     let created = 0;
-    for (const contactId of contactIds) {
+    for (const contactId of scopedContacts.map((contact) => contact.id)) {
       const existing = await prisma.enrollment.findUnique({
         where: { sequenceId_contactId: { sequenceId: sequence.id, contactId } },
       });

@@ -87,6 +87,25 @@ describe("composer flow", () => {
     expect(rows).toBe(1);
   });
 
+  it("rejects a spoofed sender on a draft update", async () => {
+    const mailboxId = await createMailbox("sender");
+    const draft = await apiJson<{ email: { id: string } }>(superAdmin, "/api/outbox", {
+      method: "POST",
+      json: {
+        mailboxId,
+        toEmail: "recipient@example.com",
+        subject: "Sender validation",
+        body: "Draft body",
+        status: "draft",
+      },
+    });
+    const spoofed = await request(superAdmin, `/api/outbox/${draft.email.id}`, {
+      method: "PATCH",
+      json: { fromEmail: "attacker@example.com" },
+    });
+    expect(spoofed.status).toBe(400);
+  });
+
   it("refuses to attach a draft to a thread in another mailbox", async () => {
     const mailboxId = await createMailbox("owner");
     const otherMailboxId = await createMailbox("other");

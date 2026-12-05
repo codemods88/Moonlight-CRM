@@ -1,18 +1,29 @@
 import type { Context, Next } from "hono";
+import { getConnInfo } from "hono/bun";
 import { prismaUnscoped } from "./prisma";
 
-function clientKey(c: Context): string {
-  const forwarded = c.req.header("x-forwarded-for");
-  const ip =
-    forwarded
-      ?.split(",")[0]
-      ?.trim() ||
-    c.req.header("x-real-ip") ||
-    c.req.header("cf-connecting-ip") ||
-    "";
-  // Hosts without a proxy header share one bucket. That is intentionally
-  // conservative: it can only slow abusive bursts, never allow more.
-  return ip || "unknown";
+/**
+ * Uses the actual Bun socket address. Forwarded headers are only trusted when
+ * TRUST_PROXY=true, because a direct client can spoof them to rotate buckets.
+ * Without a usable socket address every caller shares one conservative bucket.
+ */
+export function rateLimitClientKey(c: Context): string {
+  try {
+    const address = getConnInfo(c).remote.address;
+    if (address) return address;
+  } catch {
+    // Tests and non-Bun adapters may not expose connection info.
+  }
+  if ((process.env.TRUST_PROXY ?? "").trim().toLowerCase() === "true") {
+    const forwarded = c.req.header("x-forwarded-for");
+    return (
+      forwarded?.split(",")[0]?.trim() ||
+      c.req.header("x-real-ip") ||
+      c.req.header("cf-connecting-ip") ||
+      "unknown"
+    );
+  }
+  return "unknown";
 }
 
 /**
@@ -68,7 +79,7 @@ export async function consumeRateLimit(
 
 export function rateLimit(name: string, limit: number, windowMs: number) {
   return async (c: Context, next: Next) => {
-    const result = await consumeRateLimit(`${name}:${clientKey(c)}`, limit, windowMs);
+    const result = await consumeRateLimit(`${name}:${rateLimitClientKey(c)}`, limit, windowMs);
     if (!result.ok) {
       c.header("Retry-After", String(result.retryAfter));
       c.header("Cache-Control", "no-store");

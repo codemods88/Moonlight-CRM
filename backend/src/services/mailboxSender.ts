@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { currentWorkspaceId, prisma } from "../lib/prisma";
 import { publishWorkspaceEvent } from "../lib/events";
 import { deliverMail, type SendAttachment } from "../lib/mailClient";
+import { assertSendableFrom } from "../lib/sendableFrom";
 import { unsubscribeToken } from "../lib/deliverability";
 import { createActivity } from "./activity";
 import { audit } from "./recordWrite";
@@ -203,6 +204,7 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
       }));
   }
   if (!mailbox) throw new Error("Configure an enabled mailbox before sending email.");
+  const fromEmail = assertSendableFrom(mailbox, email.fromEmail);
 
   // Suppression and DLP are checked before claiming so a blocked address never
   // consumes an attempt or advances a sequence.
@@ -296,7 +298,7 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
       inReplyTo: email.inReplyTo,
       references: email.references,
       html,
-      fromEmail: email.fromEmail,
+      fromEmail,
       attachments,
       headers: email.kind === "sequence" ? unsubscribeHeaders(email.workspaceId, email.toEmail) : undefined,
     });
@@ -330,7 +332,7 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
               authorName: author?.name ?? mailbox.fromName,
               authorId: email.createdById ?? null,
               subject: email.subject,
-              fromEmail: email.fromEmail ?? mailbox.email,
+              fromEmail: fromEmail ?? mailbox.email,
               toEmail: email.toEmail,
               ccEmails: email.ccEmails,
               bccEmails: email.bccEmails,
