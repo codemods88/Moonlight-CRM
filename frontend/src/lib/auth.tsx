@@ -26,6 +26,15 @@ function applyWorkspacePreferences(user: AuthUser | null): void {
   applyBrand(user?.workspace?.brandColor ?? null);
 }
 
+function clearOnboardingDrafts(): void {
+  try {
+    sessionStorage.removeItem("moonlight:onboarding-workspace-name");
+    sessionStorage.removeItem("moonlight:onboarding-invite-token");
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 type LoginResult = { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
 type SessionPolicy = { idleTimeoutSeconds: number; warningSeconds: number };
 type MeResponse = { user: AuthUser; sessionPolicy?: SessionPolicy };
@@ -104,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api.post("/auth/sign-out", {});
     } finally {
+      clearOnboardingDrafts();
       setUser(null);
       setSessionPolicy(null);
     }

@@ -32,6 +32,16 @@ export default function SignupPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (inviteToken) return;
+    try {
+      sessionStorage.removeItem("moonlight:onboarding-invite-token");
+      sessionStorage.removeItem("moonlight:onboarding-workspace-name");
+    } catch {
+      /* storage unavailable */
+    }
+  }, [inviteToken]);
+
+  useEffect(() => {
     if (!inviteToken) return;
     let cancelled = false;
     void api
