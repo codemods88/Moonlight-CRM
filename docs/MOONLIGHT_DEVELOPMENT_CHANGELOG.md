@@ -178,3 +178,11 @@ Verification: SQLite 292 passed / 1 skipped / 0 failed; PostgreSQL 285 passed / 
 - Added the commercial tables to tenant scoping and migration coverage, with property-based rounding tests and SQLite/PostgreSQL persistence tests.
 
 Existing `Deal.amount` values remain in major units and are not migrated.
+
+## Commercial document API
+
+- Added authenticated, workspace-scoped CRUD routes for quotes and invoices. Creation calls the commercial document helpers; updates replace line snapshots and recalculate totals in integer minor units.
+- Quote and invoice updates remain tenant-safe: foreign deal/quote links are rejected, currency changes require replacement lines, and invoice payments cannot exceed the total.
+- Added OpenAPI paths and schemas, record permissions, audit events, and a two-workspace API test covering reads, writes, updates, deletes, cross-tenant rejection and overpayment rejection.
+
+Verification: SQLite 302 passed / 1 skipped / 0 failed; PostgreSQL focused route test 1 passed / 0 failed; typecheck, lint, schema validation and production build pass.

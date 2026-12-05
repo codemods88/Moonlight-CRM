@@ -21,7 +21,7 @@ No confirmed P0 (authentication bypass, cross-tenant read, data-loss bug) was fo
 | Order | Item | ID | Acceptance criteria |
 | --- | --- | --- | --- |
 | 1 | API-key network and rotation controls | SEC-06 | CIDR allowlist, per-key quota, last-used IP, expiry warning, dual-key rotation window |
-| 2 | Quotes and invoices | FEAT-01 | Products, quotes, revisions, approvals, invoices, partial payments, credit notes, PDFs, numbering, tests |
+| 2 | Quotes and invoices | FEAT-01 | **Partial:** integer minor-unit quote/invoice models and workspace CRUD routes; still missing products, revisions, approvals, partial payments, credit notes, PDFs, sales orders, UI and browser tests |
 | 3 | Customer portal | FEAT-02 | Separate identity, invite/accept, scoped reads, quote approval, invoice/payment view, uploads, tickets |
 | 4 | Workflow automation | FEAT-03 | Durable leased worker, triggers/conditions/delays, retries, idempotency, execution history, builder UI |
 | 5 | Independent penetration test | — | External test, remediation of P1 findings, summary published |

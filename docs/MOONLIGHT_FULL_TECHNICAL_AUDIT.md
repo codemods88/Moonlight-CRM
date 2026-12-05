@@ -50,7 +50,7 @@ Every business table carries `workspaceId` (some nullable for legacy rows). The 
 | Search | Working | SQLite FTS5 / PostgreSQL GIN, workspace-filtered |
 | API and API keys | Working | OpenAPI served, scoped keys, service accounts |
 | Backups | Working | Verified SQLite/PostgreSQL backups, encryption, offsite copy, in-app policy |
-| Quotes, invoices, products | **Missing** | No models, routes or UI |
+| Quotes, invoices, products | **Partial** | Integer minor-unit models and workspace CRUD routes; no products, revisions, approvals, payments, credit notes, PDFs or UI |
 | Customer portal | **Missing** | No customer identity or portal routes |
 | Workflow automation | **Missing** | Sequences are a narrower, separate engine |
 | AI assistant | **Missing** | No provider abstraction |

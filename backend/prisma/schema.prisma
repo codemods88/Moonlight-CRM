@@ -445,6 +445,7 @@ model Deal {
   contacts       DealContact[]
   companies      DealCompany[]
   quotes         Quote[]
+  invoices       Invoice[]
 
   @@index([ownerId])
   @@index([stageId])
@@ -540,6 +541,7 @@ model Invoice {
   workspaceId      String
   workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   dealId           String?
+  deal             Deal?     @relation(fields: [dealId], references: [id], onDelete: SetNull)
   quoteId          String?
   quote            Quote?    @relation(fields: [quoteId], references: [id], onDelete: SetNull)
   number           String

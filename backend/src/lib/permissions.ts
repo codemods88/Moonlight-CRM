@@ -155,6 +155,8 @@ export function requiredPermission(
     normalized.startsWith("/contacts") ||
     normalized.startsWith("/companies") ||
     normalized.startsWith("/deals") ||
+    normalized.startsWith("/quotes") ||
+    normalized.startsWith("/invoices") ||
     normalized.startsWith("/tickets") ||
     normalized.startsWith("/tasks") ||
     normalized.startsWith("/activities") ||

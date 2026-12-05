@@ -70,6 +70,8 @@ openapi.get("/openapi.json", (c) =>
       { name: "contacts" },
       { name: "companies" },
       { name: "deals" },
+      { name: "quotes" },
+      { name: "invoices" },
       { name: "tickets" },
       { name: "api-keys" },
       { name: "record-shares" },
@@ -128,6 +130,49 @@ openapi.get("/openapi.json", (c) =>
           },
           required: ["name", "amount", "pipelineId", "stageId", "closeDate"],
         },
+        QuoteInput: {
+          type: "object",
+          properties: {
+            dealId: { type: "string" },
+            number: { type: "string" },
+            currency: { type: "string", pattern: "^[A-Z]{3}$" },
+            currencyDecimals: { type: "integer", minimum: 0, maximum: 3 },
+            status: { type: "string" },
+            notes: { type: "string" },
+            validUntil: { type: "string", format: "date-time" },
+            lines: { type: "array", items: { $ref: "#/components/schemas/CommercialLineInput" } },
+          },
+          required: ["number", "currency", "lines"],
+        },
+        InvoiceInput: {
+          type: "object",
+          properties: {
+            dealId: { type: "string" },
+            quoteId: { type: "string" },
+            number: { type: "string" },
+            currency: { type: "string", pattern: "^[A-Z]{3}$" },
+            currencyDecimals: { type: "integer", minimum: 0, maximum: 3 },
+            status: { type: "string" },
+            notes: { type: "string" },
+            issuedAt: { type: "string", format: "date-time" },
+            dueAt: { type: "string", format: "date-time" },
+            amountPaidMinor: { type: "integer", minimum: 0 },
+            lines: { type: "array", items: { $ref: "#/components/schemas/CommercialLineInput" } },
+          },
+          required: ["number", "currency", "lines"],
+        },
+        CommercialLineInput: {
+          type: "object",
+          properties: {
+            description: { type: "string" },
+            quantityMilli: { type: "integer", minimum: 0 },
+            unitPriceMinor: { type: "integer", minimum: 0 },
+            discountBasisPoints: { type: "integer", minimum: 0, maximum: 10000 },
+            taxRateBasisPoints: { type: "integer", minimum: 0, maximum: 10000 },
+            sortOrder: { type: "integer", minimum: 0 },
+          },
+          required: ["description", "quantityMilli", "unitPriceMinor"],
+        },
         TicketInput: {
           type: "object",
           properties: {
@@ -153,6 +198,8 @@ openapi.get("/openapi.json", (c) =>
       ...crudPaths("contacts", "records", "Contact"),
       ...crudPaths("companies", "records", "Company"),
       ...crudPaths("deals", "records", "Deal"),
+      ...crudPaths("quotes", "records", "Quote"),
+      ...crudPaths("invoices", "records", "Invoice"),
       ...crudPaths("tickets", "records", "Ticket"),
       "/api-keys": {
         get: {

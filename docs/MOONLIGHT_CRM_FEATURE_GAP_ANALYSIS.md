@@ -25,12 +25,12 @@ Legend: **Working** = server route + persistence + UI; **Partial** = some of the
 | Capability | Status |
 | --- | --- |
 | Product/service catalogue | **Missing** |
-| Customer quotations | **Missing** |
-| Custom quotation numbers | **Missing** |
-| Line items | **Missing** |
-| Discounts | **Missing** |
-| Tax calculations | **Missing** |
-| Expiry dates | **Missing** |
+| Customer quotations | **Partial** | Workspace-scoped API; no customer approval or UI |
+| Custom quotation numbers | **Working** | Unique per workspace, chosen by the caller |
+| Line items | **Working** | Integer quantities and minor-unit prices, with stored snapshots |
+| Discounts | **Working** | Basis-point discounts per line |
+| Tax calculations | **Working** | Basis-point tax on discounted line totals |
+| Expiry dates | **Working** | Quote valid-until date |
 | PDF generation | **Missing** |
 | Customer approval | **Missing** |
 | Revision history | **Missing** |
