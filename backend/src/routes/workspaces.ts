@@ -4,6 +4,7 @@ import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { handleRouteError, isAdminRole, jsonError, requireUser, requireWorkspace } from "../lib/http";
 import { audit } from "../services/recordWrite";
 import { requiredString, optionalString } from "../lib/validate";
+import { emailVerificationRequired } from "../lib/emailVerification";
 import {
   effectivePermissions,
   normalizeDataScope,
@@ -95,7 +96,7 @@ workspaces.get("/workspaces/invite/:token", async (c) => {
 workspaces.post("/workspaces", async (c) => {
   try {
     const { user } = await requireUser(c);
-    if (!user.emailVerified) {
+    if (emailVerificationRequired() && !user.emailVerified) {
       return c.json(
         {
           error: "Verify your email address before creating a workspace. Check your inbox for the verification link.",
@@ -132,7 +133,7 @@ workspaces.post("/workspaces", async (c) => {
 workspaces.post("/workspaces/accept", async (c) => {
   try {
     const { user } = await requireUser(c);
-    if (!user.emailVerified) {
+    if (emailVerificationRequired() && !user.emailVerified) {
       return c.json(
         {
           error: "Verify your email address before accepting a workspace invitation. Check your inbox for the verification link.",

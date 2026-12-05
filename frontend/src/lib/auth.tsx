@@ -37,11 +37,16 @@ function clearOnboardingDrafts(): void {
 
 type LoginResult = { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
 type SessionPolicy = { idleTimeoutSeconds: number; warningSeconds: number };
-type MeResponse = { user: AuthUser; sessionPolicy?: SessionPolicy };
+type MeResponse = {
+  user: AuthUser;
+  sessionPolicy?: SessionPolicy;
+  emailVerificationRequired?: boolean;
+};
 
 type AuthContextValue = {
   user: AuthUser | null;
   sessionPolicy: SessionPolicy | null;
+  emailVerificationRequired: boolean;
   loading: boolean;
   login: (email: string, password: string, rememberMe: boolean) => Promise<LoginResult>;
   signup: (name: string, email: string, password: string) => Promise<AuthUser | null>;
@@ -54,6 +59,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sessionPolicy, setSessionPolicy] = useState<SessionPolicy | null>(null);
+  const [emailVerificationRequired, setEmailVerificationRequired] = useState(true);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -61,9 +67,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const data = await api.get<MeResponse>("/me");
       setUser(data.user);
       setSessionPolicy(data.sessionPolicy ?? null);
+      setEmailVerificationRequired(data.emailVerificationRequired ?? true);
     } catch {
       setUser(null);
       setSessionPolicy(null);
+      setEmailVerificationRequired(true);
     } finally {
       setLoading(false);
     }
@@ -93,6 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const data = await api.get<MeResponse>("/me");
       setUser(data.user);
       setSessionPolicy(data.sessionPolicy ?? null);
+      setEmailVerificationRequired(data.emailVerificationRequired ?? true);
       return result ?? {};
     },
     [],
@@ -104,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const data = await api.get<MeResponse>("/me");
       setUser(data.user);
       setSessionPolicy(data.sessionPolicy ?? null);
+      setEmailVerificationRequired(data.emailVerificationRequired ?? true);
       return data.user;
     },
     [],
@@ -120,8 +130,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ user, sessionPolicy, loading, login, signup, logout, refresh }),
-    [user, sessionPolicy, loading, login, signup, logout, refresh],
+    () => ({
+      user,
+      sessionPolicy,
+      emailVerificationRequired,
+      loading,
+      login,
+      signup,
+      logout,
+      refresh,
+    }),
+    [user, sessionPolicy, emailVerificationRequired, loading, login, signup, logout, refresh],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

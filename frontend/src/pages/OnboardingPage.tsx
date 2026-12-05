@@ -9,7 +9,7 @@ import { useTitle } from "../lib/hooks";
 import { useToast } from "../lib/toast";
 
 export default function OnboardingPage() {
-  const { user, loading, refresh, logout } = useAuth();
+  const { user, loading, refresh, logout, emailVerificationRequired } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   useTitle("Set up your workspace");
@@ -35,7 +35,7 @@ export default function OnboardingPage() {
   const [busy, setBusy] = useState(false);
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const unverified = user?.emailVerified === false;
+  const unverified = user?.emailVerified === false && emailVerificationRequired;
 
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
@@ -130,6 +130,10 @@ export default function OnboardingPage() {
             >
               Resend verification email
             </Button>
+          </div>
+        ) : user?.emailVerified === false ? (
+          <div className="inline-note" style={{ marginBottom: 14 }} role="status">
+            Email verification is not required on this instance. You can create your workspace now.
           </div>
         ) : null}
 

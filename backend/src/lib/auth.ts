@@ -8,6 +8,7 @@ import { prismaUnscoped } from "./prisma";
 import { databaseProvider } from "./database";
 import { audit } from "../services/recordWrite";
 import { sendSystemEmail } from "../services/systemEmail";
+import { emailVerificationRequired } from "./emailVerification";
 
 const allowedSignupDomains = (process.env.SIGNUP_ALLOWED_DOMAINS ?? "")
   .split(",")
@@ -171,6 +172,9 @@ export const auth = betterAuth({
     expiresIn: 60 * 60,
     autoSignInAfterVerification: true,
     sendVerificationEmail: async ({ user, url }) => {
+      // Fresh installs without a mail sender cannot verify addresses. Do not
+      // throw during signup when verification is disabled for that reason.
+      if (!emailVerificationRequired()) return;
       await sendSystemEmail({
         to: user.email,
         subject: "Verify your Moonlight CRM email address",

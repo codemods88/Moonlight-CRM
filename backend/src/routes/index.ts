@@ -48,6 +48,7 @@ import { consumeRateLimit } from "../lib/rateLimit";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
 import { sessionIdlePolicy } from "../lib/sessionPolicy";
+import { emailVerificationRequired } from "../lib/emailVerification";
 
 const api = new Hono<AppEnv>();
 
@@ -287,6 +288,7 @@ api.get("/me", async (c) => {
       ),
     },
     sessionPolicy: sessionIdlePolicy(),
+    emailVerificationRequired: emailVerificationRequired(),
   });
 });
 

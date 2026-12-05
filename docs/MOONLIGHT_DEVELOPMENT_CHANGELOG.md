@@ -187,6 +187,12 @@ Existing `Deal.amount` values remain in major units and are not migrated.
 
 Verification: SQLite 302 passed / 1 skipped / 0 failed; PostgreSQL focused route test 1 passed / 0 failed; typecheck, lint, schema validation and production build pass.
 
+## First-run onboarding
+
+- Email verification is now required only when the instance has a configured sender (`SMTP_URL` or `EMAIL_OUTBOX_DIR`), with `REQUIRE_EMAIL_VERIFICATION` override. A fresh install can create its first workspace immediately.
+- Signup does not attempt to send a verification email when verification is disabled, and onboarding reports that delivery is not configured instead of claiming a link was sent.
+- Added tests for the no-sender first-run path and the explicitly required verification path.
+
 ## Commercial credit notes
 
 - Negative quantities and unit prices now produce credit lines with the same integer-only, half-away-from-zero rounding rules.

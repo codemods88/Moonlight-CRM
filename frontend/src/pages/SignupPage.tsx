@@ -106,7 +106,7 @@ export default function SignupPage() {
           }
         }
         const suffix = query.toString() ? `?${query.toString()}` : "";
-        toast.success("Account created. Check your email to verify it before continuing.");
+        toast.success("Account created. Finish setting up your workspace.");
         navigate(`/onboarding${suffix}`, { replace: true });
         return;
       }
