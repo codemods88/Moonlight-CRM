@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, LockKeyhole, Mail } from "lucide-react";
 import { SprocketLogo } from "../components/Logo";
@@ -24,6 +24,15 @@ export default function LoginPage() {
   const [twoFactor, setTwoFactor] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState("");
   const [useBackupCode, setUseBackupCode] = useState(false);
+
+  useEffect(() => {
+    try {
+      sessionStorage.removeItem("moonlight:onboarding-invite-token");
+      sessionStorage.removeItem("moonlight:onboarding-workspace-name");
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
 
   if (user?.workspace) return <Navigate to="/contacts" replace />;
 
