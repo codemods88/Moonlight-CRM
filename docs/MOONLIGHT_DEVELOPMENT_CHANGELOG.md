@@ -9,8 +9,9 @@ All notable changes made during the audit/development programme. This file recor
 1. **Verification default** — `REQUIRE_EMAIL_VERIFICATION=bootstrap` now permits unverified workspace creation only while the instance has no workspace. Later unverified signups are blocked until verification is available.
 2. **Setup token** — optional `SETUP_TOKEN` gates the first workspace; it is compared before the workspace is created and is not logged.
 3. **Unsafe opt-out** — `REQUIRE_EMAIL_VERIFICATION=false` remains the explicit way to allow open, unverified workspace creation.
-4. **Warnings** — startup and admin Settings warnings now distinguish an open bootstrap, missing mail delivery, and explicitly disabled verification.
-5. **Tests** — `bootstrap.test.ts` covers an empty instance, setup token enforcement, closing the bypass after the first workspace, and the explicit opt-out; `firstRun.test.ts` covers warning policy and admin visibility.
+4. **Atomic bootstrap** — a database-backed `JobLease` claim serializes the first-workspace path across requests and replicas. A failed request releases only its own claim; an expired claim can be reclaimed.
+5. **Warnings** — startup and admin Settings warnings now distinguish an open bootstrap, missing mail delivery, and explicitly disabled verification.
+6. **Tests** — `bootstrap.test.ts` covers an empty instance, setup token enforcement, closing the bypass after the first workspace, and the explicit opt-out; `bootstrapConcurrency.test.ts` covers atomic claim and concurrent unverified requests; `firstRun.test.ts` covers warning policy and admin visibility.
 
 ## 2026-12-05 — Increment 1f: signed external audit anchors
 

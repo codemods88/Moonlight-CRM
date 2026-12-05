@@ -5,7 +5,12 @@ import { handleRouteError, isAdminRole, jsonError, requireUser, requireWorkspace
 import { audit } from "../services/recordWrite";
 import { requiredString, optionalString } from "../lib/validate";
 import { emailVerificationRequired } from "../lib/emailVerification";
-import { setupTokenMatches, workspaceCreationAccess } from "../lib/workspaceBootstrap";
+import {
+  claimWorkspaceBootstrap,
+  releaseWorkspaceBootstrap,
+  setupTokenMatches,
+  workspaceCreationAccess,
+} from "../lib/workspaceBootstrap";
 import {
   effectivePermissions,
   normalizeDataScope,
@@ -95,6 +100,7 @@ workspaces.get("/workspaces/invite/:token", async (c) => {
 });
 
 workspaces.post("/workspaces", async (c) => {
+  let bootstrapClaim: string | null = null;
   try {
     const { user } = await requireUser(c);
     if (user.workspaceId) return jsonError(c, 409, "You already belong to a workspace.");
@@ -120,6 +126,18 @@ workspaces.post("/workspaces", async (c) => {
       );
     }
     const name = requiredString(body.name, "Workspace name", 80);
+    if (access.bootstrapAllowed) {
+      bootstrapClaim = await claimWorkspaceBootstrap();
+      if (!bootstrapClaim) {
+        return c.json(
+          {
+            error: "Another account is already setting up the first workspace. Try again shortly.",
+            code: "WORKSPACE_BOOTSTRAP_IN_PROGRESS",
+          },
+          409,
+        );
+      }
+    }
     const slug = await uniqueSlug(name);
     const workspace = await prismaUnscoped.workspace.create({
       data: { name, slug, ...NEW_WORKSPACE_DEFAULTS },
@@ -138,6 +156,7 @@ workspaces.post("/workspaces", async (c) => {
     await prismaUnscoped.user.update({ where: { id: user.id }, data: { workspaceId: workspace.id, role: "super_admin" } });
     return c.json({ workspace }, 201);
   } catch (error) {
+    if (bootstrapClaim) await releaseWorkspaceBootstrap(bootstrapClaim);
     return handleRouteError(c, error);
   }
 });
