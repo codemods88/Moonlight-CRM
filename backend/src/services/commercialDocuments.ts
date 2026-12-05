@@ -1,4 +1,4 @@
-import { prisma } from "../lib/prisma";
+import { prisma, prismaUnscoped } from "../lib/prisma";
 import {
   MoneyError,
   assertCurrencySnapshot,
@@ -6,6 +6,13 @@ import {
   calculateLine,
   type MoneyLineInput,
 } from "../lib/money";
+
+export class CommercialDocumentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CommercialDocumentError";
+  }
+}
 
 export type CommercialLineInput = MoneyLineInput & {
   description: string;
@@ -38,6 +45,22 @@ export type CreateInvoiceInput = {
   amountPaidMinor?: number;
   lines: CommercialLineInput[];
 };
+
+async function assertDealInWorkspace(dealId: string, workspaceId: string): Promise<void> {
+  const deal = await prismaUnscoped.deal.findFirst({
+    where: { id: dealId, workspaceId },
+    select: { id: true },
+  });
+  if (!deal) throw new CommercialDocumentError("Deal must belong to the same workspace as the document.");
+}
+
+async function assertQuoteInWorkspace(quoteId: string, workspaceId: string): Promise<void> {
+  const quote = await prismaUnscoped.quote.findFirst({
+    where: { id: quoteId, workspaceId },
+    select: { id: true },
+  });
+  if (!quote) throw new CommercialDocumentError("Quote must belong to the same workspace as the invoice.");
+}
 
 function documentData(input: {
   workspaceId: string;
@@ -72,6 +95,7 @@ function documentData(input: {
  * never accepts or derives floating-point money.
  */
 export async function createQuoteDocument(input: CreateQuoteInput) {
+  if (input.dealId) await assertDealInWorkspace(input.dealId, input.workspaceId);
   return prisma.quote.create({
     data: {
       workspaceId: input.workspaceId,
@@ -88,6 +112,8 @@ export async function createQuoteDocument(input: CreateQuoteInput) {
 
 /** Persist an invoice and its calculated line snapshots in one transaction. */
 export async function createInvoiceDocument(input: CreateInvoiceInput) {
+  if (input.dealId) await assertDealInWorkspace(input.dealId, input.workspaceId);
+  if (input.quoteId) await assertQuoteInWorkspace(input.quoteId, input.workspaceId);
   const amountPaidMinor = input.amountPaidMinor ?? 0;
   if (!Number.isSafeInteger(amountPaidMinor) || amountPaidMinor < 0) {
     throw new MoneyError("Amount paid must be a non-negative safe integer.");

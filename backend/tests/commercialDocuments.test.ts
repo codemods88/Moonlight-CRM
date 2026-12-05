@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { getTestServer } from "./helpers";
-import { prismaUnscoped } from "../src/lib/prisma";
+import { prisma, prismaUnscoped, runWithWorkspace } from "../src/lib/prisma";
 import { createInvoiceDocument, createQuoteDocument } from "../src/services/commercialDocuments";
 
 beforeAll(async () => {
@@ -84,6 +84,85 @@ describe("commercial document storage", () => {
     expect(stored.totalMinor).toBe(3_570);
     expect(stored.amountPaidMinor).toBe(2_500);
     expect(stored.currencyDecimals).toBe(2);
+  });
+
+  it("rejects foreign deal and quote links and scopes cross-tenant reads", async () => {
+    const source = await prismaUnscoped.workspace.findFirstOrThrow();
+    const deal = await prismaUnscoped.deal.findFirstOrThrow({ where: { workspaceId: source.id } });
+    const foreign = await prismaUnscoped.workspace.create({
+      data: { name: "Foreign Workspace", slug: `foreign-${crypto.randomUUID()}` },
+    });
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const lines = [{ description: "Consulting", quantityMilli: 1_000, unitPriceMinor: 10_000 }];
+
+    const quote = await createQuoteDocument({
+      workspaceId: source.id,
+      dealId: deal.id,
+      number: `Q-TENANT-${suffix}`,
+      currency: "GBP",
+      lines,
+    });
+    const invoice = await createInvoiceDocument({
+      workspaceId: source.id,
+      quoteId: quote.id,
+      number: `INV-TENANT-${suffix}`,
+      currency: "GBP",
+      lines,
+    });
+
+    await expect(
+      createQuoteDocument({
+        workspaceId: foreign.id,
+        dealId: deal.id,
+        number: `Q-FOREIGN-${suffix}`,
+        currency: "GBP",
+        lines,
+      }),
+    ).rejects.toThrow("Deal must belong to the same workspace as the document.");
+    await expect(
+      createInvoiceDocument({
+        workspaceId: foreign.id,
+        dealId: deal.id,
+        number: `INV-FOREIGN-DEAL-${suffix}`,
+        currency: "GBP",
+        lines,
+      }),
+    ).rejects.toThrow("Deal must belong to the same workspace as the document.");
+    await expect(
+      createInvoiceDocument({
+        workspaceId: foreign.id,
+        quoteId: quote.id,
+        number: `INV-FOREIGN-QUOTE-${suffix}`,
+        currency: "GBP",
+        lines,
+      }),
+    ).rejects.toThrow("Quote must belong to the same workspace as the invoice.");
+
+    await runWithWorkspace(foreign.id, async () => {
+      expect(await prisma.quote.findMany({ where: { id: quote.id } })).toHaveLength(0);
+      expect(await prisma.quote.findUnique({ where: { id: quote.id } })).toBeNull();
+      expect(await prisma.invoice.findUnique({ where: { id: invoice.id } })).toBeNull();
+      const foreignQuoteUpdate = await Promise.resolve(
+        prisma.quote.update({ where: { id: quote.id }, data: { notes: "hijacked" } }),
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(foreignQuoteUpdate).toBeInstanceOf(Error);
+      const foreignInvoiceUpdate = await Promise.resolve(
+        prisma.invoice.update({ where: { id: invoice.id }, data: { notes: "hijacked" } }),
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(foreignInvoiceUpdate).toBeInstanceOf(Error);
+      expect(await prisma.invoice.findMany({ where: { id: invoice.id } })).toHaveLength(0);
+    });
+
+    const stored = await prismaUnscoped.quote.findUniqueOrThrow({ where: { id: quote.id } });
+    expect(stored.workspaceId).toBe(source.id);
+    expect(stored.dealId).toBe(deal.id);
+    expect(stored.notes).toBeNull();
   });
 
   it("rejects overpayment and invalid currency snapshots", async () => {
