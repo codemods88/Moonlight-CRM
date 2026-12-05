@@ -2,6 +2,16 @@
 
 All notable changes made during the audit/development programme. This file records what actually changed, not what is planned.
 
+## 2026-12-05 — First-workspace bootstrap policy
+
+### Changed
+
+1. **Verification default** — `REQUIRE_EMAIL_VERIFICATION=bootstrap` now permits unverified workspace creation only while the instance has no workspace. Later unverified signups are blocked until verification is available.
+2. **Setup token** — optional `SETUP_TOKEN` gates the first workspace; it is compared before the workspace is created and is not logged.
+3. **Unsafe opt-out** — `REQUIRE_EMAIL_VERIFICATION=false` remains the explicit way to allow open, unverified workspace creation.
+4. **Warnings** — startup and admin Settings warnings now distinguish an open bootstrap, missing mail delivery, and explicitly disabled verification.
+5. **Tests** — `bootstrap.test.ts` covers an empty instance, setup token enforcement, closing the bypass after the first workspace, and the explicit opt-out; `firstRun.test.ts` covers warning policy and admin visibility.
+
 ## 2026-12-05 — Increment 1f: signed external audit anchors
 
 **Branch:** `freebuff/da907e523b5117cda96fc559`
@@ -188,6 +198,8 @@ Existing `Deal.amount` values remain in major units and are not migrated.
 Verification: SQLite 302 passed / 1 skipped / 0 failed; PostgreSQL focused route test 1 passed / 0 failed; typecheck, lint, schema validation and production build pass.
 
 ## First-run onboarding
+
+> Superseded by the first-workspace bootstrap policy above.
 
 - Email verification is now required only when the instance has a configured sender (`SMTP_URL` or `EMAIL_OUTBOX_DIR`), with `REQUIRE_EMAIL_VERIFICATION` override. A fresh install can create its first workspace immediately.
 - Signup does not attempt to send a verification email when verification is disabled, and onboarding reports that delivery is not configured instead of claiming a link was sent.

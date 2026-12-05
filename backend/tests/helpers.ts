@@ -36,7 +36,7 @@ async function migrateTestDatabase(dbPath: string): Promise<void> {
  * migrations and seeded explicitly with the deterministic test fixture. Local
  * development data and uncommitted browser workspaces cannot affect tests.
  */
-export async function getTestServer(): Promise<TestServer> {
+export async function getTestServer(options: { seed?: boolean } = {}): Promise<TestServer> {
   if (state) return state;
   const prepared = (globalThis as typeof globalThis & { __moonlightTestDb?: PreparedDatabase }).__moonlightTestDb;
   const tempDir = prepared?.tempDir ?? mkdtempSync(join(tmpdir(), "moonlight-tests-"));
@@ -53,8 +53,10 @@ export async function getTestServer(): Promise<TestServer> {
   process.env.API_PORT = "0";
   ensureAuthSecret();
 
-  const { seedDatabase } = await import("../src/seed");
-  await seedDatabase({ reset: true });
+  if (options.seed !== false) {
+    const { seedDatabase } = await import("../src/seed");
+    await seedDatabase({ reset: true });
+  }
 
   const { startServer } = await import("../src/server");
   const server = await startServer();

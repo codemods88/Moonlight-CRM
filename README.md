@@ -41,7 +41,7 @@ bun run dev
 
 `bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`. Open the app, choose **Create an account**, enter a company name, and the first account becomes the workspace Super Admin. There are no built-in credentials.
 
-A fresh install has no mail sender, so email verification is not required by default and the first workspace can be created immediately. Set `SMTP_URL` (and optionally `SMTP_FROM`) to require verification, or set `REQUIRE_EMAIL_VERIFICATION=true` to enforce it explicitly. The onboarding screen reports when delivery is not configured instead of claiming an email was sent. The API logs a startup warning, and admins see a Settings warning, while verification is auto-disabled for lack of a sender.
+A fresh install has no mail sender, but only its first workspace can be created without email verification. Once that workspace exists, later unverified signups are blocked until `SMTP_URL` is configured. Set `SETUP_TOKEN` to require a setup secret for that first workspace before exposing the instance publicly. `REQUIRE_EMAIL_VERIFICATION=false` is the explicit unsafe opt-out for open, unverified signups. The API logs startup warnings, and admins see Settings warnings, for an open bootstrap, missing mail delivery, or disabled verification.
 
 ### Mailbox setup
 
@@ -85,7 +85,8 @@ Open **Settings → API access** to create a service account and issue a key. Th
 | `POSTGRES_PASSWORD` | Password used by `docker-compose.postgres.yml`; set in the root `.env` |
 | `TRUSTED_ORIGINS` | Optional comma-separated extra allowed origins |
 | `SIGNUP_ALLOWED_DOMAINS` | Optional comma-separated email domains allowed to self-register |
-| `REQUIRE_EMAIL_VERIFICATION` | `auto` (default) requires verification only when `SMTP_URL` or `EMAIL_OUTBOX_DIR` is configured, so a fresh install can create its first workspace. `true`/`1` always requires it; `false`/`0` never does. |
+| `REQUIRE_EMAIL_VERIFICATION` | `bootstrap` (default) requires verification after the first workspace; an unverified account may create only the first workspace while none exists. `true`/`1` always requires verification; `false`/`0` disables it and allows open unverified signups. |
+| `SETUP_TOKEN` | Optional setup secret required for the first workspace while `REQUIRE_EMAIL_VERIFICATION=bootstrap` and no workspace exists. |
 | `SEQUENCE_SCHEDULER` | Set to `off` to disable the in-process scheduler |
 | `MAILBOX_ENCRYPTION_KEY` | Optional 32-byte base64/hex key for mailbox credentials; falls back to `BETTER_AUTH_SECRET` |
 | `MAILBOX_IDLE` | Set to `off` to disable IMAP IDLE watchers; polling still runs |

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { prisma } from "./lib/prisma";
+import { prisma, prismaUnscoped } from "./lib/prisma";
 import { handleRouteError } from "./lib/http";
 import { handleAuthRequest } from "./lib/authHandler";
 import api from "./routes";
@@ -12,7 +12,7 @@ import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
 import { logger } from "./lib/logger";
 import { rateLimit } from "./lib/rateLimit";
-import { emailVerificationSetupWarning } from "./lib/emailVerification";
+import { emailVerificationWarnings } from "./lib/emailVerification";
 
 async function ensureSchema() {
   try {
@@ -32,12 +32,13 @@ async function ensureSchema() {
 export async function startServer() {
   await ensureSchema();
 
-  const emailVerificationWarning = emailVerificationSetupWarning();
-  if (emailVerificationWarning) {
-    logger.warn("setup.email_verification_disabled", {
-      code: emailVerificationWarning.code,
-      detail: emailVerificationWarning.message,
-      action: emailVerificationWarning.action,
+  const setupWarnings = emailVerificationWarnings(await prismaUnscoped.workspace.count());
+  for (const warning of setupWarnings) {
+    logger.warn("setup.warning", {
+      code: warning.code,
+      title: warning.title,
+      detail: warning.message,
+      action: warning.action,
     });
   }
 
@@ -145,6 +146,7 @@ export async function startServer() {
   app.use("/api/account/reset-password", rateLimit("reset-password", 10, 60_000));
   app.use("/api/account/sessions", rateLimit("session-admin", 60, 60_000));
   app.use("/api/account/sessions/*", rateLimit("session-admin", 60, 60_000));
+  app.use("/api/workspaces", rateLimit("workspace-create", 10, 60_000));
   app.use("/api/workspaces/accept", rateLimit("invite-accept", 20, 60_000));
   app.use("/api/workspaces/invite", rateLimit("invite-preview", 60, 60_000));
   app.use("/api/workspaces/invite/*", rateLimit("invite-preview", 60, 60_000));

@@ -1,47 +1,49 @@
 /**
- * Email verification is only enforceable when the instance can deliver or
- * capture verification messages. A fresh self-hosted install has no SMTP
- * sender yet, so blocking the first workspace would make onboarding
- * impossible. Operators can force the policy either way.
+ * Email verification policy.
  *
- * auto (default): require verification only when SMTP_URL or
- * EMAIL_OUTBOX_DIR is configured.
- * true: always require it.
- * false: never require it.
+ * bootstrap (default): verification is required, except that an unverified
+ * account may create the first workspace while the instance has none. Set
+ * SETUP_TOKEN to require a setup secret for that first workspace.
+ * required: always require verification.
+ * disabled: never require verification. This is the explicit unsafe opt-out
+ * for open, unverified signups.
  */
+export type EmailVerificationSetting = "bootstrap" | "required" | "disabled";
+
 export type EmailVerificationPolicy = {
-  setting: "auto" | "required" | "disabled";
+  setting: EmailVerificationSetting;
   required: boolean;
   deliveryConfigured: boolean;
-  autoDisabled: boolean;
+  setupTokenConfigured: boolean;
 };
 
+export type SetupWarningCode =
+  | "BOOTSTRAP_WORKSPACE_OPEN"
+  | "EMAIL_DELIVERY_NOT_CONFIGURED"
+  | "EMAIL_VERIFICATION_DISABLED";
+
 export type SetupWarning = {
-  code: "EMAIL_VERIFICATION_AUTO_DISABLED";
+  code: SetupWarningCode;
   title: string;
   message: string;
   action: string;
 };
 
 export function emailVerificationPolicy(): EmailVerificationPolicy {
-  const raw = (process.env.REQUIRE_EMAIL_VERIFICATION ?? "auto").trim().toLowerCase();
-  const setting: EmailVerificationPolicy["setting"] =
+  const raw = (process.env.REQUIRE_EMAIL_VERIFICATION ?? "bootstrap").trim().toLowerCase();
+  const setting: EmailVerificationSetting =
     ["1", "true", "yes", "on", "required"].includes(raw)
       ? "required"
       : ["0", "false", "no", "off", "disabled"].includes(raw)
         ? "disabled"
-        : "auto";
-  const deliveryConfigured = Boolean(
-    process.env.SMTP_URL?.trim() || process.env.EMAIL_OUTBOX_DIR?.trim(),
-  );
-  const required = setting === "required" || (setting === "auto" && deliveryConfigured);
+        : "bootstrap";
   return {
     setting,
-    required,
-    deliveryConfigured,
-    // Explicitly disabling verification is a deliberate choice and does not
-    // warn. Auto-disabling it on an install with no sender does.
-    autoDisabled: setting === "auto" && !deliveryConfigured,
+    required: setting !== "disabled",
+    deliveryConfigured: Boolean(
+      process.env.SMTP_URL?.trim() || process.env.EMAIL_OUTBOX_DIR?.trim(),
+    ),
+    setupTokenConfigured: Boolean(process.env.SETUP_TOKEN?.trim()),
   };
 }
 
@@ -49,14 +51,59 @@ export function emailVerificationRequired(): boolean {
   return emailVerificationPolicy().required;
 }
 
-export function emailVerificationSetupWarning(): SetupWarning | null {
-  if (!emailVerificationPolicy().autoDisabled) return null;
-  return {
-    code: "EMAIL_VERIFICATION_AUTO_DISABLED",
-    title: "Email verification is disabled",
-    message:
-      "No SMTP_URL or EMAIL_OUTBOX_DIR is configured, so unverified accounts can create workspaces.",
-    action:
-      "Configure email delivery, or set REQUIRE_EMAIL_VERIFICATION=true to require verification.",
-  };
+/** Verification messages are only useful when a sender is configured. */
+export function emailVerificationSendingEnabled(): boolean {
+  const policy = emailVerificationPolicy();
+  return policy.required && policy.deliveryConfigured;
+}
+
+/**
+ * Returns operator-facing warnings for the current policy and workspace count.
+ * The first-workspace warning only applies before the instance is bootstrapped;
+ * the delivery warning only applies once that bootstrap path is no longer open.
+ */
+export function emailVerificationWarnings(workspaceCount: number): SetupWarning[] {
+  const policy = emailVerificationPolicy();
+
+  if (policy.setting === "disabled") {
+    return [
+      {
+        code: "EMAIL_VERIFICATION_DISABLED",
+        title: "Email verification is disabled",
+        message: "Open signups can create workspaces without verifying their email addresses.",
+        action: "Set REQUIRE_EMAIL_VERIFICATION=bootstrap or true to restore verification.",
+      },
+    ];
+  }
+
+  if (policy.setting === "bootstrap" && workspaceCount === 0) {
+    if (policy.setupTokenConfigured) return [];
+    return [
+      {
+        code: "BOOTSTRAP_WORKSPACE_OPEN",
+        title: "First workspace is open for bootstrap",
+        message:
+          "This instance has no workspaces and SETUP_TOKEN is not set. The first unverified account can create the first workspace and become its Super Admin.",
+        action:
+          "Create the first workspace now, or set SETUP_TOKEN before exposing this instance publicly.",
+      },
+    ];
+  }
+
+  if (!policy.deliveryConfigured) {
+    return [
+      {
+        code: "EMAIL_DELIVERY_NOT_CONFIGURED",
+        title: "Email delivery is not configured",
+        message:
+          workspaceCount === 0
+            ? "Email verification is required, but no SMTP_URL or EMAIL_OUTBOX_DIR is configured, so the first workspace cannot be created."
+            : "Email verification is required for new users, but no SMTP_URL or EMAIL_OUTBOX_DIR is configured, so they cannot verify or create workspaces.",
+        action:
+          "Configure email delivery, or set REQUIRE_EMAIL_VERIFICATION=false to explicitly allow open unverified signups.",
+      },
+    ];
+  }
+
+  return [];
 }

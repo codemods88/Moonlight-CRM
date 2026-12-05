@@ -48,7 +48,7 @@ import { consumeRateLimit } from "../lib/rateLimit";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
 import { sessionIdlePolicy } from "../lib/sessionPolicy";
-import { emailVerificationRequired } from "../lib/emailVerification";
+import { workspaceCreationAccess } from "../lib/workspaceBootstrap";
 
 const api = new Hono<AppEnv>();
 
@@ -275,6 +275,7 @@ api.get("/me", async (c) => {
   const team = session.user.teamId
     ? await prisma.team.findUnique({ where: { id: session.user.teamId }, select: { id: true, name: true } })
     : null;
+  const workspaceAccess = await workspaceCreationAccess(session.user);
   return c.json({
     user: {
       ...toSafeUser(session.user),
@@ -288,7 +289,10 @@ api.get("/me", async (c) => {
       ),
     },
     sessionPolicy: sessionIdlePolicy(),
-    emailVerificationRequired: emailVerificationRequired(),
+    emailVerificationRequired: workspaceAccess.verificationRequired,
+    emailVerificationPolicy: workspaceAccess.policy,
+    setupTokenRequired: workspaceAccess.setupTokenRequired,
+    emailDeliveryConfigured: workspaceAccess.deliveryConfigured,
   });
 });
 

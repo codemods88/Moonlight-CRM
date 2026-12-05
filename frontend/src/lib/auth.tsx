@@ -37,16 +37,24 @@ function clearOnboardingDrafts(): void {
 
 type LoginResult = { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
 type SessionPolicy = { idleTimeoutSeconds: number; warningSeconds: number };
+type EmailVerificationPolicy = "bootstrap" | "required" | "disabled";
+
 type MeResponse = {
   user: AuthUser;
   sessionPolicy?: SessionPolicy;
   emailVerificationRequired?: boolean;
+  emailVerificationPolicy?: EmailVerificationPolicy;
+  setupTokenRequired?: boolean;
+  emailDeliveryConfigured?: boolean;
 };
 
 type AuthContextValue = {
   user: AuthUser | null;
   sessionPolicy: SessionPolicy | null;
   emailVerificationRequired: boolean;
+  emailVerificationPolicy: EmailVerificationPolicy;
+  setupTokenRequired: boolean;
+  emailDeliveryConfigured: boolean;
   loading: boolean;
   login: (email: string, password: string, rememberMe: boolean) => Promise<LoginResult>;
   signup: (name: string, email: string, password: string) => Promise<AuthUser | null>;
@@ -60,6 +68,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sessionPolicy, setSessionPolicy] = useState<SessionPolicy | null>(null);
   const [emailVerificationRequired, setEmailVerificationRequired] = useState(true);
+  const [emailVerificationPolicy, setEmailVerificationPolicy] =
+    useState<EmailVerificationPolicy>("bootstrap");
+  const [setupTokenRequired, setSetupTokenRequired] = useState(false);
+  const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -68,10 +80,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(data.user);
       setSessionPolicy(data.sessionPolicy ?? null);
       setEmailVerificationRequired(data.emailVerificationRequired ?? true);
+      setEmailVerificationPolicy(data.emailVerificationPolicy ?? "bootstrap");
+      setSetupTokenRequired(Boolean(data.setupTokenRequired));
+      setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
     } catch {
       setUser(null);
       setSessionPolicy(null);
       setEmailVerificationRequired(true);
+      setEmailVerificationPolicy("bootstrap");
+      setSetupTokenRequired(false);
+      setEmailDeliveryConfigured(false);
     } finally {
       setLoading(false);
     }
@@ -102,6 +120,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(data.user);
       setSessionPolicy(data.sessionPolicy ?? null);
       setEmailVerificationRequired(data.emailVerificationRequired ?? true);
+      setEmailVerificationPolicy(data.emailVerificationPolicy ?? "bootstrap");
+      setSetupTokenRequired(Boolean(data.setupTokenRequired));
+      setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
       return result ?? {};
     },
     [],
@@ -114,6 +135,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(data.user);
       setSessionPolicy(data.sessionPolicy ?? null);
       setEmailVerificationRequired(data.emailVerificationRequired ?? true);
+      setEmailVerificationPolicy(data.emailVerificationPolicy ?? "bootstrap");
+      setSetupTokenRequired(Boolean(data.setupTokenRequired));
+      setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
       return data.user;
     },
     [],
@@ -134,13 +158,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       sessionPolicy,
       emailVerificationRequired,
+      emailVerificationPolicy,
+      setupTokenRequired,
+      emailDeliveryConfigured,
       loading,
       login,
       signup,
       logout,
       refresh,
     }),
-    [user, sessionPolicy, emailVerificationRequired, loading, login, signup, logout, refresh],
+    [
+      user,
+      sessionPolicy,
+      emailVerificationRequired,
+      emailVerificationPolicy,
+      setupTokenRequired,
+      emailDeliveryConfigured,
+      loading,
+      login,
+      signup,
+      logout,
+      refresh,
+    ],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

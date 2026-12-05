@@ -9,7 +9,16 @@ import { useTitle } from "../lib/hooks";
 import { useToast } from "../lib/toast";
 
 export default function OnboardingPage() {
-  const { user, loading, refresh, logout, emailVerificationRequired } = useAuth();
+  const {
+    user,
+    loading,
+    refresh,
+    logout,
+    emailVerificationRequired,
+    emailVerificationPolicy,
+    setupTokenRequired,
+    emailDeliveryConfigured,
+  } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   useTitle("Set up your workspace");
@@ -33,6 +42,7 @@ export default function OnboardingPage() {
     }
   });
   const [busy, setBusy] = useState(false);
+  const [setupToken, setSetupToken] = useState("");
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const unverified = user?.emailVerified === false && emailVerificationRequired;
@@ -47,9 +57,16 @@ export default function OnboardingPage() {
       setError("Enter your company or workspace name.");
       return;
     }
+    if (setupTokenRequired && !setupToken.trim()) {
+      setError("Enter the setup token configured on this server.");
+      return;
+    }
     setBusy(true);
     try {
-      await api.post("/workspaces", { name: name.trim() });
+      await api.post("/workspaces", {
+        name: name.trim(),
+        ...(setupToken.trim() ? { setupToken: setupToken.trim() } : {}),
+      });
       try {
         sessionStorage.removeItem("moonlight:onboarding-workspace-name");
         sessionStorage.removeItem("moonlight:onboarding-invite-token");
@@ -120,24 +137,48 @@ export default function OnboardingPage() {
           <div className="info-box" style={{ marginBottom: 14 }} role="status">
             <div className="strong">Verify your email address</div>
             <div className="small" style={{ marginTop: 4 }}>
-              We sent a link to {user.email}. Open it before creating or joining a workspace.
+              {emailDeliveryConfigured
+                ? `We sent a link to ${user.email}. Open it before creating or joining a workspace.`
+                : "Email delivery is not configured on this instance. An administrator must configure SMTP before you can verify this address."}
             </div>
-            <Button
-              variant="outline"
-              loading={resending}
-              onClick={() => void resendVerification()}
-              style={{ marginTop: 10 }}
-            >
-              Resend verification email
-            </Button>
+            {emailDeliveryConfigured ? (
+              <Button
+                variant="outline"
+                loading={resending}
+                onClick={() => void resendVerification()}
+                style={{ marginTop: 10 }}
+              >
+                Resend verification email
+              </Button>
+            ) : null}
           </div>
-        ) : user?.emailVerified === false ? (
+        ) : setupTokenRequired ? (
+          <div className="info-box" style={{ marginBottom: 14 }} role="status">
+            This instance requires a setup token for its first workspace. Enter the token configured on the
+            server.
+          </div>
+        ) : user?.emailVerified === false && emailVerificationPolicy === "bootstrap" ? (
           <div className="inline-note" style={{ marginBottom: 14 }} role="status">
-            Email verification is not required on this instance. You can create your workspace now.
+            This is the first workspace. Email verification is not required to create it.
+          </div>
+        ) : user?.emailVerified === false && emailVerificationPolicy === "disabled" ? (
+          <div className="inline-note" style={{ marginBottom: 14 }} role="status">
+            Email verification is disabled on this instance. You can create your workspace now.
           </div>
         ) : null}
 
         <div className="form-stack">
+          {setupTokenRequired ? (
+            <Field label="Setup token" required>
+              <input
+                className="input"
+                value={setupToken}
+                onChange={(event) => setSetupToken(event.target.value)}
+                autoComplete="off"
+                placeholder="Setup token"
+              />
+            </Field>
+          ) : null}
           <Field label="Company or workspace name" required>
             <div style={{ position: "relative" }}>
               <Building2 size={16} className="search-strip-icon" style={{ top: 10 }} strokeWidth={1.75} />

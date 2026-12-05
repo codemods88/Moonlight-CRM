@@ -32,6 +32,10 @@ const env = {
   BETTER_AUTH_URL: "http://127.0.0.1:3000",
   NODE_ENV: "development",
   BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? "e2e-secret-e2e-secret-e2e-secret-1234",
+  // The shared E2E fixture seeds a demo workspace, so the first-workspace
+  // bootstrap path cannot apply. Use the explicit unsafe opt-out for these
+  // browser flows; the bootstrap policy is covered by backend/tests/bootstrap.
+  REQUIRE_EMAIL_VERIFICATION: "false",
 };
 
 // E2E runs against an explicit deterministic fixture; the app itself ships empty.

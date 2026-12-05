@@ -5,6 +5,7 @@ import { handleRouteError, isAdminRole, jsonError, requireUser, requireWorkspace
 import { audit } from "../services/recordWrite";
 import { requiredString, optionalString } from "../lib/validate";
 import { emailVerificationRequired } from "../lib/emailVerification";
+import { setupTokenMatches, workspaceCreationAccess } from "../lib/workspaceBootstrap";
 import {
   effectivePermissions,
   normalizeDataScope,
@@ -96,17 +97,28 @@ workspaces.get("/workspaces/invite/:token", async (c) => {
 workspaces.post("/workspaces", async (c) => {
   try {
     const { user } = await requireUser(c);
-    if (emailVerificationRequired() && !user.emailVerified) {
+    if (user.workspaceId) return jsonError(c, 409, "You already belong to a workspace.");
+    const body = await c.req.json().catch(() => ({}));
+    const access = await workspaceCreationAccess(user);
+    if (access.verificationRequired) {
       return c.json(
         {
-          error: "Verify your email address before creating a workspace. Check your inbox for the verification link.",
+          error:
+            "Verify your email address before creating a workspace. Only the first workspace on a new instance can be created without verification.",
           code: "EMAIL_VERIFICATION_REQUIRED",
         },
         403,
       );
     }
-    if (user.workspaceId) return jsonError(c, 409, "You already belong to a workspace.");
-    const body = await c.req.json().catch(() => ({}));
+    if (access.setupTokenRequired && !setupTokenMatches(body.setupToken)) {
+      return c.json(
+        {
+          error: "Enter the setup token configured on this server to create the first workspace.",
+          code: "SETUP_TOKEN_REQUIRED",
+        },
+        403,
+      );
+    }
     const name = requiredString(body.name, "Workspace name", 80);
     const slug = await uniqueSlug(name);
     const workspace = await prismaUnscoped.workspace.create({
