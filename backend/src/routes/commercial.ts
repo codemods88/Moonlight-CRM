@@ -54,11 +54,16 @@ function linesValue(value: unknown): CommercialLineInput[] {
     const line = entry as Body;
     return {
       description: requiredString(line.description, `Line ${index + 1} description`, 500),
-      quantityMilli: intValue(line.quantityMilli, `Line ${index + 1} quantity`, 0, 1_000_000_000),
+      quantityMilli: intValue(
+        line.quantityMilli,
+        `Line ${index + 1} quantity`,
+        Number.MIN_SAFE_INTEGER,
+        Number.MAX_SAFE_INTEGER,
+      ),
       unitPriceMinor: intValue(
         line.unitPriceMinor,
         `Line ${index + 1} unit price`,
-        0,
+        Number.MIN_SAFE_INTEGER,
         Number.MAX_SAFE_INTEGER,
       ),
       discountBasisPoints:

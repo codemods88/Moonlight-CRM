@@ -31,6 +31,8 @@ const REQUIRED_TABLES = [
   "QuoteLine",
   "Invoice",
   "InvoiceLine",
+  "CreditNote",
+  "CreditNoteLine",
   "TicketContact",
   "TicketCompany",
   "Activity",
@@ -97,7 +99,14 @@ describe.skipIf(isPostgres)("database migrations", () => {
     const dealColumns = db.query("PRAGMA table_info('Deal')").all() as { name: string; type: string }[];
     const amount = dealColumns.find((column) => column.name === "amount");
     expect(amount?.type).toBe("INTEGER");
-    for (const table of ["Quote", "QuoteLine", "Invoice", "InvoiceLine"]) {
+    for (const table of [
+      "Quote",
+      "QuoteLine",
+      "Invoice",
+      "InvoiceLine",
+      "CreditNote",
+      "CreditNoteLine",
+    ]) {
       const columns = db.query(`PRAGMA table_info('${table}')`).all() as { name: string; type: string }[];
       for (const name of ["subtotalMinor", "discountMinor", "taxMinor", "totalMinor"]) {
         expect(columns.find((column) => column.name === name)?.type).toBe("INTEGER");

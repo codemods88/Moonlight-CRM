@@ -3,8 +3,9 @@
  *
  * Every amount is an integer in the currency's minor unit (pence, cents).
  * Quantities are integer thousandths (1.5 = 1500) and rates are basis points
- * (20% = 2000). Rounding is half away from zero, so 0.5p rounds to 1p and
- * -0.5p rounds to -1p consistently.
+ * (20% = 2000). Quantities and unit prices may be negative for credits; tax
+ * and discount rates stay non-negative. Rounding is half away from zero, so
+ * 0.5p rounds to 1p and -0.5p rounds to -1p consistently.
  */
 
 export const QUANTITY_SCALE = 1_000;
@@ -46,8 +47,8 @@ export function divideRounded(numerator: bigint, denominator: bigint): number {
 }
 
 export function lineSubtotalMinor(quantityMilli: number, unitPriceMinor: number): number {
-  assertInteger(quantityMilli, "Quantity");
-  assertInteger(unitPriceMinor, "Unit price");
+  assertInteger(quantityMilli, "Quantity", { min: Number.MIN_SAFE_INTEGER });
+  assertInteger(unitPriceMinor, "Unit price", { min: Number.MIN_SAFE_INTEGER });
   return divideRounded(BigInt(quantityMilli) * BigInt(unitPriceMinor), BigInt(QUANTITY_SCALE));
 }
 

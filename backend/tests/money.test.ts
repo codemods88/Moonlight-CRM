@@ -42,11 +42,39 @@ describe("money rounding", () => {
     expect(lineSubtotalMinor(1_500, 333)).toBe(500);
   });
 
+  it("supports negative credit lines without sign drift", () => {
+    const credit = calculateLine({
+      quantityMilli: 3_000,
+      unitPriceMinor: -1_999,
+      discountBasisPoints: 1_000,
+      taxRateBasisPoints: 2_000,
+    });
+    expect(credit.subtotalMinor).toBe(-5_997);
+    expect(credit.discountMinor).toBe(-600);
+    expect(credit.taxMinor).toBe(-1_079);
+    expect(credit.totalMinor).toBe(-6_476);
+
+    expect(applyBasisPoints(-1_999, 250)).toBe(-50);
+    expect(applyBasisPoints(1_999, 250)).toBe(50);
+    expect(lineSubtotalMinor(-1_000, 1_999)).toBe(-1_999);
+
+    const cancelled = calculateDocument([
+      { quantityMilli: 1_000, unitPriceMinor: 10_000, taxRateBasisPoints: 2_000 },
+      { quantityMilli: -1_000, unitPriceMinor: 10_000, taxRateBasisPoints: 2_000 },
+    ]);
+    expect(cancelled.subtotalMinor).toBe(0);
+    expect(cancelled.discountMinor).toBe(0);
+    expect(cancelled.taxMinor).toBe(0);
+    expect(cancelled.totalMinor).toBe(0);
+  });
+
   it("rejects unsafe or out-of-range inputs", () => {
-    expect(() => calculateLine({ quantityMilli: -1, unitPriceMinor: 100 })).toThrow(MoneyError);
     expect(() =>
       calculateLine({ quantityMilli: 1_000, unitPriceMinor: 100, discountBasisPoints: 10_001 }),
     ).toThrow(MoneyError);
+    expect(() => calculateLine({ quantityMilli: Number.MAX_SAFE_INTEGER, unitPriceMinor: Number.MAX_SAFE_INTEGER })).toThrow(
+      MoneyError,
+    );
     expect(() => lineSubtotalMinor(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)).toThrow(MoneyError);
     expect(() => assertCurrencySnapshot("gbp", 2)).toThrow(MoneyError);
     expect(() => assertCurrencySnapshot("GBP", 4)).toThrow(MoneyError);
@@ -56,8 +84,8 @@ describe("money rounding", () => {
   it("keeps line and document totals internally consistent across random inputs", () => {
     for (let iteration = 0; iteration < 2_500; iteration += 1) {
       const lines = Array.from({ length: randomInt(1, 5) }, () => ({
-        quantityMilli: randomInt(0, 100_000),
-        unitPriceMinor: randomInt(0, 100_000),
+        quantityMilli: randomInt(-100_000, 100_000),
+        unitPriceMinor: randomInt(-100_000, 100_000),
         discountBasisPoints: randomInt(0, 10_000),
         taxRateBasisPoints: randomInt(0, 10_000),
       }));
@@ -69,7 +97,6 @@ describe("money rounding", () => {
         expect(Number.isSafeInteger(line.discountMinor)).toBe(true);
         expect(Number.isSafeInteger(line.taxMinor)).toBe(true);
         expect(Number.isSafeInteger(line.totalMinor)).toBe(true);
-        expect(line.subtotalMinor).toBeGreaterThanOrEqual(line.discountMinor);
         expect(line.totalMinor).toBe(line.subtotalMinor - line.discountMinor + line.taxMinor);
       }
 

@@ -34,6 +34,7 @@ Legend: **Working** = server route + persistence + UI; **Partial** = some of the
 | PDF generation | **Missing** |
 | Customer approval | **Missing** |
 | Revision history | **Missing** |
+| Credit notes | **Partial** | Negative-line ledger and invoice reconciliation; no UI or PDF |
 | Quote → sales order | **Missing** |
 
 Important design constraint: `Deal.amount` is an integer in major currency units. New quote/invoice models must store integer **minor units** and an explicit currency, otherwise GBP pence cannot be represented accurately.

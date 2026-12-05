@@ -118,6 +118,17 @@ describe("commercial document routes", () => {
     expect(updatedQuote.record.taxMinor).toBe(540);
     expect(updatedQuote.record.totalMinor).toBe(3_240);
 
+    const creditQuote = await apiJson<{ record: { id: string; totalMinor: number } }>(owner, "/api/quotes", {
+      method: "POST",
+      json: {
+        number: `Q-CREDIT-${suffix}`,
+        currency: "GBP",
+        lines: [{ description: "Service credit", quantityMilli: 1_000, unitPriceMinor: -1_500 }],
+      },
+    });
+    expect(creditQuote.record.totalMinor).toBe(-1_500);
+    expect((await request(owner, `/api/quotes/${creditQuote.record.id}`, { method: "DELETE" })).status).toBe(200);
+
     const invoice = await apiJson<{
       record: { id: string; quoteId: string; totalMinor: number; amountPaidMinor: number };
     }>(owner, "/api/invoices", {

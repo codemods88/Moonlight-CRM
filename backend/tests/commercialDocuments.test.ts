@@ -1,7 +1,13 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { getTestServer } from "./helpers";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../src/lib/prisma";
-import { createInvoiceDocument, createQuoteDocument } from "../src/services/commercialDocuments";
+import {
+  createCreditNote,
+  createInvoiceDocument,
+  createQuoteDocument,
+  invoiceReconciliation,
+  updateInvoiceDocument,
+} from "../src/services/commercialDocuments";
 
 beforeAll(async () => {
   await getTestServer();
@@ -163,6 +169,146 @@ describe("commercial document storage", () => {
     expect(stored.workspaceId).toBe(source.id);
     expect(stored.dealId).toBe(deal.id);
     expect(stored.notes).toBeNull();
+  });
+
+  it("stores negative credit notes and reconciles the invoice balance", async () => {
+    const workspace = await prismaUnscoped.workspace.findFirstOrThrow();
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const invoice = await createInvoiceDocument({
+      workspaceId: workspace.id,
+      number: `INV-CREDIT-${suffix}`,
+      currency: "GBP",
+      currencyDecimals: 2,
+      amountPaidMinor: 1_000,
+      lines: [{ description: "Monitoring", quantityMilli: 3_000, unitPriceMinor: 1_000, taxRateBasisPoints: 2_000 }],
+    });
+    expect(invoice.totalMinor).toBe(3_600);
+
+    const credit = await createCreditNote({
+      workspaceId: workspace.id,
+      invoiceId: invoice.id,
+      number: `CN-${suffix}`,
+      currency: "GBP",
+      notes: "Service credit",
+      lines: [
+        {
+          description: "Monitoring credit",
+          quantityMilli: 1_000,
+          unitPriceMinor: -1_000,
+          taxRateBasisPoints: 2_000,
+        },
+      ],
+    });
+    expect(credit.status).toBe("issued");
+    expect(credit.subtotalMinor).toBe(-1_000);
+    expect(credit.discountMinor).toBe(0);
+    expect(credit.taxMinor).toBe(-200);
+    expect(credit.totalMinor).toBe(-1_200);
+    expect(credit.lines[0]?.totalMinor).toBe(-1_200);
+
+    const stored = await prismaUnscoped.creditNote.findUniqueOrThrow({
+      where: { id: credit.id },
+      include: { lines: true },
+    });
+    expect(stored.invoiceId).toBe(invoice.id);
+    expect(stored.totalMinor).toBe(-1_200);
+
+    expect(await invoiceReconciliation(invoice.id, workspace.id)).toEqual({
+      invoiceTotalMinor: 3_600,
+      creditsMinor: -1_200,
+      amountPaidMinor: 1_000,
+      outstandingMinor: 1_400,
+    });
+
+    await expect(
+      createCreditNote({
+        workspaceId: workspace.id,
+        invoiceId: invoice.id,
+        number: `CN-OVER-${suffix}`,
+        currency: "GBP",
+        lines: [{ description: "Too much", quantityMilli: 1_000, unitPriceMinor: -5_000 }],
+      }),
+    ).rejects.toThrow("A credit note cannot exceed the invoice balance.");
+    await expect(
+      createCreditNote({
+        workspaceId: workspace.id,
+        invoiceId: invoice.id,
+        number: `CN-POSITIVE-${suffix}`,
+        currency: "GBP",
+        lines: [{ description: "Wrong sign", quantityMilli: 1_000, unitPriceMinor: 100 }],
+      }),
+    ).rejects.toThrow("A credit note total cannot be positive.");
+    await expect(
+      createCreditNote({
+        workspaceId: workspace.id,
+        invoiceId: invoice.id,
+        number: `CN-CURRENCY-${suffix}`,
+        currency: "EUR",
+        lines: [{ description: "Credit", quantityMilli: 1_000, unitPriceMinor: -100 }],
+      }),
+    ).rejects.toThrow("Credit notes must use the invoice's currency snapshot.");
+
+    await expect(
+      updateInvoiceDocument(invoice.id, {
+        workspaceId: workspace.id,
+        amountPaidMinor: 2_500,
+      }),
+    ).rejects.toThrow("Amount paid cannot exceed the invoice total.");
+    const settled = await updateInvoiceDocument(invoice.id, {
+      workspaceId: workspace.id,
+      amountPaidMinor: 2_400,
+    });
+    expect(settled.amountPaidMinor).toBe(2_400);
+    expect(await invoiceReconciliation(invoice.id, workspace.id)).toMatchObject({
+      creditsMinor: -1_200,
+      amountPaidMinor: 2_400,
+      outstandingMinor: 0,
+    });
+
+    const foreign = await prismaUnscoped.workspace.create({
+      data: { name: "Foreign Credit Workspace", slug: `foreign-credit-${crypto.randomUUID()}` },
+    });
+    await expect(
+      createCreditNote({
+        workspaceId: foreign.id,
+        invoiceId: invoice.id,
+        number: `CN-FOREIGN-${suffix}`,
+        currency: "GBP",
+        lines: [{ description: "Foreign", quantityMilli: 1_000, unitPriceMinor: -100 }],
+      }),
+    ).rejects.toThrow("That invoice could not be found.");
+    await runWithWorkspace(foreign.id, async () => {
+      expect(await prisma.creditNote.findMany({ where: { id: credit.id } })).toHaveLength(0);
+      expect(await prisma.creditNote.findUnique({ where: { id: credit.id } })).toBeNull();
+    });
+
+    await prismaUnscoped.creditNote.update({ where: { id: credit.id }, data: { status: "void" } });
+    expect(await invoiceReconciliation(invoice.id, workspace.id)).toMatchObject({
+      creditsMinor: 0,
+      amountPaidMinor: 2_400,
+      outstandingMinor: 1_200,
+    });
+  });
+
+  it("allows negative invoice totals but not payments against them", async () => {
+    const workspace = await prismaUnscoped.workspace.findFirstOrThrow();
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const creditInvoice = await createInvoiceDocument({
+      workspaceId: workspace.id,
+      number: `INV-NEGATIVE-${suffix}`,
+      currency: "GBP",
+      lines: [{ description: "Refund", quantityMilli: 1_000, unitPriceMinor: -1_000 }],
+    });
+    expect(creditInvoice.totalMinor).toBe(-1_000);
+    await expect(
+      createInvoiceDocument({
+        workspaceId: workspace.id,
+        number: `INV-NEGATIVE-PAID-${suffix}`,
+        currency: "GBP",
+        amountPaidMinor: 1,
+        lines: [{ description: "Refund", quantityMilli: 1_000, unitPriceMinor: -1_000 }],
+      }),
+    ).rejects.toThrow("Amount paid cannot exceed the invoice total.");
   });
 
   it("rejects overpayment and invalid currency snapshots", async () => {

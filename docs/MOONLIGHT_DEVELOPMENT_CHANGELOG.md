@@ -186,3 +186,12 @@ Existing `Deal.amount` values remain in major units and are not migrated.
 - Added OpenAPI paths and schemas, record permissions, audit events, and a two-workspace API test covering reads, writes, updates, deletes, cross-tenant rejection and overpayment rejection.
 
 Verification: SQLite 302 passed / 1 skipped / 0 failed; PostgreSQL focused route test 1 passed / 0 failed; typecheck, lint, schema validation and production build pass.
+
+## Commercial credit notes
+
+- Negative quantities and unit prices now produce credit lines with the same integer-only, half-away-from-zero rounding rules.
+- Added `CreditNote`/`CreditNoteLine` tables. Credit-note totals are stored as negative minor-unit integers in the invoice's currency snapshot, and line snapshots are stored transactionally.
+- Added invoice reconciliation over gross total, non-void credits and payments. Credit creation rejects positive totals, currency mismatches, over-crediting and foreign invoices; invoice payments cannot exceed the post-credit balance.
+- Added negative-line rounding property tests, credit-note persistence and reconciliation tests, cross-workspace credit-note scoping, and migration coverage.
+
+Verification: SQLite 305 passed / 1 skipped / 0 failed; PostgreSQL focused money and credit-note tests 12 passed / 0 failed; typecheck, lint, schema validation and production build pass. Credit notes currently have no HTTP or browser UI.

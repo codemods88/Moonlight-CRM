@@ -52,6 +52,18 @@ export type UpdateInvoiceInput = UpdateQuoteInput & {
   amountPaidMinor?: number;
 };
 
+export type CreateCreditNoteInput = {
+  workspaceId: string;
+  invoiceId: string;
+  number: string;
+  currency: string;
+  currencyDecimals?: number;
+  status?: string;
+  notes?: string | null;
+  issuedAt?: Date;
+  lines: CommercialLineInput[];
+};
+
 export type CreateInvoiceInput = {
   workspaceId: string;
   dealId?: string | null;
@@ -230,7 +242,9 @@ export async function updateInvoiceDocument(invoiceId: string, input: UpdateInvo
   if (!Number.isSafeInteger(amountPaidMinor) || amountPaidMinor < 0) {
     throw new MoneyError("Amount paid must be a non-negative safe integer.");
   }
-  if (amountPaidMinor > calculated.totalMinor) {
+  const creditsMinor = await invoiceActiveCreditsMinor(existing.id, input.workspaceId);
+  const payableMinor = Math.max(0, calculated.totalMinor + creditsMinor);
+  if (amountPaidMinor > payableMinor) {
     throw new MoneyError("Amount paid cannot exceed the invoice total.");
   }
   const status = input.status ?? existing.status;
@@ -279,7 +293,7 @@ export async function createInvoiceDocument(input: CreateInvoiceInput) {
     throw new MoneyError("Amount paid must be a non-negative safe integer.");
   }
   const data = documentData(input);
-  if (amountPaidMinor > data.totalMinor) {
+  if (amountPaidMinor > Math.max(0, data.totalMinor)) {
     throw new MoneyError("Amount paid cannot exceed the invoice total.");
   }
   return prisma.invoice.create({
@@ -292,6 +306,88 @@ export async function createInvoiceDocument(input: CreateInvoiceInput) {
       dueAt: input.dueAt ?? null,
       issuedAt: input.issuedAt ?? new Date(),
       amountPaidMinor,
+      currency: input.currency,
+      ...data,
+    },
+    include: { lines: { orderBy: { sortOrder: "asc" } } },
+  });
+}
+
+/**
+ * Sum the credits that currently reduce an invoice's balance. Credit-note
+ * totals are negative, so adding this sum to the invoice total gives the net
+ * amount still collectable before payments. Voided notes are excluded.
+ */
+export async function invoiceActiveCreditsMinor(
+  invoiceId: string,
+  workspaceId: string,
+): Promise<number> {
+  const result = await prismaUnscoped.creditNote.aggregate({
+    where: { invoiceId, workspaceId, status: { not: "void" } },
+    _sum: { totalMinor: true },
+  });
+  return result._sum.totalMinor ?? 0;
+}
+
+export type InvoiceReconciliation = {
+  invoiceTotalMinor: number;
+  creditsMinor: number;
+  amountPaidMinor: number;
+  outstandingMinor: number;
+};
+
+/** Reconcile an invoice total, non-void credits and payments. */
+export async function invoiceReconciliation(
+  invoiceId: string,
+  workspaceId: string,
+): Promise<InvoiceReconciliation> {
+  const invoice = await prismaUnscoped.invoice.findFirst({
+    where: { id: invoiceId, workspaceId },
+    select: { totalMinor: true, amountPaidMinor: true },
+  });
+  if (!invoice) throw new CommercialDocumentError("That invoice could not be found.");
+  const creditsMinor = await invoiceActiveCreditsMinor(invoiceId, workspaceId);
+  return {
+    invoiceTotalMinor: invoice.totalMinor,
+    creditsMinor,
+    amountPaidMinor: invoice.amountPaidMinor,
+    outstandingMinor: invoice.totalMinor + creditsMinor - invoice.amountPaidMinor,
+  };
+}
+
+/**
+ * Persist a credit note against an invoice. Credit-note totals are negative,
+ * must match the invoice currency snapshot, and may not reduce the outstanding
+ * balance below zero. Every line snapshot is stored in one transaction.
+ */
+export async function createCreditNote(input: CreateCreditNoteInput) {
+  const invoice = await prismaUnscoped.invoice.findFirst({
+    where: { id: input.invoiceId, workspaceId: input.workspaceId },
+    select: { id: true, currency: true, currencyDecimals: true, totalMinor: true },
+  });
+  if (!invoice) throw new CommercialDocumentError("That invoice could not be found.");
+  if (input.currency !== invoice.currency || (input.currencyDecimals ?? 2) !== invoice.currencyDecimals) {
+    throw new CommercialDocumentError("Credit notes must use the invoice's currency snapshot.");
+  }
+  const data = documentData({
+    ...input,
+    status: input.status ?? "issued",
+  });
+  if (data.totalMinor > 0) {
+    throw new CommercialDocumentError("A credit note total cannot be positive.");
+  }
+  const creditsMinor = await invoiceActiveCreditsMinor(invoice.id, input.workspaceId);
+  const availableCreditMinor = Math.max(0, invoice.totalMinor + creditsMinor);
+  if (data.totalMinor < -availableCreditMinor) {
+    throw new CommercialDocumentError("A credit note cannot exceed the invoice balance.");
+  }
+  return prisma.creditNote.create({
+    data: {
+      workspaceId: input.workspaceId,
+      invoiceId: invoice.id,
+      number: input.number.trim(),
+      notes: input.notes ?? null,
+      issuedAt: input.issuedAt ?? new Date(),
       currency: input.currency,
       ...data,
     },

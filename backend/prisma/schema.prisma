@@ -75,6 +75,7 @@ model Workspace {
   recordShares   RecordShare[]
   quotes         Quote[]
   invoices       Invoice[]
+  creditNotes    CreditNote[]
 }
 
 model WorkspaceInvite {
@@ -560,7 +561,8 @@ model Invoice {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
-  lines InvoiceLine[]
+  lines       InvoiceLine[]
+  creditNotes CreditNote[]
 
   @@unique([workspaceId, number])
   @@index([workspaceId, status])
@@ -584,6 +586,53 @@ model InvoiceLine {
   sortOrder           Int    @default(0)
 
   @@index([invoiceId, sortOrder])
+}
+
+/// A credit note offsets an invoice. Its totals are stored as negative
+/// integers in the same currency's minor unit, so credits and invoices can be
+/// summed without conversion or signed-amount special cases.
+model CreditNote {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoiceId        String?
+  invoice          Invoice?  @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  number           String
+  status           String    @default("issued")
+  currency         String
+  currencyDecimals Int       @default(2)
+  subtotalMinor    Int       @default(0)
+  discountMinor    Int       @default(0)
+  taxMinor         Int       @default(0)
+  totalMinor       Int       @default(0)
+  notes            String?
+  issuedAt         DateTime  @default(now())
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  lines CreditNoteLine[]
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, status])
+  @@index([invoiceId])
+}
+
+model CreditNoteLine {
+  id                  String     @id @default(cuid())
+  creditNoteId        String
+  creditNote          CreditNote @relation(fields: [creditNoteId], references: [id], onDelete: Cascade)
+  description         String
+  quantityMilli       Int
+  unitPriceMinor      Int
+  discountBasisPoints Int        @default(0)
+  taxRateBasisPoints  Int        @default(0)
+  subtotalMinor       Int
+  discountMinor       Int
+  taxMinor            Int
+  totalMinor          Int
+  sortOrder           Int        @default(0)
+
+  @@index([creditNoteId, sortOrder])
 }
 
 model Ticket {

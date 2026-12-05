@@ -165,8 +165,8 @@ openapi.get("/openapi.json", (c) =>
           type: "object",
           properties: {
             description: { type: "string" },
-            quantityMilli: { type: "integer", minimum: 0 },
-            unitPriceMinor: { type: "integer", minimum: 0 },
+            quantityMilli: { type: "integer", description: "Negative quantities make credit lines." },
+            unitPriceMinor: { type: "integer", description: "Negative prices make credit lines." },
             discountBasisPoints: { type: "integer", minimum: 0, maximum: 10000 },
             taxRateBasisPoints: { type: "integer", minimum: 0, maximum: 10000 },
             sortOrder: { type: "integer", minimum: 0 },

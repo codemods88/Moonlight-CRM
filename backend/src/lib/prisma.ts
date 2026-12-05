@@ -75,6 +75,7 @@ const TENANT_MODELS = new Set([
   "RecordShare",
   "Quote",
   "Invoice",
+  "CreditNote",
 ]);
 
 const READ_OPERATIONS = new Set([
