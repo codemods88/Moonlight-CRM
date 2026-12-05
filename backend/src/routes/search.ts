@@ -1,9 +1,10 @@
 import { Hono } from "hono";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { isPostgres } from "../lib/database";
 import { handleRouteError, requireWorkspace } from "../lib/http";
 import { formatWorkspaceMoney, getWorkspaceBehavior } from "../lib/workspaceBehavior";
-import { accessibleMailboxIds } from "../lib/mailboxAccess";
+import { accessibleMailboxIds, mailboxIdsForLevel } from "../lib/mailboxAccess";
 
 const search = new Hono();
 
@@ -14,7 +15,7 @@ search.get("/search", async (c) => {
     const behavior = await getWorkspaceBehavior(workspaceId);
     const q = (c.req.query("q") ?? "").trim();
     if (q.length < 1) {
-      return c.json({ contacts: [], companies: [], deals: [], tickets: [], messages: [], total: 0 });
+      return c.json({ contacts: [], companies: [], deals: [], tickets: [], messages: [], outbox: [], total: 0 });
     }
     const allowedMailboxes = await accessibleMailboxIds(user);
 
@@ -56,9 +57,28 @@ search.get("/search", async (c) => {
       contactIds = null;
     }
 
-    // Message search must respect mailbox access, so hits are filtered by the
-    // conversation's mailbox after the index lookup.
-    let messageRows: { id: string; conversationId: string; subject: string | null; body: string; direction: string }[] = [];
+    // Message search must respect mailbox access. The mailbox predicate is
+    // part of the index query so inaccessible hits cannot fill the LIMIT.
+    type MessageSearchRow = {
+      id: string;
+      conversationId: string;
+      subject: string | null;
+      body: string;
+      direction: string;
+      createdAt: Date;
+      match?: "message" | "attachment";
+      attachmentName?: string;
+    };
+    let messageRows: MessageSearchRow[] = [];
+    // Mailbox access is applied inside the index query. Filtering after LIMIT
+    // lets unfiltered rows consume the page and hide matches a restricted user
+    // is allowed to see.
+    const mailboxClause =
+      allowedMailboxes === null
+        ? ""
+        : allowedMailboxes.length
+          ? `AND (c."mailboxId" IS NULL OR c."mailboxId" IN (${allowedMailboxes.map((_, index) => (isPostgres() ? `$${index + 3}` : "?")).join(", ")}))`
+          : 'AND c."mailboxId" IS NULL';
     try {
       if (isPostgres()) {
         const hits = await prisma.$queryRawUnsafe<{ conversationId: string; id: string }[]>(
@@ -68,14 +88,15 @@ search.get("/search", async (c) => {
            WHERE m."workspaceId" = $1
              AND to_tsvector('simple', coalesce(m."subject", '') || ' ' || m.body || ' ' || coalesce(m."fromEmail", '') || ' ' || coalesce(m."toEmail", ''))
                  @@ websearch_to_tsquery('simple', $2)
+             ${mailboxClause}
            ORDER BY m."createdAt" DESC
            LIMIT 40`,
           workspaceId,
           q,
+          ...(allowedMailboxes ?? []),
         );
         messageRows = (await prisma.message.findMany({
           where: { id: { in: hits.map((hit) => hit.id) } },
-          include: { conversation: { select: { mailboxId: true } } },
           orderBy: { createdAt: "desc" },
         })).map((row) => ({
           id: row.id,
@@ -83,19 +104,9 @@ search.get("/search", async (c) => {
           subject: row.subject,
           body: row.body,
           direction: row.direction,
+          createdAt: row.createdAt,
+          match: "message" as const,
         }));
-        if (allowedMailboxes) {
-          const mailboxByConversation = new Map(
-            (await prisma.conversation.findMany({
-              where: { id: { in: messageRows.map((row) => row.conversationId) } },
-              select: { id: true, mailboxId: true },
-            })).map((row) => [row.id, row.mailboxId]),
-          );
-          messageRows = messageRows.filter((row) => {
-            const mailboxId = mailboxByConversation.get(row.conversationId) ?? null;
-            return !mailboxId || allowedMailboxes.includes(mailboxId);
-          });
-        }
       } else {
         const match = q
           .split(/\s+/)
@@ -106,22 +117,16 @@ search.get("/search", async (c) => {
         if (match) {
           const hits = await prisma.$queryRawUnsafe<{ conversationId: string; messageId: string }[]>(
             `SELECT f.messageId, f.conversationId FROM MessageFts f
+             JOIN "Conversation" c ON c.id = f.conversationId
              WHERE MessageFts MATCH ? AND f.workspaceId = ?
+             ${mailboxClause}
              LIMIT 40`,
             match,
             workspaceId,
+            ...(allowedMailboxes ?? []),
           );
-          const conversations = await prisma.conversation.findMany({
-            where: { id: { in: [...new Set(hits.map((hit) => hit.conversationId))] } },
-            select: { id: true, mailboxId: true },
-          });
-          const mailboxByConversation = new Map(conversations.map((row) => [row.id, row.mailboxId]));
-          const visible = hits.filter((hit) => {
-            const mailboxId = mailboxByConversation.get(hit.conversationId) ?? null;
-            return !allowedMailboxes || !mailboxId || allowedMailboxes.includes(mailboxId);
-          });
           messageRows = (await prisma.message.findMany({
-            where: { id: { in: visible.map((hit) => hit.messageId) } },
+            where: { id: { in: hits.map((hit) => hit.messageId) } },
             orderBy: { createdAt: "desc" },
           })).map((row) => ({
             id: row.id,
@@ -129,11 +134,90 @@ search.get("/search", async (c) => {
             subject: row.subject,
             body: row.body,
             direction: row.direction,
+            createdAt: row.createdAt,
+            match: "message" as const,
           }));
         }
       }
     } catch {
       messageRows = [];
+    }
+
+    // Attachment filenames are not in MessageFts, so match them separately and
+    // fold the hits into the same message results.
+    try {
+      const attachmentWhere: Prisma.MailboxAttachmentWhereInput = {
+        filename: { contains: q },
+      };
+      if (allowedMailboxes) {
+        attachmentWhere.message = {
+          conversation: {
+            OR: [{ mailboxId: null }, { mailboxId: { in: allowedMailboxes } }],
+          },
+        };
+      }
+      const attachments = await prisma.mailboxAttachment.findMany({
+        where: attachmentWhere,
+        select: {
+          filename: true,
+          message: {
+            select: {
+              id: true,
+              conversationId: true,
+              subject: true,
+              body: true,
+              direction: true,
+              createdAt: true,
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      });
+      for (const attachment of attachments) {
+        const existing = messageRows.find((row) => row.id === attachment.message.id);
+        if (existing) {
+          existing.match = "attachment";
+          existing.attachmentName = attachment.filename;
+        } else {
+          messageRows.push({
+            id: attachment.message.id,
+            conversationId: attachment.message.conversationId,
+            subject: attachment.message.subject,
+            body: attachment.message.body,
+            direction: attachment.message.direction,
+            createdAt: attachment.message.createdAt,
+            match: "attachment",
+            attachmentName: attachment.filename,
+          });
+        }
+      }
+      messageRows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    } catch {
+      // Attachment matching is additive; message search still returns on failure.
+    }
+
+    // Outbox and draft rows live outside MessageFts. Reply-level mailbox access
+    // matches the outbox screen so a search hit never opens an empty page.
+    let outboxRows: { id: string; subject: string; body: string; kind: string; status: string }[] = [];
+    try {
+      const outboxMailboxes = await mailboxIdsForLevel(user, "reply");
+      const outboxScope: Prisma.EmailOutboxWhereInput = outboxMailboxes
+        ? { OR: [{ mailboxId: null }, { mailboxId: { in: outboxMailboxes } }] }
+        : {};
+      outboxRows = await prisma.emailOutbox.findMany({
+        where: {
+          AND: [
+            { OR: [{ subject: { contains: q } }, { body: { contains: q } }] },
+            outboxScope,
+          ],
+        },
+        select: { id: true, subject: true, body: true, kind: true, status: true },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      });
+    } catch {
+      outboxRows = [];
     }
 
     const [contacts, companies, deals, tickets] = await Promise.all([
@@ -235,11 +319,38 @@ search.get("/search", async (c) => {
       messages: messageRows.slice(0, 5).map((row) => ({
         id: row.id,
         title: row.subject || "(No subject)",
-        subtitle: row.body.slice(0, 120),
-        meta: row.direction === "outbound" ? "Sent" : "Received",
+        subtitle:
+          row.match === "attachment" && row.attachmentName
+            ? `Attachment: ${row.attachmentName}`
+            : row.body.slice(0, 120),
+        meta:
+          row.match === "attachment"
+            ? `Attachment · ${row.direction === "outbound" ? "Sent" : "Received"}`
+            : row.direction === "outbound"
+              ? "Sent"
+              : "Received",
+        source: row.match === "attachment" ? "attachment" : "message",
         href: `/inbox?conversation=${row.conversationId}`,
       })),
-      total: contacts.length + companies.length + deals.length + tickets.length + Math.min(messageRows.length, 5),
+      outbox: outboxRows.map((row) => {
+        const draft = row.kind === "draft" || row.status === "draft";
+        const status = draft ? "Draft" : row.status.charAt(0).toUpperCase() + row.status.slice(1);
+        return {
+          id: row.id,
+          title: row.subject || "(No subject)",
+          subtitle: row.body.slice(0, 120),
+          meta: `Outbox · ${status}`,
+          source: draft ? "draft" : "outbox",
+          href: "/settings?section=outbox",
+        };
+      }),
+      total:
+        contacts.length +
+        companies.length +
+        deals.length +
+        tickets.length +
+        Math.min(messageRows.length, 5) +
+        outboxRows.length,
     });
   } catch (error) {
     return handleRouteError(c, error);

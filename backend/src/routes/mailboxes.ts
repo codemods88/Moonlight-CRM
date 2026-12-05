@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import { Hono } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { prisma } from "../lib/prisma";
-import { handleRouteError, jsonError, requireSuperAdmin, requireUser, requireWorkspace } from "../lib/http";
-import { encryptMailboxSecret } from "../lib/mailboxCrypto";
+import { HttpError, handleRouteError, jsonError, requireSuperAdmin, requireUser, requireWorkspace } from "../lib/http";
+import { decryptMailboxSecret, encryptMailboxSecret } from "../lib/mailboxCrypto";
 import { parseMailboxInput, serializeMailbox } from "../lib/mailboxValidation";
 import { testImapConnection, testSmtpConnection } from "../lib/mailClient";
 import {
@@ -15,13 +17,19 @@ import { syncMailbox } from "../services/mailboxSync";
 import { audit, } from "../services/recordWrite";
 import { checkDeliverability } from "../lib/deliverability";
 import {
+  OAUTH_FLOW_COOKIE,
+  appOrigin,
   authorizationUrl,
+  createPkcePair,
   exchangeAuthorizationCode,
   getOAuthApp,
   normalizeOAuthProvider,
   oauthRedirectUri,
   providerOptions,
+  revokeOAuthToken,
+  signOAuthFlow,
   signOAuthState,
+  verifyOAuthFlow,
   verifyOAuthState,
 } from "../lib/mailboxOAuth";
 import {
@@ -33,6 +41,76 @@ import {
 import { removeSuppression } from "../services/mailboxPolicy";
 
 const mailboxes = new Hono();
+
+type BusinessHoursSettings = { days: number[]; start: string; end: string };
+
+function storedBusinessHours(value: string | null): BusinessHoursSettings | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    return parsed as BusinessHoursSettings;
+  } catch {
+    return null;
+  }
+}
+
+function validTimezone(value: string): string {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date());
+    return value;
+  } catch {
+    throw new HttpError(400, "Enter a valid IANA timezone, such as Europe/London.");
+  }
+}
+
+/** Business hours are stored as JSON and validated here so the mailbox form can
+ * carry them without widening the shared mailbox input parser. */
+function businessSettings(
+  body: Record<string, unknown>,
+  existing?: { timezone: string; businessHours: string | null },
+): { timezone: string; businessHours: string | null } {
+  const timezone =
+    body.timezone === undefined
+      ? existing?.timezone ?? "UTC"
+      : validTimezone(String(body.timezone ?? "").trim() || "UTC");
+  let raw: unknown =
+    body.businessHours === undefined ? existing?.businessHours ?? null : body.businessHours;
+  if (typeof raw === "string") {
+    if (!raw.trim()) raw = null;
+    else {
+      try {
+        raw = JSON.parse(raw) as unknown;
+      } catch {
+        throw new HttpError(400, "Business hours must be valid JSON.");
+      }
+    }
+  }
+  if (raw === null || raw === undefined) return { timezone, businessHours: null };
+  if (typeof raw !== "object") throw new HttpError(400, "Business hours must be an object.");
+  const value = raw as Record<string, unknown>;
+  const days = Array.isArray(value.days)
+    ? [...new Set(value.days.map(Number))].filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+    : [];
+  const start = String(value.start ?? "");
+  const end = String(value.end ?? "");
+  if (!days.length) throw new HttpError(400, "Choose at least one business day.");
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end)) {
+    throw new HttpError(400, "Business hours must use HH:MM in 24-hour time.");
+  }
+  if (end <= start) throw new HttpError(400, "Business hours must end after they start.");
+  return { timezone, businessHours: JSON.stringify({ days: days.sort(), start, end }) };
+}
+
+function serializeWithHours(
+  row: Parameters<typeof serializeMailbox>[0] & { timezone: string; businessHours: string | null },
+) {
+  return {
+    ...serializeMailbox(row),
+    timezone: row.timezone,
+    businessHours: storedBusinessHours(row.businessHours),
+  };
+}
 
 function connectionError(error: unknown): string {
   const message = error instanceof Error ? error.message : "Connection failed.";
@@ -69,7 +147,7 @@ mailboxes.get("/mailboxes", async (c) => {
     ]);
     return c.json({
       mailboxes: rows.map((row) => ({
-        ...serializeMailbox(row),
+        ...serializeWithHours(row),
         access: row.access.map((entry) => ({
           userId: entry.userId,
           accessLevel: entry.accessLevel,
@@ -169,7 +247,13 @@ mailboxes.patch("/mailboxes/settings", async (c) => {
 mailboxes.post("/mailboxes", async (c) => {
   try {
     const { user, workspaceId } = await requireSuperAdmin(c);
-    const input = parseMailboxInput(await c.req.json().catch(() => ({})), true);
+    const body = await c.req.json().catch(() => ({}));
+    const input = parseMailboxInput(body, true);
+    const hours = businessSettings(body);
+    const oauthProvider =
+      input.authType === "oauth" && body.oauthProvider
+        ? normalizeOAuthProvider(body.oauthProvider)
+        : null;
     const count = await prisma.mailbox.count();
     const isDefault = input.isDefault || count === 0;
     if (isDefault) {
@@ -185,6 +269,7 @@ mailboxes.post("/mailboxes", async (c) => {
         username: input.username,
         passwordCiphertext: encryptMailboxSecret(input.password ?? ""),
         authType: input.authType,
+        oauthProvider,
         signature: input.signature,
         aliases: input.aliases ? JSON.stringify(input.aliases) : null,
         sentFolder: input.sentFolder,
@@ -194,6 +279,9 @@ mailboxes.post("/mailboxes", async (c) => {
         syncReadState: input.syncReadState,
         maxPerHour: input.maxPerHour,
         maxPerDay: input.maxPerDay,
+        backfillDays: input.backfillDays,
+        timezone: hours.timezone,
+        businessHours: hours.businessHours,
         routingStrategy: input.routingStrategy,
         routingTeamId: input.routingTeamId,
         slaFirstResponseMinutes: input.slaFirstResponseMinutes,
@@ -220,7 +308,7 @@ mailboxes.post("/mailboxes", async (c) => {
       authType: row.authType,
       defaultAccessGrants: granted,
     });
-    return c.json({ mailbox: serializeMailbox(row) }, 201);
+    return c.json({ mailbox: serializeWithHours(row) }, 201);
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -231,7 +319,15 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
     const { user } = await requireSuperAdmin(c);
     const existing = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That mailbox could not be found.");
-    const input = parseMailboxInput(await c.req.json().catch(() => ({})), false);
+    const body = await c.req.json().catch(() => ({}));
+    const input = parseMailboxInput(body, false);
+    const hours = businessSettings(body, existing);
+    const oauthProvider =
+      input.authType === "oauth" && body.oauthProvider
+        ? normalizeOAuthProvider(body.oauthProvider)
+        : input.authType === "oauth"
+          ? existing.oauthProvider
+          : null;
     if (input.routingTeamId) {
       const team = await prisma.team.findFirst({ where: { id: input.routingTeamId }, select: { id: true } });
       if (!team) return jsonError(c, 400, "That routing team could not be found.");
@@ -253,6 +349,7 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
         username: input.username,
         ...(input.password !== undefined ? { passwordCiphertext: encryptMailboxSecret(input.password) } : {}),
         authType: input.authType,
+        oauthProvider,
         signature: input.signature,
         aliases: input.aliases ? JSON.stringify(input.aliases) : null,
         sentFolder: input.sentFolder,
@@ -262,6 +359,9 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
         syncReadState: input.syncReadState,
         maxPerHour: input.maxPerHour,
         maxPerDay: input.maxPerDay,
+        backfillDays: input.backfillDays,
+        timezone: hours.timezone,
+        businessHours: hours.businessHours,
         routingStrategy: input.routingStrategy,
         routingTeamId: input.routingTeamId,
         slaFirstResponseMinutes: input.slaFirstResponseMinutes,
@@ -284,7 +384,7 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
       smtpHost: row.smtpHost,
       imapHost: row.imapHost,
     });
-    return c.json({ mailbox: serializeMailbox(row) });
+    return c.json({ mailbox: serializeWithHours(row) });
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -295,6 +395,16 @@ mailboxes.delete("/mailboxes/:id", async (c) => {
     const { user } = await requireSuperAdmin(c);
     const existing = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That mailbox could not be found.");
+    // Deleting the mailbox would null the conversation FK and make this mail
+    // visible to every workspace member. Require an explicit cleanup instead.
+    const conversations = await prisma.conversation.count({ where: { mailboxId: existing.id } });
+    if (conversations > 0) {
+      return jsonError(
+        c,
+        409,
+        `This mailbox still has ${conversations} conversation${conversations === 1 ? "" : "s"}. Export or delete that mail, or reassign it to another mailbox, before deleting the mailbox.`,
+      );
+    }
     await prisma.mailbox.delete({ where: { id: existing.id } });
     if (existing.isDefault) {
       const next = await prisma.mailbox.findFirst({ where: { enabled: true }, orderBy: { createdAt: "asc" } });
@@ -536,9 +646,38 @@ mailboxes.get("/mailboxes/:id/oauth/start", async (c) => {
     }
     const app = await getOAuthApp(workspaceId, provider);
     if (!app) return jsonError(c, 400, `Add a ${provider} OAuth application before connecting this mailbox.`);
-    const state = signOAuthState({ mailboxId: mailbox.id, userId: user.id, workspaceId, ts: Date.now() });
+    // Older rows may not have stored the provider; the start request is authoritative.
+    if (mailbox.oauthProvider !== provider) {
+      await prisma.mailbox.update({ where: { id: mailbox.id }, data: { oauthProvider: provider } });
+    }
+    const pkce = createPkcePair();
+    const nonce = crypto.randomUUID();
+    const ts = Date.now();
+    const state = signOAuthState({ mailboxId: mailbox.id, userId: user.id, workspaceId, ts, nonce });
+    // The verifier stays in an HttpOnly signed cookie; only its S256 digest is
+    // sent to the provider. The same cookie makes the callback single-use.
+    const flow = signOAuthFlow({
+      nonce,
+      verifier: pkce.verifier,
+      mailboxId: mailbox.id,
+      userId: user.id,
+      workspaceId,
+      ts,
+    });
+    setCookie(c, OAUTH_FLOW_COOKIE, flow, {
+      httpOnly: true,
+      sameSite: "Lax",
+      secure: appOrigin().startsWith("https://"),
+      path: "/api/mailboxes/oauth",
+      maxAge: 15 * 60,
+    });
     return c.json({
-      url: authorizationUrl({ provider: app.provider, clientId: app.clientId, tenantId: app.tenantId }, state),
+      url: authorizationUrl(
+        { provider: app.provider, clientId: app.clientId, tenantId: app.tenantId },
+        state,
+        oauthRedirectUri(),
+        pkce.challenge,
+      ),
       redirectUri: oauthRedirectUri(),
     });
   } catch (error) {
@@ -553,6 +692,20 @@ mailboxes.get("/mailboxes/oauth/callback", async (c) => {
     if (state.userId !== user.id || state.workspaceId !== workspaceId) {
       return jsonError(c, 400, "The mailbox sign-in link does not belong to this session.");
     }
+    const rawFlow = getCookie(c, OAUTH_FLOW_COOKIE);
+    deleteCookie(c, OAUTH_FLOW_COOKIE, { path: "/api/mailboxes/oauth" });
+    if (!rawFlow) {
+      return jsonError(c, 400, "This mailbox sign-in link was already used or has expired. Start again.");
+    }
+    const flow = verifyOAuthFlow(rawFlow);
+    if (
+      flow.nonce !== state.nonce ||
+      flow.mailboxId !== state.mailboxId ||
+      flow.userId !== state.userId ||
+      flow.workspaceId !== state.workspaceId
+    ) {
+      return jsonError(c, 400, "The mailbox sign-in link does not match this browser session.");
+    }
     const error = c.req.query("error");
     if (error) return c.redirect(`/settings?tab=mailboxes&oauth=error&reason=${encodeURIComponent(error)}`);
     const code = c.req.query("code");
@@ -561,7 +714,7 @@ mailboxes.get("/mailboxes/oauth/callback", async (c) => {
     if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
     const app = await getOAuthApp(workspaceId, normalizeOAuthProvider(mailbox.oauthProvider));
     if (!app) return jsonError(c, 400, "The OAuth application for this mailbox was removed.");
-    const token = await exchangeAuthorizationCode(app, code);
+    const token = await exchangeAuthorizationCode(app, code, oauthRedirectUri(), flow.verifier);
     await prisma.mailbox.update({
       where: { id: mailbox.id },
       data: {
@@ -588,6 +741,18 @@ mailboxes.post("/mailboxes/:id/oauth/disconnect", async (c) => {
     const { user } = await requireSuperAdmin(c);
     const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
     if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
+    let revoked = false;
+    if (mailbox.oauthProvider) {
+      const token = mailbox.oauthRefreshCiphertext
+        ? decryptMailboxSecret(mailbox.oauthRefreshCiphertext)
+        : mailbox.oauthAccessCiphertext
+          ? decryptMailboxSecret(mailbox.oauthAccessCiphertext)
+          : null;
+      // Best effort: a provider outage must not leave local credentials behind.
+      revoked = await revokeOAuthToken(normalizeOAuthProvider(mailbox.oauthProvider), token).catch(
+        () => false,
+      );
+    }
     await prisma.mailbox.update({
       where: { id: mailbox.id },
       data: {
@@ -598,7 +763,10 @@ mailboxes.post("/mailboxes/:id/oauth/disconnect", async (c) => {
         oauthScope: null,
       },
     });
-    await audit(user.id, "mailbox.oauth_disconnected", "mailbox", mailbox.id, `Disconnected OAuth for ${mailbox.email}`);
+    await audit(user.id, "mailbox.oauth_disconnected", "mailbox", mailbox.id, `Disconnected OAuth for ${mailbox.email}`, {
+      provider: mailbox.oauthProvider,
+      tokenRevoked: revoked,
+    });
     return c.json({ ok: true });
   } catch (error) {
     return handleRouteError(c, error);

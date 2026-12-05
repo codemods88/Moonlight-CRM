@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const MAX_OUTBOUND_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -56,10 +58,64 @@ function executableMagic(bytes: Buffer): string | null {
   return null;
 }
 
+function scannerTimeoutMs(): number {
+  const value = Number(process.env.ATTACHMENT_SCANNER_TIMEOUT_MS);
+  if (!Number.isFinite(value) || value <= 0) return 10_000;
+  return Math.min(Math.max(Math.floor(value), 500), 60_000);
+}
+
 /**
- * Applies the attachment policy. There is no external antivirus in this
- * deployment, so the policy is deterministic: blocked types and executable
- * magic bytes are quarantined, everything else is marked clean.
+ * Runs an operator-configured scanner with no shell and no inherited network
+ * access control beyond the process itself. Exit 0 is clean, exit 1 is a
+ * detection, anything else (including timeout) fails closed as quarantined.
+ */
+function externalScan(bytes: Buffer): AttachmentInspection | null {
+  const command = process.env.ATTACHMENT_SCANNER_COMMAND?.trim();
+  if (!command) return null;
+  const directory = mkdtempSync(join(tmpdir(), "moonlight-scan-"));
+  const target = join(directory, "attachment.bin");
+  try {
+    writeFileSync(target, bytes, { mode: 0o600 });
+    const result = Bun.spawnSync({
+      cmd: [command, target],
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: scannerTimeoutMs(),
+    });
+    const output = Buffer.concat([
+      Buffer.from(result.stdout ?? []),
+      Buffer.from(result.stderr ?? []),
+    ])
+      .toString("utf8")
+      .trim()
+      .slice(0, 500);
+    if (result.signalCode) {
+      return {
+        status: "quarantined",
+        detail: `Attachment scanner stopped (${result.signalCode}).`,
+      };
+    }
+    if (result.exitCode === 0) return { status: "clean", detail: null };
+    if (result.exitCode === 1) {
+      return { status: "quarantined", detail: output || "Attachment scanner flagged the file." };
+    }
+    return {
+      status: "quarantined",
+      detail: `Attachment scanner failed with exit ${result.exitCode ?? "unknown"}${output ? `: ${output}` : ""}`,
+    };
+  } catch (error) {
+    return {
+      status: "quarantined",
+      detail: `Attachment scanner could not run: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Applies the built-in policy first, then an optional external scanner. The
+ * built-in policy always wins, and scanner errors fail closed.
  */
 export function inspectAttachment(
   filename: string,
@@ -76,10 +132,10 @@ export function inspectAttachment(
   if (!ALLOWED_CONTENT_TYPES.has(type) && !type.startsWith("image/") && !type.startsWith("text/")) {
     return { status: "quarantined", detail: `Blocked content type: ${type}` };
   }
-  return { status: "clean", detail: null };
+  return externalScan(bytes) ?? { status: "clean", detail: null };
 }
 
-/** One scanner hook so a real AV engine can replace the built-in policy later. */
+/** Asynchronous callers share the same policy and scanner. */
 export async function scanAttachment(
   filename: string,
   contentType: string,

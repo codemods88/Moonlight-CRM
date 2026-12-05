@@ -692,6 +692,9 @@ model Message {
   ccEmails       String?
   bccEmails      String?
   htmlBody       String?
+  inboundAuth    String?
+  spamScore      Int      @default(0)
+  spamStatus     String   @default("clean")
   externalId     String?
   status         String   @default("sent")
   seenAt         DateTime?
@@ -980,6 +983,9 @@ model Mailbox {
   syncReadState      Boolean   @default(true)
   maxPerHour         Int?
   maxPerDay          Int?
+  backfillDays       Int?
+  businessHours      String?
+  timezone           String    @default("UTC")
   routingStrategy    String    @default("none")
   routingTeamId      String?
   roundRobinCursor   Int       @default(0)
@@ -1066,6 +1072,7 @@ model EmailOutbox {
   toEmail        String
   ccEmails       String?
   bccEmails      String?
+  scheduledAt    DateTime?
   subject        String
   body           String
   htmlBody       String?
@@ -1150,6 +1157,21 @@ model MailboxOAuthApp {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@unique([workspaceId, provider])
+}
+
+model EmailSendAttempt {
+  id          String    @id @default(cuid())
+  workspaceId String
+  outboxId    String
+  attempt     Int
+  messageId   String
+  status      String    @default("started")
+  error       String?
+  startedAt   DateTime  @default(now())
+  finishedAt  DateTime?
+
+  @@unique([outboxId, attempt])
+  @@index([workspaceId, status])
 }
 
 model EmailOutboxAttachment {

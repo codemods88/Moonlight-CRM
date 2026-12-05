@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { prisma } from "./prisma";
 import { decryptMailboxSecret, encryptMailboxSecret } from "./mailboxCrypto";
 import { HttpError } from "./http";
+import { publishWorkspaceEvent } from "./events";
 
 export type OAuthProvider = "google" | "microsoft";
 
@@ -59,15 +60,33 @@ function stateSecret(): string {
   return secret;
 }
 
-type OAuthState = { mailboxId: string; userId: string; workspaceId: string; ts: number };
+type OAuthState = {
+  mailboxId: string;
+  userId: string;
+  workspaceId: string;
+  ts: number;
+  /** Matches the single-use flow cookie set when the authorization URL is built. */
+  nonce?: string;
+};
 
-export function signOAuthState(state: OAuthState): string {
-  const payload = Buffer.from(JSON.stringify(state), "utf8").toString("base64url");
+export type OAuthFlow = {
+  nonce: string;
+  verifier: string;
+  mailboxId: string;
+  userId: string;
+  workspaceId: string;
+  ts: number;
+};
+
+export const OAUTH_FLOW_COOKIE = "mailbox_oauth_flow";
+
+function signPayload(value: unknown): string {
+  const payload = Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
   const signature = crypto.createHmac("sha256", stateSecret()).update(payload).digest("base64url");
   return `${payload}.${signature}`;
 }
 
-export function verifyOAuthState(value: string, now = Date.now()): OAuthState {
+function verifyPayload<T>(value: string, now: number, isValid: (parsed: T) => boolean): T {
   const [payload, signature] = String(value ?? "").split(".");
   if (!payload || !signature) throw new HttpError(400, "The mailbox sign-in link is invalid.");
   const expected = crypto.createHmac("sha256", stateSecret()).update(payload).digest("base64url");
@@ -76,17 +95,63 @@ export function verifyOAuthState(value: string, now = Date.now()): OAuthState {
   if (supplied.length !== wanted.length || !crypto.timingSafeEqual(supplied, wanted)) {
     throw new HttpError(400, "The mailbox sign-in link is invalid.");
   }
-  let parsed: OAuthState;
+  let parsed: T;
   try {
-    parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as OAuthState;
+    parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as T;
   } catch {
     throw new HttpError(400, "The mailbox sign-in link is invalid.");
   }
-  if (!parsed.mailboxId || !parsed.userId || !parsed.workspaceId || typeof parsed.ts !== "number") {
-    throw new HttpError(400, "The mailbox sign-in link is invalid.");
+  if (!isValid(parsed)) throw new HttpError(400, "The mailbox sign-in link is invalid.");
+  if (now - (parsed as { ts: number }).ts > 15 * 60_000) {
+    throw new HttpError(400, "The mailbox sign-in link expired. Start again.");
   }
-  if (now - parsed.ts > 15 * 60_000) throw new HttpError(400, "The mailbox sign-in link expired. Start again.");
   return parsed;
+}
+
+export function signOAuthState(state: OAuthState): string {
+  return signPayload(state);
+}
+
+export function verifyOAuthState(value: string, now = Date.now()): OAuthState {
+  return verifyPayload<OAuthState>(
+    value,
+    now,
+    (parsed) =>
+      Boolean(
+        parsed.mailboxId &&
+          parsed.userId &&
+          parsed.workspaceId &&
+          typeof parsed.ts === "number" &&
+          typeof parsed.nonce === "string",
+      ),
+  );
+}
+
+export function signOAuthFlow(flow: OAuthFlow): string {
+  return signPayload(flow);
+}
+
+export function verifyOAuthFlow(value: string, now = Date.now()): OAuthFlow {
+  return verifyPayload<OAuthFlow>(
+    value,
+    now,
+    (parsed) =>
+      Boolean(
+        parsed.nonce &&
+          parsed.verifier &&
+          parsed.mailboxId &&
+          parsed.userId &&
+          parsed.workspaceId &&
+          typeof parsed.ts === "number",
+      ),
+  );
+}
+
+/** S256 PKCE pair; the verifier never leaves the signed, HttpOnly flow cookie. */
+export function createPkcePair(): { verifier: string; challenge: string } {
+  const verifier = crypto.randomBytes(32).toString("base64url");
+  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  return { verifier, challenge };
 }
 
 export async function getOAuthApp(workspaceId: string, provider: OAuthProvider) {
@@ -97,6 +162,7 @@ export function authorizationUrl(
   app: { provider: string; clientId: string; tenantId: string | null },
   state: string,
   redirectUri = oauthRedirectUri(),
+  codeChallenge: string | null = null,
 ): string {
   const provider = normalizeOAuthProvider(app.provider);
   const definition = PROVIDERS[provider];
@@ -107,6 +173,10 @@ export function authorizationUrl(
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("scope", definition.scope);
   url.searchParams.set("state", state);
+  if (codeChallenge) {
+    url.searchParams.set("code_challenge", codeChallenge);
+    url.searchParams.set("code_challenge_method", "S256");
+  }
   for (const [key, value] of Object.entries(definition.extraAuthParams)) {
     url.searchParams.set(key, value);
   }
@@ -122,6 +192,34 @@ type TokenResponse = {
   error_description?: string;
 };
 
+/** Keeps provider error codes so callers can tell a permanent rejection from a network failure. */
+export class OAuthTokenError extends HttpError {
+  code: string | null;
+  providerStatus: number;
+  constructor(message: string, code: string | null, providerStatus: number) {
+    super(400, message);
+    this.code = code;
+    this.providerStatus = providerStatus;
+  }
+}
+
+const PERMANENT_REFRESH_ERRORS = new Set([
+  "invalid_grant",
+  "invalid_client",
+  "unauthorized_client",
+  "consent_required",
+  "interaction_required",
+]);
+
+export function isPermanentRefreshError(error: unknown): error is OAuthTokenError {
+  if (!(error instanceof OAuthTokenError)) return false;
+  return (
+    (error.code !== null && PERMANENT_REFRESH_ERRORS.has(error.code)) ||
+    error.providerStatus === 401 ||
+    error.providerStatus === 403
+  );
+}
+
 async function tokenRequest(
   provider: OAuthProvider,
   tenant: string,
@@ -136,16 +234,79 @@ async function tokenRequest(
   const payload = (await response.json().catch(() => ({}))) as TokenResponse;
   if (!response.ok || payload.error) {
     const detail = (payload.error_description || payload.error || `HTTP ${response.status}`).slice(0, 300);
-    throw new HttpError(400, `Mailbox sign-in failed: ${detail}`);
+    throw new OAuthTokenError(
+      `Mailbox sign-in failed: ${detail}`,
+      payload.error ?? null,
+      response.status,
+    );
   }
   if (!payload.access_token) throw new HttpError(400, "Mailbox sign-in did not return an access token.");
   return payload;
+}
+
+/**
+ * Revokes a token at the provider where the provider supports it. Microsoft's
+ * v2 endpoint has no token revocation API, so disconnecting only clears local
+ * credentials there. Revocation is best effort and never blocks disconnect.
+ */
+export async function revokeOAuthToken(provider: OAuthProvider, token: string | null): Promise<boolean> {
+  if (!token || provider !== "google") return false;
+  try {
+    const response = await fetch("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({ token }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function notifyReauthentication(mailbox: {
+  id?: string;
+  workspaceId?: string;
+  name?: string;
+  email?: string;
+}, provider: OAuthProvider): Promise<void> {
+  const workspaceId = mailbox.workspaceId;
+  const mailboxId = mailbox.id;
+  if (!workspaceId || !mailboxId) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const admins = await prisma.user.findMany({
+    where: { workspaceId, role: "super_admin", disabledAt: null },
+    select: { id: true },
+  });
+  for (const admin of admins) {
+    const dedupeKey = `mailbox-reauth:${mailboxId}:${admin.id}:${day}`;
+    const notification = await prisma.notification.upsert({
+      where: { dedupeKey },
+      create: {
+        workspaceId,
+        userId: admin.id,
+        type: "mailbox_reauth_required",
+        title: `Reconnect ${mailbox.name ?? mailbox.email ?? "mailbox"}`,
+        body: `The ${provider} sign-in for this mailbox was rejected. Reconnect it to resume sending and syncing.`,
+        link: `/settings?tab=mailboxes&mailbox=${mailboxId}`,
+        mailboxId,
+        dedupeKey,
+      },
+      update: {},
+    });
+    await publishWorkspaceEvent(
+      workspaceId,
+      "notification",
+      { id: notification.id },
+      { userId: admin.id },
+    );
+  }
 }
 
 export async function exchangeAuthorizationCode(
   app: { provider: string; clientId: string; clientSecretCiphertext: string; tenantId: string | null },
   code: string,
   redirectUri = oauthRedirectUri(),
+  codeVerifier: string | null = null,
 ): Promise<TokenResponse> {
   const provider = normalizeOAuthProvider(app.provider);
   return tokenRequest(provider, app.tenantId ?? "common", {
@@ -154,10 +315,15 @@ export async function exchangeAuthorizationCode(
     client_id: app.clientId,
     client_secret: decryptMailboxSecret(app.clientSecretCiphertext),
     redirect_uri: redirectUri,
+    ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
   });
 }
 
 export type MailboxAuthRow = {
+  id?: string;
+  workspaceId?: string;
+  name?: string;
+  email?: string;
   authType?: string;
   username: string;
   passwordCiphertext: string;
@@ -196,13 +362,24 @@ export async function mailboxAuth(
     where: { workspaceId: (mailbox as { workspaceId?: string }).workspaceId, provider },
   });
   if (!app) throw new HttpError(400, "The OAuth application for this mailbox was removed. Reconnect it.");
-  const token = await tokenRequest(provider, app.tenantId ?? "common", {
-    grant_type: "refresh_token",
-    refresh_token: refreshToken,
-    client_id: app.clientId,
-    client_secret: decryptMailboxSecret(app.clientSecretCiphertext),
-  });
-  const mailboxId = (mailbox as { id?: string }).id;
+  let token: TokenResponse;
+  try {
+    token = await tokenRequest(provider, app.tenantId ?? "common", {
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+      client_id: app.clientId,
+      client_secret: decryptMailboxSecret(app.clientSecretCiphertext),
+    });
+  } catch (error) {
+    if (isPermanentRefreshError(error)) {
+      // A rejected refresh token needs a human to reconnect the mailbox. Notify
+      // owners once per day instead of retrying the same dead token forever.
+      await notifyReauthentication(mailbox, provider).catch(() => undefined);
+      throw new HttpError(400, "Reconnect this mailbox: its OAuth sign-in was rejected.");
+    }
+    throw error;
+  }
+  const mailboxId = mailbox.id;
   const expiresAt = token.expires_in ? new Date(Date.now() + token.expires_in * 1000) : null;
   if (mailboxId) {
     await prisma.mailbox.update({

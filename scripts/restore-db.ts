@@ -5,14 +5,26 @@
  * PostgreSQL backups are validated with pg_restore --list. Both paths require
  * --force and keep a pre-restore copy/dump before replacing live data.
  *
+ * A sibling -attachments.tar.gz is restored automatically when present. Set
+ * MAILBOX_ATTACHMENT_DIR or pass --attachments-dir; use --attachments for a
+ * different archive and --skip-attachments for database-only restores.
+ *
  * Usage:
  *   bun scripts/restore-db.ts backups/moonlight-<stamp>.db --force
  *   bun scripts/restore-db.ts backups/moonlight-<stamp>.dump --database postgresql://... --force
  *   bun scripts/restore-db.ts backups/moonlight-<stamp>.db --database file:/data/moonlight.db --force
+ *   bun scripts/restore-db.ts backups/moonlight-<stamp>.db --attachments-dir /data/attachments --force
  */
 import { Database } from "bun:sqlite";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import {
+  attachmentsArchiveFor,
+  discardPreparedRestore,
+  installAttachments,
+  prepareAttachmentsRestore,
+  type PreparedAttachmentRestore,
+} from "./attachment-archive";
 import { loadBackendEnv } from "./load-env";
 
 loadBackendEnv();
@@ -25,23 +37,39 @@ type Provider = "sqlite" | "postgresql";
 type Options = {
   source?: string;
   database?: string;
+  attachments?: string;
+  attachmentsDir?: string;
+  skipAttachments: boolean;
   force: boolean;
 };
 
 function usage(): never {
   console.error(
-    "Usage: bun scripts/restore-db.ts <backup-file> [--database <path-or-url>] --force",
+    "Usage: bun scripts/restore-db.ts <backup-file> [--database <path-or-url>] " +
+      "[--attachments <archive>] [--attachments-dir <dir>] [--skip-attachments] --force",
   );
   process.exit(1);
 }
 
 function parseOptions(argv: string[]): Options {
-  const options: Options = { force: false };
+  const options: Options = { force: false, skipAttachments: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") usage();
     if (arg === "--force") {
       options.force = true;
+      continue;
+    }
+    if (arg === "--skip-attachments") {
+      options.skipAttachments = true;
+      continue;
+    }
+    if (arg === "--attachments" || arg === "--attachments-dir") {
+      const value = argv[index + 1];
+      if (!value) usage();
+      if (arg === "--attachments") options.attachments = value;
+      else options.attachmentsDir = value;
+      index += 1;
       continue;
     }
     if (arg === "--database") {
@@ -253,6 +281,48 @@ if (!options.force) {
   console.error("[restore] refusing to overwrite live data without --force");
   process.exit(1);
 }
+if (options.attachments && options.skipAttachments) {
+  console.error("[restore] --attachments and --skip-attachments cannot be combined");
+  process.exit(1);
+}
+
+let attachmentsArchive: string | null = null;
+if (!options.skipAttachments) {
+  if (options.attachments) {
+    attachmentsArchive = resolve(process.cwd(), options.attachments);
+    if (!existsSync(attachmentsArchive)) {
+      console.error(`[restore] attachment archive not found at ${attachmentsArchive}`);
+      process.exit(1);
+    }
+  } else {
+    const sibling = attachmentsArchiveFor(source);
+    if (existsSync(sibling)) attachmentsArchive = sibling;
+  }
+}
+
+let preparedAttachments: PreparedAttachmentRestore | null = null;
+if (attachmentsArchive) {
+  const destination = (options.attachmentsDir ?? process.env.MAILBOX_ATTACHMENT_DIR)?.trim();
+  if (!destination) {
+    console.error(
+      "[restore] an attachment archive was found; set MAILBOX_ATTACHMENT_DIR, " +
+        "pass --attachments-dir <dir>, or use --skip-attachments",
+    );
+    process.exit(1);
+  }
+  try {
+    // Validate and stage the archive before touching the live database.
+    preparedAttachments = prepareAttachmentsRestore(
+      attachmentsArchive,
+      resolve(process.cwd(), destination),
+    );
+  } catch (error) {
+    console.error(
+      `[restore] attachment archive rejected: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  }
+}
 
 try {
   if (provider === "postgresql") {
@@ -261,6 +331,26 @@ try {
     restoreSqlite(source, database);
   }
 } catch (error) {
+  if (preparedAttachments) discardPreparedRestore(preparedAttachments);
   console.error(`[restore] failed: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
+}
+
+if (preparedAttachments) {
+  try {
+    const safety = installAttachments(preparedAttachments);
+    console.log(
+      `[restore] restored ${preparedAttachments.fileCount} attachments (${preparedAttachments.totalBytes} bytes) to ${preparedAttachments.destination}`,
+    );
+    if (safety) console.log(`[restore] previous attachments saved at ${safety}`);
+  } catch (error) {
+    console.error(
+      `[restore] database restored, but attachments could not be installed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    process.exitCode = 1;
+  } finally {
+    discardPreparedRestore(preparedAttachments);
+  }
 }

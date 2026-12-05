@@ -22,6 +22,7 @@ export type MailboxInput = {
   syncReadState: boolean;
   maxPerHour: number | null;
   maxPerDay: number | null;
+  backfillDays: number | null;
   routingStrategy: string;
   routingTeamId: string | null;
   slaFirstResponseMinutes: number | null;
@@ -56,6 +57,7 @@ export type MailboxPublicRow = {
   syncReadState: boolean;
   maxPerHour: number | null;
   maxPerDay: number | null;
+  backfillDays: number | null;
   routingStrategy: string;
   routingTeamId: string | null;
   slaFirstResponseMinutes: number | null;
@@ -198,6 +200,10 @@ export function parseMailboxInput(body: unknown, requirePassword: boolean): Mail
     syncReadState: boolValue(source.syncReadState, true),
     maxPerHour: optionalCount(source.maxPerHour, "Hourly sending limit"),
     maxPerDay: optionalCount(source.maxPerDay, "Daily sending limit"),
+    backfillDays:
+      source.backfillDays === undefined || source.backfillDays === null || source.backfillDays === ""
+        ? null
+        : intValue(source.backfillDays, "Initial backfill days", 1, 3650),
     routingStrategy,
     routingTeamId,
     slaFirstResponseMinutes: optionalMinutes(source.slaFirstResponseMinutes, "First response target"),
@@ -234,6 +240,7 @@ export function serializeMailbox(row: MailboxPublicRow & { passwordCiphertext?: 
     syncReadState: row.syncReadState,
     maxPerHour: row.maxPerHour,
     maxPerDay: row.maxPerDay,
+    backfillDays: row.backfillDays,
     routingStrategy: row.routingStrategy,
     routingTeamId: row.routingTeamId,
     slaFirstResponseMinutes: row.slaFirstResponseMinutes,

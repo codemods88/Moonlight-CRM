@@ -97,7 +97,8 @@ describe("mailbox OAuth", () => {
     expect(url.host).toBe("accounts.google.com");
     expect(url.searchParams.get("client_id")).toBe("client-id.apps.googleusercontent.com");
     expect(url.searchParams.get("state")).toBeTruthy();
-    expect(url.searchParams.get("code_challenge_method")).toBeNull();
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")).toBeTruthy();
     const apps = await apiJson<{ providers: { provider: string; configured: boolean }[] }>(
       superAdmin,
       "/api/mailboxes/oauth",
@@ -324,6 +325,51 @@ describe("sending limits", () => {
   });
 });
 
+describe("mailbox deletion safety", () => {
+  it("refuses to delete a mailbox that still owns conversations", async () => {
+    const mailbox = await createMailbox();
+    const contact = await prismaUnscoped.contact.findFirstOrThrow({ where: { workspaceId } });
+    await runWithWorkspace(workspaceId, async () => {
+      await prisma.conversation.create({
+        data: {
+          subject: "Still here",
+          channel: "email",
+          contactId: contact.id,
+          mailboxId: mailbox.id,
+          lastMessageAt: new Date(),
+        },
+      });
+    });
+    const response = await request(superAdmin, `/api/mailboxes/${mailbox.id}`, { method: "DELETE" });
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error?: string }).error).toContain("conversation");
+    expect(await prismaUnscoped.mailbox.findUnique({ where: { id: mailbox.id } })).not.toBeNull();
+  });
+});
+
+describe("conversation read audit", () => {
+  it("records one view per user and conversation in five minutes", async () => {
+    const contact = await prismaUnscoped.contact.findFirstOrThrow({ where: { workspaceId } });
+    const conversation = await runWithWorkspace(workspaceId, async () =>
+      prisma.conversation.create({
+        data: { subject: "Audited", channel: "email", contactId: contact.id, lastMessageAt: new Date() },
+      }),
+    );
+    expect((await request(superAdmin, `/api/conversations/${conversation.id}`)).status).toBe(200);
+    expect((await request(superAdmin, `/api/conversations/${conversation.id}`)).status).toBe(200);
+    expect((await request(superAdmin, `/api/conversations/${conversation.id}/read`, { method: "POST" })).status).toBe(200);
+    const rows = await prismaUnscoped.auditLog.findMany({
+      where: {
+        workspaceId,
+        actorId: superAdmin.userId,
+        action: "conversation.viewed",
+        entityId: conversation.id,
+      },
+    });
+    expect(rows.length).toBe(1);
+  });
+});
+
 describe("retention and legal hold", () => {
   it("purges expired mail but keeps conversations under legal hold", async () => {
     const contact = await prismaUnscoped.contact.findFirstOrThrow({ where: { workspaceId } });
@@ -363,6 +409,67 @@ describe("retention and legal hold", () => {
       expect(result.removedMessages).toBeGreaterThan(0);
       expect(await prismaUnscoped.message.findUnique({ where: { id: ids.normalMessage } })).toBeNull();
       expect(await prismaUnscoped.message.findUnique({ where: { id: ids.heldMessage } })).not.toBeNull();
+    } finally {
+      await prismaUnscoped.workspace.update({ where: { id: workspaceId }, data: { mailboxRetentionDays: null } });
+    }
+  }, 30_000);
+
+  it("keeps an individually held message and its outbox mail while purging the rest", async () => {
+    const contact = await prismaUnscoped.contact.findFirstOrThrow({ where: { workspaceId } });
+    const old = new Date(Date.now() - 40 * 86_400_000);
+    const created = await runWithWorkspace(workspaceId, async () => {
+      const conversation = await prisma.conversation.create({
+        data: { subject: "Message hold", channel: "email", contactId: contact.id, lastMessageAt: old },
+      });
+      const message = await prisma.message.create({
+        data: {
+          conversationId: conversation.id,
+          direction: "inbound",
+          kind: "email",
+          body: "Keep this one",
+          authorName: "Old sender",
+          createdAt: old,
+        },
+      });
+      const heldOutbox = await prisma.emailOutbox.create({
+        data: {
+          workspaceId,
+          conversationId: conversation.id,
+          toEmail: "held@example.com",
+          subject: "Held outbox",
+          body: "Keep",
+          status: "sent",
+          sentAt: old,
+          createdAt: old,
+        },
+      });
+      const normalOutbox = await prisma.emailOutbox.create({
+        data: {
+          workspaceId,
+          toEmail: "purge@example.com",
+          subject: "Old outbox",
+          body: "Remove",
+          status: "sent",
+          sentAt: old,
+          createdAt: old,
+        },
+      });
+      return { conversationId: conversation.id, messageId: message.id, heldOutbox: heldOutbox.id, normalOutbox: normalOutbox.id };
+    });
+
+    const hold = await request(
+      superAdmin,
+      `/api/conversations/${created.conversationId}/messages/${created.messageId}/legal-hold`,
+      { method: "PATCH", json: { legalHold: true } },
+    );
+    expect(hold.status).toBe(200);
+    await prismaUnscoped.workspace.update({ where: { id: workspaceId }, data: { mailboxRetentionDays: 30 } });
+    try {
+      const result = await runMailboxRetention();
+      expect(result.removedOutbox).toBeGreaterThan(0);
+      expect(await prismaUnscoped.message.findUnique({ where: { id: created.messageId } })).not.toBeNull();
+      expect(await prismaUnscoped.emailOutbox.findUnique({ where: { id: created.heldOutbox } })).not.toBeNull();
+      expect(await prismaUnscoped.emailOutbox.findUnique({ where: { id: created.normalOutbox } })).toBeNull();
     } finally {
       await prismaUnscoped.workspace.update({ where: { id: workspaceId }, data: { mailboxRetentionDays: null } });
     }

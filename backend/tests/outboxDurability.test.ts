@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { prismaUnscoped, runWithWorkspace } from "../src/lib/prisma";
 import { queueEmail } from "../src/services/emailOutbox";
+import { mailboxRateLimit } from "../src/services/mailboxPolicy";
 import {
   classifyDeliveryFailure,
   recoverStaleOutboxSends,
@@ -203,6 +204,136 @@ describe("outbox durability", () => {
       },
     });
     expect(second.email.id).toBe(first.email.id);
+  });
+
+  it("sends transactional mail before an older sequence backlog", async () => {
+    await prismaUnscoped.workspace.update({
+      where: { id: workspaceId },
+      data: { mailboxSendMode: "automatic" },
+    });
+    const sequence = await prismaUnscoped.emailOutbox.create({
+      data: {
+        workspaceId,
+        mailboxId,
+        toEmail,
+        subject: `Priority sequence ${run}`,
+        body: "Marketing first in creation order, but not send order.",
+        kind: "sequence",
+        status: "queued",
+        createdAt: new Date(Date.now() - 60_000),
+      },
+    });
+    const manual = await prismaUnscoped.emailOutbox.create({
+      data: {
+        workspaceId,
+        mailboxId,
+        toEmail,
+        subject: `Priority manual ${run}`,
+        body: "A person is waiting on this one.",
+        kind: "manual",
+        status: "queued",
+      },
+    });
+    const order: string[] = [];
+    await runOutboxQueue(new Date(), async (_mailbox, input) => {
+      order.push(input.subject);
+    });
+    expect(order.indexOf(manual.subject)).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf(sequence.subject)).toBeGreaterThan(order.indexOf(manual.subject));
+    expect((await prismaUnscoped.emailOutbox.findUniqueOrThrow({ where: { id: manual.id } })).status).toBe("sent");
+    expect((await prismaUnscoped.emailOutbox.findUniqueOrThrow({ where: { id: sequence.id } })).status).toBe("sent");
+    await prismaUnscoped.workspace.update({
+      where: { id: workspaceId },
+      data: { mailboxSendMode: "approval" },
+    });
+  });
+
+  it("gives a quiet mailbox a slot instead of draining one mailbox backlog", async () => {
+    await prismaUnscoped.workspace.update({
+      where: { id: workspaceId },
+      data: { mailboxSendMode: "automatic" },
+    });
+    const otherMailbox = await prismaUnscoped.mailbox.create({
+      data: {
+        workspaceId,
+        name: "Quiet mailbox",
+        email: `quiet.${run}@brightwavesolar.example`,
+        fromName: "Quiet Mailbox",
+        username: `quiet.${run}@brightwavesolar.example`,
+        passwordCiphertext: "v1.test",
+        smtpHost: "smtp.brightwavesolar.example",
+        smtpPort: 587,
+        smtpSecure: false,
+        imapHost: "imap.brightwavesolar.example",
+        imapPort: 993,
+        imapSecure: true,
+        enabled: true,
+        isDefault: false,
+      },
+    });
+    // More than one full batch is waiting on the busy mailbox, all older than
+    // the single message on the quiet mailbox.
+    await prismaUnscoped.emailOutbox.createMany({
+      data: Array.from({ length: 30 }, (_, index) => ({
+        workspaceId,
+        mailboxId,
+        toEmail,
+        subject: `Busy ${run} ${index}`,
+        body: "Backlog message.",
+        kind: "sequence",
+        status: "queued",
+        createdAt: new Date(Date.now() - 120_000 + index),
+      })),
+    });
+    const quiet = await prismaUnscoped.emailOutbox.create({
+      data: {
+        workspaceId,
+        mailboxId: otherMailbox.id,
+        toEmail,
+        subject: `Quiet ${run}`,
+        body: "This mailbox should not starve.",
+        kind: "sequence",
+        status: "queued",
+      },
+    });
+    const seen: string[] = [];
+    await runOutboxQueue(new Date(), async (_mailbox, input) => {
+      seen.push(input.subject);
+    });
+    expect(seen).toContain(quiet.subject);
+    expect((await prismaUnscoped.emailOutbox.findUniqueOrThrow({ where: { id: quiet.id } })).status).toBe("sent");
+    await prismaUnscoped.emailOutbox.deleteMany({ where: { mailboxId: otherMailbox.id } });
+    await prismaUnscoped.mailbox.delete({ where: { id: otherMailbox.id } });
+    await prismaUnscoped.workspace.update({
+      where: { id: workspaceId },
+      data: { mailboxSendMode: "approval" },
+    });
+  });
+
+  it("counts in-flight sending rows toward the hourly limit", async () => {
+    const hourAgo = new Date(Date.now() - 60 * 60_000);
+    const sent = await prismaUnscoped.emailOutbox.count({
+      where: { mailboxId, status: "sent", sentAt: { gte: hourAgo } },
+    });
+    const inFlight = await prismaUnscoped.emailOutbox.create({
+      data: {
+        workspaceId,
+        mailboxId,
+        toEmail,
+        subject: `In flight ${run}`,
+        body: "Another worker is sending this right now.",
+        kind: "manual",
+        status: "sending",
+        attempts: 1,
+        lastAttemptAt: new Date(),
+      },
+    });
+    const result = await runWithWorkspace(workspaceId, () =>
+      mailboxRateLimit(mailboxId, { maxPerHour: sent + 1, maxPerDay: null }),
+    );
+    expect(result.limited).toBe(true);
+    expect(result.reason).toContain("hourly limit");
+    await prismaUnscoped.emailOutbox.delete({ where: { id: inFlight.id } });
   });
 
   it("processes queued automatic rows through the durable worker", async () => {

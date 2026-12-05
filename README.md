@@ -11,7 +11,7 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 - **Safer imports** — CSV import validation, row-level errors, create/update modes and an import history.
 - **Trash and restore** — deleting contacts, companies, deals or tickets soft-deletes them. Workspace users can restore them from Settings → Trash; admins can permanently remove them.
 - **Custom fields, tags and lead scoring** — workspace-defined contact fields, per-record tags and a recalculated 0–100 lead score.
-- **Mailboxes and email outbox** — a Super Admin connects shared IMAP/SMTP mailboxes with an app password or Google/Microsoft OAuth, assigns each mailbox to users or teams (with optional expiry), and can route new mail round-robin or to a team with first/next response targets. Inbound, Sent and Drafts folders sync both ways, read state follows the mailbox, replies and sequence steps send through the mailbox with HTML, attachments, Cc/Bcc and signatures (reply-all fills the original Cc list), and every message stays auditable in the outbox. HTML mail is rendered in a sandboxed frame with scripts and remote images blocked. Bounces, complaints and unsubscribes feed a suppression list, sending limits and data-loss rules guard outbound mail, and retention plus legal hold govern how long mail is kept. Without a mailbox, email remains a logged simulation.
+- **Mailboxes and email outbox** — a Super Admin connects shared IMAP/SMTP mailboxes with an app password or Google/Microsoft OAuth, assigns each mailbox to users or teams (with optional expiry), and can route new mail round-robin or to a team with first/next response targets. Inbound, Sent and Drafts folders sync both ways, read state follows the mailbox, replies and sequence steps send through the mailbox with HTML, attachments, Cc/Bcc and signatures (reply-all fills the original Cc list), and every message stays auditable in the outbox. The composer supports forward, draft autosave, undo send and scheduled send. HTML mail is rendered in a sandboxed frame with scripts and remote images blocked, and inbound Authentication-Results are summarized into a suspicious-mail badge. Bounces, complaints and unsubscribes feed a suppression list, sending limits and data-loss rules guard outbound mail, and retention plus legal hold govern how long mail is kept. Without a mailbox, email remains a logged simulation.
 - **Sequence scheduler** — due sequence steps advance on a five-minute in-process schedule. Runs are recorded with counts and failures; admins can also trigger a run from the API.
 - **Full-text search** — SQLite FTS5 for local development, or a PostgreSQL GIN index in production, with workspace filtering and the existing cross-object search.
 - **Realtime inbox events** — authenticated server-sent events notify connected workspace clients about new messages and reminders.
@@ -42,9 +42,9 @@ bun run dev
 
 A Super Admin opens **Settings → Mailboxes**, adds an IMAP/SMTP mailbox with its login email and an app password, or registers a Google/Microsoft OAuth application and connects the mailbox with OAuth. Test the connection, then choose the workspace sending mode. Mailbox credentials and OAuth tokens are encrypted at rest (AES-256-GCM with a versioned key id) and are never returned by the API. Without a mailbox, email remains logged in the outbox instead of being delivered.
 
-Each mailbox can sync its inbox, Sent and Drafts folders. Mail sent from another client is imported and reconciled with outbox rows by `Message-ID` instead of being duplicated, and reading a conversation in the CRM sets the mailbox's `\Seen` flag (best effort; disable with **Sync read state**). Routing can leave new conversations unassigned, rotate them round-robin across users with reply access, or assign them to a team; first-response and next-response targets produce one SLA breach notification for the assignee and mailbox managers. A **Deliverability** check reports SPF and DMARC records and explains the DKIM selector limitation.
+Each mailbox can sync its inbox, Sent and Drafts folders. Mail sent from another client is imported and reconciled with outbox rows by `Message-ID` instead of being duplicated, and reading a conversation in the CRM sets the mailbox's `\Seen` flag (best effort; disable with **Sync read state**). Routing can leave new conversations unassigned, rotate them round-robin across users with reply access, or assign them to a team; first-response and next-response targets run inside the mailbox's timezone and business hours, with a repeat escalation window, and notify the assignee and mailbox managers. Initial sync can backfill a configured number of days, and unstable missing Message-IDs get a deterministic synthetic id so refetches do not duplicate mail. A **Deliverability** check reports SPF and DMARC records and explains the DKIM selector limitation.
 
-Attachments are checked against an allow/deny policy and executable magic bytes; blocked files are quarantined and cannot be downloaded. Set `MAILBOX_ATTACHMENT_DIR` to keep attachment content on disk instead of in the database; downloads use a short-lived signed link. Suppressed addresses are checked before an outbox row is claimed: bounces and complaints block all mail, while unsubscribe links block marketing sequences only so support can still reply. Mailbox hourly/daily send limits defer rather than fail a send. Optional retention removes old messages, while legal hold keeps a conversation's mail.
+Attachments are checked against an allow/deny policy and executable magic bytes; blocked files are quarantined and cannot be downloaded. Set `MAILBOX_ATTACHMENT_DIR` to keep attachment content on disk instead of in the database; downloads use a short-lived signed link. Suppressed addresses are checked before an outbox row is claimed: bounces and complaints block all mail, while unsubscribe links block marketing sequences only so support can still reply. Mailbox hourly/daily send limits defer rather than fail a send. Optional retention removes old messages, while conversation and message legal holds protect their mail, attachments and related outbox rows. Reading a shared-inbox conversation is recorded in the audit log, and a mailbox with conversations cannot be deleted until its mail is exported, moved or removed. A pluggable attachment scanner and quarantine review let admins release or reject flagged files, and `/api/metrics` plus an optional alert webhook expose outbox, sync, SLA and realtime health.
 
 Each mailbox is assigned to specific active users from its **Access** action. Super Admins always have full access; Admins and Members see only mailboxes assigned to them. The levels are:
 
@@ -196,16 +196,19 @@ additional replicas, rather than from every replica at the same instant.
 
 The backup and restore commands choose the provider from the database URL. SQLite uses `VACUUM INTO`; PostgreSQL uses `pg_dump`/`pg_restore` custom-format dumps.
 
+When `MAILBOX_ATTACHMENT_DIR` is set, the backup also writes a sibling `<backup>-attachments.tar.gz` containing the attachment tree and a `manifest.json` with every file's size and SHA-256. Pass `--attachments-dir` to back up a different directory, or `--skip-attachments` for a database-only backup. Restore auto-discovers the sibling archive and verifies its manifest, rejects absolute/`..` paths and symlinks, then swaps the files into place with a pre-restore safety copy. Set `MAILBOX_ATTACHMENT_DIR` or pass `--attachments-dir` on restore; use `--attachments <archive>` for a different archive and `--skip-attachments` for database-only restores. Archiving requires `tar` (override with `TAR`).
+
 ```bash
 # SQLite (defaults to backend/prisma/dev.db and backups/)
 bun run db:backup
 # outputs something like backups/moonlight-2026-12-04T12-00-00Z.db
 bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.db --force
 
-# An explicit SQLite database and output directory
-bun run db:backup --database file:/data/moonlight.db --out backups
+# An explicit SQLite database, output directory and attachment tree
+bun run db:backup --database file:/data/moonlight.db --out backups \
+  --attachments-dir /data/attachments
 bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.db \
-  --database file:/data/moonlight.db --force
+  --database file:/data/moonlight.db --attachments-dir /data/attachments --force
 
 # PostgreSQL
 bun run db:backup --database "$DATABASE_URL" --out backups
@@ -215,7 +218,7 @@ bun run db:restore backups/moonlight-2026-12-04T12-00-00Z.dump \
 
 A relative Prisma URL such as `file:./dev.db` resolves against `backend/prisma`; `file:/data/...` is absolute. `--database` overrides `DATABASE_URL`, and `--out` defaults to `backups/`.
 
-Backup files are written owner-only (`0600`) because they contain account and CRM data. SQLite restore runs `PRAGMA integrity_check`, verifies required tables, keeps a `.pre-restore-*.db` safety copy, and refuses to overwrite without `--force`. PostgreSQL restore validates the dump with `pg_restore --list`, takes an automatic `.pre-restore-*.dump` before running `pg_restore --clean --if-exists`, and also requires `--force`. PostgreSQL restores need the `pg_dump` and `pg_restore` client tools; install them or set `PG_DUMP`/`PG_RESTORE` to their paths. Schedule backups outside the app process and store them off the host.
+Backup files are written owner-only (`0600`) because they contain account and CRM data. SQLite restore runs `PRAGMA integrity_check`, verifies required tables, keeps a `.pre-restore-*.db` safety copy, and refuses to overwrite without `--force`. PostgreSQL restore validates the dump with `pg_restore --list`, takes an automatic `.pre-restore-*.dump` before running `pg_restore --clean --if-exists`, and also requires `--force`. PostgreSQL restores need the `pg_dump` and `pg_restore` client tools; install them or set `PG_DUMP`/`PG_RESTORE` to their paths. Attachment archives are validated and staged before the database is replaced; an existing attachment directory is kept as `<dir>.pre-restore-*`. Schedule backups outside the app process and store them off the host.
 
 ### Security notes
 

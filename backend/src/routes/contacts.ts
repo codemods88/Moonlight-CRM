@@ -173,6 +173,48 @@ contacts.get("/contacts/export", async (c) => {
   }
 });
 
+/** Groups active contacts that share a normalized email address. */
+contacts.get("/contacts/duplicates", async (c) => {
+  try {
+    await requireUser(c);
+    const rows = await prisma.contact.findMany({
+      where: { deletedAt: null },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        ownerId: true,
+        companyId: true,
+        lastActivityAt: true,
+        createdAt: true,
+        primaryCompany: { select: { id: true, name: true } },
+      },
+      orderBy: { createdAt: "asc" },
+      take: 5000,
+    });
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const key = row.email.trim().toLowerCase();
+      if (!key) continue;
+      const group = groups.get(key);
+      if (group) group.push(row);
+      else groups.set(key, [row]);
+    }
+    const duplicates = [...groups.entries()]
+      .filter(([, contacts]) => contacts.length > 1)
+      .map(([email, contacts]) => ({ email, contacts }))
+      .sort((left, right) => right.contacts.length - left.contacts.length || left.email.localeCompare(right.email));
+    return c.json({
+      groups: duplicates,
+      total: duplicates.reduce((sum, group) => sum + group.contacts.length - 1, 0),
+      scanned: rows.length,
+    });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 contacts.post("/contacts", async (c) => {
   try {
     const { user } = await requireUser(c);
@@ -301,6 +343,157 @@ contacts.patch("/contacts/:id", async (c) => {
     await audit(user.id, "contact.updated", "contact", existing.id, `Updated ${updated.firstName} ${updated.lastName}`);
     const fresh = await prisma.contact.findUnique({ where: { id: existing.id }, include });
     return c.json({ record: fresh });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+/**
+ * Merges a duplicate source contact into a target. The source is soft-deleted,
+ * never hard-deleted, and every relation is moved in one transaction so a
+ * failed merge cannot leave half the history on the wrong record.
+ */
+contacts.post("/contacts/:id/merge", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const sourceId = c.req.param("id");
+    const body = await c.req.json().catch(() => ({}));
+    const targetId = requiredString(body.targetId, "Target contact", 80);
+    if (targetId === sourceId) return jsonError(c, 400, "Choose a different contact to merge into.");
+
+    const [source, target] = await Promise.all([
+      prisma.contact.findFirst({ where: { id: sourceId, deletedAt: null } }),
+      prisma.contact.findFirst({ where: { id: targetId, deletedAt: null } }),
+    ]);
+    if (!source) return jsonError(c, 404, "The contact to merge could not be found.");
+    if (!target) return jsonError(c, 404, "The target contact could not be found.");
+
+    const counts = await prisma.$transaction(async (tx) => {
+      const conversations = await tx.conversation.updateMany({
+        where: { contactId: source.id },
+        data: { contactId: target.id },
+      });
+      const tasks = await tx.task.updateMany({
+        where: { contactId: source.id },
+        data: { contactId: target.id },
+      });
+      const outbox = await tx.emailOutbox.updateMany({
+        where: { contactId: source.id },
+        data: { contactId: target.id },
+      });
+      await tx.deal.updateMany({
+        where: { primaryContactId: source.id },
+        data: { primaryContactId: target.id },
+      });
+      await tx.ticket.updateMany({
+        where: { primaryContactId: source.id },
+        data: { primaryContactId: target.id },
+      });
+
+      // Join tables have unique keys; keep the target's row when both sides
+      // already reference the same deal, ticket, company or sequence.
+      let deals = 0;
+      for (const row of await tx.dealContact.findMany({ where: { contactId: source.id } })) {
+        const existing = await tx.dealContact.findUnique({
+          where: { dealId_contactId: { dealId: row.dealId, contactId: target.id } },
+        });
+        if (existing) await tx.dealContact.delete({ where: { id: row.id } });
+        else await tx.dealContact.update({ where: { id: row.id }, data: { contactId: target.id } });
+        deals += 1;
+      }
+      let tickets = 0;
+      for (const row of await tx.ticketContact.findMany({ where: { contactId: source.id } })) {
+        const existing = await tx.ticketContact.findUnique({
+          where: { ticketId_contactId: { ticketId: row.ticketId, contactId: target.id } },
+        });
+        if (existing) await tx.ticketContact.delete({ where: { id: row.id } });
+        else await tx.ticketContact.update({ where: { id: row.id }, data: { contactId: target.id } });
+        tickets += 1;
+      }
+      let enrollments = 0;
+      for (const row of await tx.enrollment.findMany({ where: { contactId: source.id } })) {
+        const existing = await tx.enrollment.findUnique({
+          where: { sequenceId_contactId: { sequenceId: row.sequenceId, contactId: target.id } },
+        });
+        if (existing) await tx.enrollment.delete({ where: { id: row.id } });
+        else await tx.enrollment.update({ where: { id: row.id }, data: { contactId: target.id } });
+        enrollments += 1;
+      }
+      let companies = 0;
+      const targetPrimary = await tx.contactCompany.findFirst({
+        where: { contactId: target.id, isPrimary: true },
+      });
+      for (const row of await tx.contactCompany.findMany({ where: { contactId: source.id } })) {
+        const existing = await tx.contactCompany.findUnique({
+          where: { contactId_companyId: { contactId: target.id, companyId: row.companyId } },
+        });
+        if (existing) {
+          if (row.isPrimary && !targetPrimary) {
+            await tx.contactCompany.update({ where: { id: existing.id }, data: { isPrimary: true } });
+          }
+          await tx.contactCompany.delete({ where: { id: row.id } });
+        } else {
+          await tx.contactCompany.update({
+            where: { id: row.id },
+            data: { contactId: target.id, isPrimary: row.isPrimary && !targetPrimary },
+          });
+        }
+        companies += 1;
+      }
+
+      let activities = 0;
+      const sourceAssociations = await tx.activityAssociation.findMany({
+        where: { recordType: "contact", recordId: source.id },
+      });
+      for (const association of sourceAssociations) {
+        const existing = await tx.activityAssociation.findUnique({
+          where: {
+            activityId_recordType_recordId: {
+              activityId: association.activityId,
+              recordType: "contact",
+              recordId: target.id,
+            },
+          },
+        });
+        if (existing) await tx.activityAssociation.delete({ where: { id: association.id } });
+        else await tx.activityAssociation.update({ where: { id: association.id }, data: { recordId: target.id } });
+        activities += 1;
+      }
+
+      if (!target.companyId && source.companyId) {
+        await tx.contact.update({ where: { id: target.id }, data: { companyId: source.companyId } });
+      }
+      await tx.contact.update({
+        where: { id: source.id },
+        data: { deletedAt: new Date(), userModified: true },
+      });
+      return {
+        conversations: conversations.count,
+        tasks: tasks.count,
+        outbox: outbox.count,
+        deals,
+        tickets,
+        enrollments,
+        companies,
+        activities,
+      };
+    });
+
+    await createActivity({
+      type: "note",
+      title: "Contacts merged",
+      body: `Merged ${source.firstName} ${source.lastName} into ${target.firstName} ${target.lastName}. Moved ${counts.conversations} conversations, ${counts.tasks} tasks and ${counts.outbox} outbox messages.`,
+      ownerId: user.id,
+      associations: [{ recordType: "contact", recordId: target.id }],
+    });
+    await audit(
+      user.id,
+      "contact.merged",
+      "contact",
+      target.id,
+      `Merged ${source.firstName} ${source.lastName} into ${target.firstName} ${target.lastName}`,
+    );
+    return c.json({ ok: true, targetId: target.id, merged: counts });
   } catch (error) {
     return handleRouteError(c, error);
   }

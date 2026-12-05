@@ -11,6 +11,7 @@ import {
   Handshake,
   Inbox,
   LogOut,
+  Mail,
   Phone,
   Plus,
   Search,
@@ -26,13 +27,21 @@ import { api } from "../../lib/api";
 import { useClickOutside, useDebounced } from "../../lib/hooks";
 import { formatRelativeActivity } from "../../lib/format";
 
-type SearchResult = { id: string; title: string; subtitle: string; href: string };
+type SearchResult = {
+  id: string;
+  title: string;
+  subtitle: string;
+  href: string;
+  meta?: string;
+  source?: "message" | "attachment" | "outbox" | "draft";
+};
 type SearchResponse = {
   contacts: SearchResult[];
   companies: SearchResult[];
   deals: SearchResult[];
   tickets: SearchResult[];
   messages: SearchResult[];
+  outbox: SearchResult[];
   total: number;
 };
 
@@ -43,7 +52,15 @@ type NotificationResponse = {
   notifications: { id: string; title: string; body: string | null; link: string | null; read: boolean }[];
 };
 
-const EMPTY_RESULTS: SearchResponse = { contacts: [], companies: [], deals: [], tickets: [], messages: [], total: 0 };
+const EMPTY_RESULTS: SearchResponse = {
+  contacts: [],
+  companies: [],
+  deals: [],
+  tickets: [],
+  messages: [],
+  outbox: [],
+  total: 0,
+};
 
 const GROUPS: { key: keyof Omit<SearchResponse, "total">; label: string; icon: React.ReactNode }[] = [
   { key: "contacts", label: "Contacts", icon: <Users size={15} strokeWidth={1.75} /> },
@@ -51,6 +68,7 @@ const GROUPS: { key: keyof Omit<SearchResponse, "total">; label: string; icon: R
   { key: "deals", label: "Deals", icon: <Handshake size={15} strokeWidth={1.75} /> },
   { key: "tickets", label: "Tickets", icon: <Tags size={15} strokeWidth={1.75} /> },
   { key: "messages", label: "Inbox", icon: <Inbox size={15} strokeWidth={1.75} /> },
+  { key: "outbox", label: "Outbox", icon: <Mail size={15} strokeWidth={1.75} /> },
 ];
 
 function roleLabel(role: string) {
@@ -254,7 +272,10 @@ export function TopNav() {
                             <span className="search-result-title" style={{ display: "block" }}>
                               {item.title}
                             </span>
-                            <span className="search-result-sub">{item.subtitle}</span>
+                            <span className="search-result-sub">
+                              {item.subtitle}
+                              {item.meta ? ` · ${item.meta}` : ""}
+                            </span>
                           </span>
                         </button>
                       );

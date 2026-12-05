@@ -29,7 +29,27 @@ export default function ContactsPage() {
   const [editValues, setEditValues] = useState({ lifecycleStage: "Lead", leadStatus: "New" });
   const [taskValues, setTaskValues] = useState({ title: "Follow up with the homeowner", dueDate: new Date().toISOString().slice(0, 10), assigneeId: "" });
   const [sequenceId, setSequenceId] = useState("");
+  const [dupesOpen, setDupesOpen] = useState(false);
+  const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
   const sequences = useApi<{ sequences: Sequence[] }>("/sequences");
+  const duplicates = useApi<{
+    groups: {
+      email: string;
+      contacts: { id: string; firstName: string; lastName: string; email: string; primaryCompany?: { name: string } | null }[];
+    }[];
+    total: number;
+  }>(dupesOpen ? "/contacts/duplicates" : null);
+
+  useEffect(() => {
+    if (!duplicates.data) return;
+    setMergeTargets((current) => {
+      const next = { ...current };
+      for (const group of duplicates.data?.groups ?? []) {
+        if (!next[group.email]) next[group.email] = group.contacts[0]?.id ?? "";
+      }
+      return next;
+    });
+  }, [duplicates.data]);
 
   useEffect(() => {
     if (params.get("create") === "contact") {
@@ -40,6 +60,27 @@ export default function ContactsPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const mergeGroup = async (group: { email: string; contacts: { id: string }[] }) => {
+    const targetId = mergeTargets[group.email] ?? group.contacts[0]?.id;
+    if (!targetId) return;
+    const sources = group.contacts.filter((contact) => contact.id !== targetId);
+    if (!sources.length) return;
+    setBusy(true);
+    try {
+      for (const source of sources) {
+        await api.post(`/contacts/${source.id}/merge`, { targetId });
+      }
+      toast.success(`Merged ${sources.length} duplicate${sources.length === 1 ? "" : "s"} into the selected contact.`);
+      setDupesOpen(false);
+      setMergeTargets({});
+      setReloadKey((value) => value + 1);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not merge those contacts.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const runBulk = async (action: string, payload: Record<string, unknown>) => {
     setBusy(true);
@@ -188,6 +229,11 @@ export default function ContactsPage() {
         rowLabel={(row) => fullName(row)}
         rowSubtitle={(row) => row.email}
         columnsStorageKey="contacts"
+        headerExtras={
+          <Button variant="ghost" size="sm" onClick={() => setDupesOpen(true)}>
+            Find duplicates
+          </Button>
+        }
         bulkActions={bulkActions}
         emptyTitle="No contacts yet"
         renderPreview={(row) => (
@@ -382,6 +428,56 @@ export default function ContactsPage() {
         </Field>
         <div className="info-box" style={{ marginTop: 10 }}>
           Sequence emails go to the outbox and send through a configured mailbox, or wait for approval.
+        </div>
+      </Modal>
+
+      <Modal
+        open={dupesOpen}
+        title="Duplicate contacts"
+        subtitle="Contacts with the same email address. Choose the record to keep, then merge the rest into it."
+        onClose={() => setDupesOpen(false)}
+        size="lg"
+      >
+        <div className="stack gap-12">
+          {duplicates.loading ? <div className="small muted">Looking for duplicates…</div> : null}
+          {!duplicates.loading && !(duplicates.data?.groups.length ?? 0) ? (
+            <div className="small muted">No duplicate contacts found.</div>
+          ) : null}
+          {(duplicates.data?.groups ?? []).map((group) => (
+            <div key={group.email} className="settings-card" style={{ padding: 12 }}>
+              <div className="row-between wrap" style={{ gap: 8 }}>
+                <div>
+                  <div className="strong">{group.email}</div>
+                  <div className="tiny muted">{group.contacts.length} contacts share this address</div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={busy}
+                  onClick={() => void mergeGroup(group)}
+                >
+                  Merge into selected
+                </Button>
+              </div>
+              <div className="stack gap-6" style={{ marginTop: 10 }}>
+                {group.contacts.map((contact) => (
+                  <label key={contact.id} className="inline" style={{ gap: 8, cursor: "pointer" }}>
+                    <input
+                      type="radio"
+                      name={`merge-${group.email}`}
+                      checked={(mergeTargets[group.email] ?? group.contacts[0]?.id) === contact.id}
+                      onChange={() => setMergeTargets((current) => ({ ...current, [group.email]: contact.id }))}
+                    />
+                    <Avatar name={`${contact.firstName} ${contact.lastName}`} size={24} />
+                    <span className="small">
+                      {contact.firstName} {contact.lastName}
+                    </span>
+                    <span className="tiny muted">{contact.primaryCompany?.name ?? "No company"}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </Modal>
 

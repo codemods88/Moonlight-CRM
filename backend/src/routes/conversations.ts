@@ -14,6 +14,26 @@ import { publishWorkspaceEvent } from "../lib/events";
 
 const conversations = new Hono();
 
+/**
+ * Shared-inbox reads are auditable, but a chatty client should not create one
+ * row per poll. Collapse repeated views by the same user into five minutes.
+ */
+async function recordConversationView(userId: string, conversationId: string, subject: string) {
+  const since = new Date(Date.now() - 5 * 60_000);
+  const recent = await prisma.auditLog.findFirst({
+    where: {
+      actorId: userId,
+      action: "conversation.viewed",
+      entityType: "conversation",
+      entityId: conversationId,
+      createdAt: { gte: since },
+    },
+    select: { id: true },
+  });
+  if (recent) return;
+  await audit(userId, "conversation.viewed", "conversation", conversationId, `Viewed ${subject}`);
+}
+
 conversations.get("/conversations", async (c) => {
   try {
     const { user } = await requireUser(c);
@@ -129,6 +149,7 @@ conversations.get("/conversations/:id", async (c) => {
     });
     if (!conversation) return jsonError(c, 404, "That conversation could not be found.");
     if (conversation.mailboxId) await requireMailboxAccess(user, conversation.mailboxId, "view");
+    await recordConversationView(user.id, conversation.id, conversation.subject).catch(() => undefined);
     return c.json({ conversation });
   } catch (error) {
     return handleRouteError(c, error);
@@ -212,12 +233,46 @@ conversations.patch("/conversations/:id", async (c) => {
   }
 });
 
+conversations.patch("/conversations/:id/messages/:messageId/legal-hold", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: c.req.param("id") },
+      select: { id: true, subject: true, mailboxId: true },
+    });
+    if (!conversation) return jsonError(c, 404, "That conversation could not be found.");
+    if (conversation.mailboxId) await requireMailboxAccess(user, conversation.mailboxId, "manage");
+    const message = await prisma.message.findFirst({
+      where: { id: c.req.param("messageId"), conversationId: conversation.id },
+      select: { id: true },
+    });
+    if (!message) return jsonError(c, 404, "That message could not be found in this conversation.");
+    const body = await c.req.json().catch(() => ({}));
+    if (typeof body.legalHold !== "boolean") {
+      return jsonError(c, 400, "Choose whether this message is under legal hold.");
+    }
+    await prisma.message.update({ where: { id: message.id }, data: { legalHold: body.legalHold } });
+    await audit(
+      user.id,
+      "conversation.message_legal_hold",
+      "message",
+      message.id,
+      `${body.legalHold ? "Placed" : "Removed"} a message hold in ${conversation.subject}`,
+      { conversationId: conversation.id },
+    );
+    return c.json({ ok: true, messageId: message.id, legalHold: body.legalHold });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 conversations.post("/conversations/:id/read", async (c) => {
   try {
     const { user } = await requireUser(c);
     const existing = await prisma.conversation.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That conversation could not be found.");
     if (existing.mailboxId) await requireMailboxAccess(user, existing.mailboxId, "view");
+    await recordConversationView(user.id, existing.id, existing.subject).catch(() => undefined);
     await prisma.conversation.update({ where: { id: existing.id }, data: { unread: false } });
     // Best effort: keep the mail server's read flag in step with the CRM.
     await markConversationSeenInMailbox(existing.id).catch(() => undefined);

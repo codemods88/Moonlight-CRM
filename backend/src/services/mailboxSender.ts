@@ -77,18 +77,51 @@ function staleCutoff(now: Date) {
  * the message, so blindly resending could duplicate it.
  */
 export async function recoverStaleOutboxSends(now = new Date()) {
-  return prisma.emailOutbox.updateMany({
+  const stale = await prisma.emailOutbox.findMany({
     where: {
       status: "sending",
       OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lt: staleCutoff(now) } }],
     },
-    data: {
-      status: "failed",
-      failureType: "retryable",
-      nextAttemptAt: null,
-      error: "The previous send attempt was interrupted before it completed. Verify delivery before retrying.",
-    },
+    select: { id: true },
   });
+  let count = 0;
+  for (const row of stale) {
+    // A journal row proves SMTP may already have accepted the message. Never
+    // make that retryable automatically: a resend could duplicate the email.
+    const attempt = await prisma.emailSendAttempt.findFirst({
+      where: { outboxId: row.id, status: { in: ["started", "accepted"] } },
+      orderBy: { attempt: "desc" },
+    });
+    if (attempt) {
+      await prisma.emailSendAttempt.update({
+        where: { id: attempt.id },
+        data: { status: "uncertain", finishedAt: now, error: "Delivery outcome unknown after an interrupted send." },
+      });
+      const updated = await prisma.emailOutbox.updateMany({
+        where: { id: row.id, status: "sending" },
+        data: {
+          status: "failed",
+          failureType: "uncertain",
+          nextAttemptAt: null,
+          error:
+            "Delivery outcome is uncertain: the send was interrupted after SMTP may have accepted it. Verify the recipient before retrying.",
+        },
+      });
+      count += updated.count;
+      continue;
+    }
+    const updated = await prisma.emailOutbox.updateMany({
+      where: { id: row.id, status: "sending" },
+      data: {
+        status: "failed",
+        failureType: "retryable",
+        nextAttemptAt: null,
+        error: "The previous send attempt was interrupted before it completed. Verify delivery before retrying.",
+      },
+    });
+    count += updated.count;
+  }
+  return { count };
 }
 
 async function loadOutboundAttachments(outboxId: string): Promise<SendAttachment[]> {
@@ -231,6 +264,17 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
   const attempt = email.attempts + 1;
 
   try {
+    // Journal the attempt before SMTP. If this process dies mid-send, recovery
+    // sees the row and refuses an automatic resend.
+    await prisma.emailSendAttempt.create({
+      data: {
+        workspaceId: email.workspaceId,
+        outboxId: email.id,
+        attempt,
+        messageId,
+        status: "started",
+      },
+    });
     const author = email.createdById
       ? await prisma.user.findUnique({
           where: { id: email.createdById },
@@ -257,6 +301,10 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
       headers: email.kind === "sequence" ? unsubscribeHeaders(email.workspaceId, email.toEmail) : undefined,
     });
 
+    await prisma.emailSendAttempt.updateMany({
+      where: { outboxId: email.id, attempt, status: "started" },
+      data: { status: "accepted", finishedAt: new Date() },
+    });
     const updated = await prisma.emailOutbox.update({
       where: { id: email.id },
       data: { status: "sent", sentAt: new Date(), error: null, failureType: null, nextAttemptAt: null },
@@ -348,6 +396,10 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
   } catch (error) {
     const failure = classifyDeliveryFailure(error);
     const retryable = failure.retryable && attempt < MAX_SEND_ATTEMPTS;
+    await prisma.emailSendAttempt.updateMany({
+      where: { outboxId: email.id, attempt },
+      data: { status: "failed", finishedAt: new Date(), error: failure.message.slice(0, 500) },
+    });
     await prisma.emailOutbox.update({
       where: { id: email.id },
       data: {

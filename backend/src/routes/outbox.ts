@@ -98,6 +98,18 @@ function htmlValue(value: unknown): string | null {
   return html;
 }
 
+function scheduledValue(value: unknown): Date | null {
+  if (value === undefined || value === null || value === "") return null;
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) throw new HttpError(400, "Enter a valid schedule time.");
+  const now = Date.now();
+  if (date.getTime() < now - 60_000) throw new HttpError(400, "Schedule a time in the future.");
+  if (date.getTime() > now + 365 * 86_400_000) {
+    throw new HttpError(400, "Schedule a time within the next year.");
+  }
+  return date;
+}
+
 function attachmentIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.map((entry) => String(entry)).filter(Boolean))].slice(0, MAX_OUTBOUND_ATTACHMENTS);
@@ -117,11 +129,33 @@ outbox.post("/outbox", async (c) => {
       return jsonError(c, 403, "No mailbox is assigned to you. Ask a Super Admin for access.");
     }
     const draft = body.status === "draft";
+    const scheduled = draft ? null : scheduledValue(body.scheduledAt);
+    // A scheduled message is stored as a draft first so queueEmail cannot
+    // auto-send it; it becomes queued once scheduledAt is attached.
+    const draftLike = draft || Boolean(scheduled);
     const toEmail = body.toEmail ? emailAddress(body.toEmail) : draft ? "" : emailAddress(body.toEmail);
+    if (scheduled && !toEmail) return jsonError(c, 400, "Enter a recipient before scheduling.");
     const ccEmails = emailList(body.ccEmails ?? body.cc, "CC").filter((entry) => entry !== toEmail);
     const bccEmails = emailList(body.bccEmails ?? body.bcc, "BCC").filter(
       (entry) => entry !== toEmail && !ccEmails.includes(entry),
     );
+    // Forwarding (and any compose-from-thread flow) may attach the outbox row
+    // to a thread, but only when the conversation is in this workspace and uses
+    // the same mailbox the caller is allowed to send from.
+    let conversationId: string | null = null;
+    let conversationContactId: string | null = null;
+    if (body.conversationId) {
+      const conversation = await prisma.conversation.findFirst({
+        where: {
+          id: String(body.conversationId),
+          ...(mailbox ? { mailboxId: mailbox.id } : {}),
+        },
+        select: { id: true, contactId: true },
+      });
+      if (!conversation) return jsonError(c, 404, "That conversation could not be found for this mailbox.");
+      conversationId = conversation.id;
+      conversationContactId = conversation.contactId;
+    }
     const email = await queueEmail({
       toEmail,
       ccEmails,
@@ -131,15 +165,25 @@ outbox.post("/outbox", async (c) => {
       body: String(body.body ?? "").slice(0, 10000) || (draft ? "" : requiredString(body.body, "Message", 10000)),
       htmlBody: htmlValue(body.htmlBody),
       fromEmail: optionalString(body.fromEmail, "From address", 200),
-      status: draft ? "draft" : "queued",
+      status: draftLike ? "draft" : "queued",
       kind: draft ? "draft" : "manual",
-      contactId: body.contactId ? String(body.contactId) : null,
+      conversationId,
+      contactId: body.contactId ? String(body.contactId) : conversationContactId,
       createdById: user.id,
       attachmentIds: attachmentIds(body.attachmentIds),
       dedupeKey: idempotencyKey ? `manual-outbox:${user.id}:${idempotencyKey}` : null,
     });
     if (email.status === "blocked") {
       return jsonError(c, 400, email.blockedReason ?? "That message was blocked before sending.");
+    }
+    if (scheduled) {
+      // A dedupe key can return an already-sent row; never resurrect it.
+      if (email.status !== "draft") return c.json({ email }, 201);
+      const queued = await prisma.emailOutbox.update({
+        where: { id: email.id },
+        data: { status: "queued", scheduledAt: scheduled },
+      });
+      return c.json({ email: queued, scheduled: true }, 201);
     }
     return c.json({ email }, 201);
   } catch (error) {
@@ -152,7 +196,7 @@ outbox.post("/outbox/:id/send", async (c) => {
     const { user } = await requireUser(c);
     const existing = await prisma.emailOutbox.findUnique({
       where: { id: c.req.param("id") },
-      select: { id: true, mailboxId: true, status: true, createdById: true },
+      select: { id: true, mailboxId: true, status: true, createdById: true, scheduledAt: true },
     });
     if (!existing) return jsonError(c, 404, "That queued email could not be found.");
     if (existing.mailboxId) {
@@ -165,6 +209,9 @@ outbox.post("/outbox/:id/send", async (c) => {
         ? await requireMailboxAccess(user, existing.mailboxId, "manage")
         : "manage";
       if (level !== "manage") return jsonError(c, 403, "Only the author or a mailbox manager can send this draft.");
+    }
+    if (existing.scheduledAt && existing.scheduledAt.getTime() > Date.now() + 60_000) {
+      return jsonError(c, 400, "This email is scheduled for later. Wait for its send time or clear the schedule.");
     }
     if (existing.status === "draft") {
       await prisma.emailOutbox.update({ where: { id: existing.id }, data: { status: "queued" } });
@@ -206,8 +253,17 @@ outbox.patch("/outbox/:id", async (c) => {
     if (body.subject !== undefined) data.subject = requiredString(body.subject, "Subject", 200);
     if (body.body !== undefined) data.body = requiredString(body.body, "Message", 10000);
     if (body.htmlBody !== undefined) data.htmlBody = htmlValue(body.htmlBody);
+    if (body.scheduledAt !== undefined) data.scheduledAt = scheduledValue(body.scheduledAt);
     if (body.toEmail !== undefined) data.toEmail = emailAddress(body.toEmail);
     if (body.fromEmail !== undefined) data.fromEmail = optionalString(body.fromEmail, "From address", 200);
+    if (body.ccEmails !== undefined || body.cc !== undefined) {
+      const cc = emailList(body.ccEmails ?? body.cc, "CC");
+      data.ccEmails = cc.length ? JSON.stringify(cc) : null;
+    }
+    if (body.bccEmails !== undefined || body.bcc !== undefined) {
+      const bcc = emailList(body.bccEmails ?? body.bcc, "BCC");
+      data.bccEmails = bcc.length ? JSON.stringify(bcc) : null;
+    }
     if (body.status !== undefined) {
       const status = String(body.status);
       if (!["queued", "sent", "discarded", "failed", "draft", "blocked"].includes(status)) {

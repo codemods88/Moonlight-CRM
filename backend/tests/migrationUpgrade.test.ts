@@ -7,6 +7,7 @@ import { join } from "node:path";
 const root = join(import.meta.dir, "..", "..");
 const sourceMigrations = join(root, "backend", "prisma", "migrations");
 const platformMigration = "20261205180000_mailbox_platform";
+const opsMigration = "20261205230000_mailbox_ops";
 const tempDir = mkdtempSync(join(tmpdir(), "moonlight-upgrade-"));
 const dbPath = join(tempDir, "upgrade.db");
 const schemaPath = join(tempDir, "schema.prisma");
@@ -34,13 +35,19 @@ async function deploy(): Promise<void> {
 function preparePreviousRelease(): void {
   cpSync(sourceMigrations, migrationsDir, {
     recursive: true,
-    filter: (source) => !source.includes(platformMigration),
+    filter: (source) => !source.includes(platformMigration) && !source.includes(opsMigration),
   });
   copyFileSync(join(root, "backend", "prisma", "schema.prisma"), schemaPath);
 }
 
 function addPlatformMigration(): void {
   cpSync(join(sourceMigrations, platformMigration), join(migrationsDir, platformMigration), {
+    recursive: true,
+  });
+}
+
+function addOpsMigration(): void {
+  cpSync(join(sourceMigrations, opsMigration), join(migrationsDir, opsMigration), {
     recursive: true,
   });
 }
@@ -97,6 +104,8 @@ describe("mailbox platform migration", () => {
     seedPreviousRelease();
     addPlatformMigration();
     await deploy();
+    addOpsMigration();
+    await deploy();
 
     db = openUpgraded();
     const one = <T>(sql: string, ...params: string[]): T => db.query(sql).get(...params) as T;
@@ -132,12 +141,20 @@ describe("mailbox platform migration", () => {
     expect(conversation.externalThreadId).toBe("<legacy-thread@example.test>");
     expect(conversation.legalHold).toBe(0);
 
-    const message = one<{ body: string; seenAt: string | null; imapUid: number | null }>(
-      "SELECT body, seenAt, imapUid FROM Message WHERE id = 'msg-upgrade'",
-    );
+    const message = one<{
+      body: string;
+      seenAt: string | null;
+      imapUid: number | null;
+      spamStatus: string;
+      spamScore: number;
+      inboundAuth: string | null;
+    }>("SELECT body, seenAt, imapUid, spamStatus, spamScore, inboundAuth FROM Message WHERE id = 'msg-upgrade'");
     expect(message.body).toContain("QUOKKAUPGRADE");
     expect(message.seenAt).toBeNull();
     expect(message.imapUid).toBeNull();
+    expect(message.spamStatus).toBe("clean");
+    expect(message.spamScore).toBe(0);
+    expect(message.inboundAuth).toBeNull();
 
     const attachment = one<{ filename: string; content: Uint8Array; storageKey: string | null }>(
       "SELECT filename, content, storageKey FROM MailboxAttachment WHERE id = 'att-upgrade'",
@@ -147,13 +164,24 @@ describe("mailbox platform migration", () => {
     expect(Buffer.from(attachment.content).toString("latin1")).toBe("%PDF-1");
     expect(attachment.storageKey).toBeNull();
 
-    const outbox = one<{ dedupeKey: string; status: string; attempts: number; blockedReason: string | null }>(
-      "SELECT dedupeKey, status, attempts, blockedReason FROM EmailOutbox WHERE id = 'out-upgrade'",
-    );
+    const outbox = one<{
+      dedupeKey: string;
+      status: string;
+      attempts: number;
+      blockedReason: string | null;
+      scheduledAt: string | null;
+    }>("SELECT dedupeKey, status, attempts, blockedReason, scheduledAt FROM EmailOutbox WHERE id = 'out-upgrade'");
     expect(outbox.dedupeKey).toBe("legacy-dedupe-key");
     expect(outbox.status).toBe("queued");
     expect(outbox.attempts).toBe(2);
     expect(outbox.blockedReason).toBeNull();
+    expect(outbox.scheduledAt).toBeNull();
+
+    const mailboxOps = one<{ timezone: string; backfillDays: number | null }>(
+      "SELECT timezone, backfillDays FROM Mailbox WHERE id = 'm-upgrade'",
+    );
+    expect(mailboxOps.timezone).toBe("UTC");
+    expect(mailboxOps.backfillDays).toBeNull();
 
     const access = one<{ accessLevel: string; muteNotifications: number }>(
       "SELECT accessLevel, muteNotifications FROM MailboxAccess WHERE id = 'access-upgrade'",
@@ -183,6 +211,14 @@ describe("mailbox platform migration", () => {
     expect(
       db.query("SELECT name FROM MailboxFolder WHERE id = 'folder-upgrade'").get(),
     ).toEqual({ name: "Sent" });
+
+    db.exec(`
+      INSERT INTO EmailSendAttempt (id, workspaceId, outboxId, attempt, messageId)
+        VALUES ('attempt-upgrade', 'w-upgrade', 'out-upgrade', 3, '<legacy-3@example.test>');
+    `);
+    expect(
+      db.query("SELECT status FROM EmailSendAttempt WHERE id = 'attempt-upgrade'").get(),
+    ).toEqual({ status: "started" });
   }, 60_000);
 
   afterAll(() => {

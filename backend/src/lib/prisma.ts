@@ -49,6 +49,7 @@ const TENANT_MODELS = new Set([
   "WorkspaceInvite",
   "CustomField",
   "EmailOutbox",
+  "EmailSendAttempt",
   "Mailbox",
   "MailboxAccess",
   "MailboxAttachment",

@@ -13,6 +13,7 @@ export async function runMailboxRetention(now = new Date()) {
   });
   let removedMessages = 0;
   let removedAttachments = 0;
+  let removedOutbox = 0;
   for (const workspace of workspaces) {
     if (!workspace.mailboxRetentionDays) continue;
     const cutoff = new Date(now.getTime() - workspace.mailboxRetentionDays * 86_400_000);
@@ -26,7 +27,6 @@ export async function runMailboxRetention(now = new Date()) {
         select: { id: true, attachments: { select: { id: true, storageKey: true } } },
         take: 500,
       });
-      if (!messages.length) return;
       for (const message of messages) {
         for (const attachment of message.attachments) {
           // Offloaded files are content-addressed, so identical attachments can
@@ -45,6 +45,51 @@ export async function runMailboxRetention(now = new Date()) {
         where: { id: { in: messages.map((message) => message.id) } },
       });
       removedMessages += result.count;
+
+      // Outbox rows are also mail. Keep any row tied to a held conversation or
+      // to a conversation that still contains an individually held message.
+      const heldConversations = await prisma.conversation.findMany({
+        where: { OR: [{ legalHold: true }, { messages: { some: { legalHold: true } } }] },
+        select: { id: true },
+        take: 5000,
+      });
+      const heldIds = heldConversations.map((row) => row.id);
+      const outboxRows = await prisma.emailOutbox.findMany({
+        where: {
+          createdAt: { lt: cutoff },
+          status: { in: ["sent", "failed", "discarded"] },
+          ...(heldIds.length
+            ? { OR: [{ conversationId: null }, { conversationId: { notIn: heldIds } }] }
+            : {}),
+        },
+        select: { id: true },
+        take: 500,
+      });
+      const outboxAttachments = outboxRows.length
+        ? await prisma.emailOutboxAttachment.findMany({
+            where: { outboxId: { in: outboxRows.map((row) => row.id) } },
+            select: { id: true, storageKey: true },
+          })
+        : [];
+      for (const attachment of outboxAttachments) {
+        if (attachment.storageKey) {
+          const [mailboxShared, outboxShared] = await Promise.all([
+            prisma.mailboxAttachment.count({ where: { storageKey: attachment.storageKey } }),
+            prisma.emailOutboxAttachment.count({
+              where: { storageKey: attachment.storageKey, id: { not: attachment.id } },
+            }),
+          ]);
+          if (mailboxShared + outboxShared > 0) continue;
+        }
+        await deleteAttachmentBytes(attachment.storageKey).catch(() => undefined);
+        removedAttachments += 1;
+      }
+      if (outboxRows.length) {
+        const outboxResult = await prisma.emailOutbox.deleteMany({
+          where: { id: { in: outboxRows.map((row) => row.id) } },
+        });
+        removedOutbox += outboxResult.count;
+      }
       // Remove conversations that no longer have any messages so empty shells
       // do not linger in the inbox.
       const orphans = await prisma.conversation.findMany({
@@ -62,13 +107,17 @@ export async function runMailboxRetention(now = new Date()) {
           action: "mailbox.retention_purged",
           entityType: "workspace",
           entityId: workspace.id,
-          summary: `Retention removed ${result.count} messages older than ${workspace.mailboxRetentionDays} days`,
-          metadata: JSON.stringify({ cutoff: cutoff.toISOString(), messages: result.count }),
+          summary: `Retention removed ${result.count} messages and ${outboxRows.length} outbox rows older than ${workspace.mailboxRetentionDays} days`,
+          metadata: JSON.stringify({
+            cutoff: cutoff.toISOString(),
+            messages: result.count,
+            outbox: outboxRows.length,
+          }),
         },
       }).catch(() => undefined);
     });
   }
-  return { removedMessages, removedAttachments };
+  return { removedMessages, removedAttachments, removedOutbox };
 }
 
 /** Housekeeping for the ephemeral fan-out table. */

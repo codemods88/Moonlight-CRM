@@ -15,6 +15,7 @@ const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_ATTACHMENTS = 12;
 const INITIAL_SYNC_MESSAGES = 50;
+const BACKFILL_MESSAGES = 500;
 const SYNC_LOCK_MS = 15 * 60_000;
 const SENDING_TIMEOUT_MS = 10 * 60_000;
 
@@ -29,6 +30,7 @@ type MailboxRecord = MailboxConnection & {
   syncSent: boolean;
   syncDrafts: boolean;
   syncReadState: boolean;
+  backfillDays: number | null;
   sentFolder: string;
   draftsFolder: string;
   routingStrategy: string;
@@ -57,11 +59,18 @@ function addressListJson(addresses: Address[] | undefined): string | null {
   return emails.length ? JSON.stringify(emails) : null;
 }
 
-function normalizedMessageId(value: string | undefined, mailboxEmail: string): string {
+/**
+ * Messages without a Message-ID get a stable synthetic id. Using a random UUID
+ * here duplicated every such message after a UIDVALIDITY reset or refetch.
+ */
+export function normalizedMessageId(value: string | undefined, mailboxEmail: string, seed?: string): string {
   const id = value?.trim();
   if (id) return id.startsWith("<") ? id : `<${id}>`;
   const domain = mailboxEmail.split("@")[1] || "moonlight.local";
-  return `<${crypto.randomUUID()}@${domain}>`;
+  const local = seed
+    ? crypto.createHash("sha256").update(seed).digest("hex").slice(0, 40)
+    : crypto.randomUUID();
+  return `<${local}@${domain}>`;
 }
 
 function htmlToText(html: string): string {
@@ -82,8 +91,161 @@ function htmlToText(html: string): string {
     .trim();
 }
 
-function headerValue(email: Email, name: string): string {
+function headerValue(email: Pick<Email, "headers">, name: string): string {
   return email.headers.find((header) => header.key.toLowerCase() === name)?.value ?? "";
+}
+
+export type InboundAuthentication = {
+  spf: string | null;
+  dkim: string | null;
+  dmarc: string | null;
+  arc: string | null;
+};
+
+function authToken(header: string, key: string): string | null {
+  return header.match(new RegExp(`\\b${key}\\s*=\\s*([a-z]+)`, "i"))?.[1]?.toLowerCase() ?? null;
+}
+
+/** Parses whatever the receiving server recorded; it does not perform DNS lookups. */
+export function parseInboundAuthentication(email: Pick<Email, "headers">): InboundAuthentication {
+  const results = headerValue(email, "authentication-results").toLowerCase();
+  const receivedSpf = headerValue(email, "received-spf").toLowerCase();
+  return {
+    spf: authToken(results, "spf") ?? authToken(receivedSpf, "spf") ?? receivedSpf.match(/^\s*([a-z]+)/)?.[1] ?? null,
+    dkim: authToken(results, "dkim"),
+    dmarc: authToken(results, "dmarc"),
+    arc: authToken(results, "arc"),
+  };
+}
+
+export function authenticationJson(auth: InboundAuthentication): string | null {
+  return Object.values(auth).some(Boolean) ? JSON.stringify(auth) : null;
+}
+
+export type SpamAssessment = { score: number; status: "clean" | "suspicious" };
+
+const SPAM_KEYWORDS = [
+  "viagra",
+  "lottery",
+  "wire transfer",
+  "urgent payment",
+  "account suspended",
+  "crypto giveaway",
+  "claim your prize",
+  "gift card",
+];
+const SHORTENERS = /(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly)/i;
+
+/** Deterministic heuristic; authenticated mail is trusted more, never dropped. */
+export function scoreInboundMessage(input: {
+  auth: InboundAuthentication;
+  fromEmail: string;
+  mailboxEmail: string;
+  replyTo?: string | null;
+  subject: string;
+  text: string;
+  html: string | null;
+}): SpamAssessment {
+  let score = 0;
+  if (input.auth.spf === "fail") score += 3;
+  if (input.auth.dkim === "fail") score += 2;
+  if (input.auth.dmarc === "fail") score += 3;
+  if (!input.auth.spf && !input.auth.dkim && !input.auth.dmarc) score += 1;
+
+  const fromDomain = input.fromEmail.split("@")[1] ?? "";
+  const mailboxDomain = input.mailboxEmail.split("@")[1] ?? "";
+  const replyDomain = input.replyTo?.split("@")[1] ?? fromDomain;
+  if (replyDomain && fromDomain && replyDomain !== fromDomain) score += 1;
+
+  const haystack = `${input.subject}\n${input.text}`.toLowerCase();
+  const keywords = SPAM_KEYWORDS.filter((word) => haystack.includes(word)).length;
+  score += Math.min(3, keywords);
+
+  const links = input.html?.match(/(?:https?:\/\/|www\.)/gi)?.length ?? 0;
+  if (links >= 6) score += 1;
+  if (input.html && SHORTENERS.test(input.html)) score += 1;
+  if (input.html && !input.text.trim()) score += 1;
+  if (fromDomain && mailboxDomain && fromDomain !== mailboxDomain && !input.auth.dmarc) score += 1;
+
+  return { score: Math.min(score, 10), status: score >= 3 ? "suspicious" : "clean" };
+}
+
+export type DeliveryReport = {
+  kind: "dsn" | "arf";
+  recipient: string | null;
+  status: string | null;
+  action: string | null;
+  diagnostic: string | null;
+  originalMessageId: string | null;
+  feedbackType: string | null;
+  permanent: boolean;
+  delayed: boolean;
+};
+
+export function isComplaintFeedback(feedbackType: string | null): boolean {
+  return feedbackType ? ["abuse", "fraud"].includes(feedbackType.toLowerCase()) : false;
+}
+
+/**
+ * Parses RFC 3464 delivery status notifications and RFC 5965 abuse reports
+ * without touching the database. Keeping the classification pure makes the
+ * difference between a permanent 5.x.x failure and a retryable 4.x.x delay
+ * testable independently of IMAP.
+ */
+export function parseDeliveryReport(parsed: Email): DeliveryReport | null {
+  const contentType = headerValue(parsed, "content-type").toLowerCase();
+  const from = addressOf(parsed.from)?.email ?? "";
+  const looksLikeReport =
+    contentType.includes("multipart/report") ||
+    contentType.includes("delivery-status") ||
+    contentType.includes("feedback-report") ||
+    /mailer-daemon|postmaster/.test(from) ||
+    /^Feedback-Type:/im.test(parsed.text ?? "");
+  if (!looksLikeReport) return null;
+
+  const report = (parsed.attachments ?? [])
+    .filter((attachment) =>
+      /delivery-status|feedback-report|message\/rfc822|text\/plain/i.test(attachment.mimeType ?? ""),
+    )
+    .map((attachment) => attachmentBytes(attachment)?.toString("utf8") ?? "")
+    .join("\n");
+  const original = (parsed.attachments ?? [])
+    .filter((attachment) => /message\/rfc822/i.test(attachment.mimeType ?? ""))
+    .map((attachment) => attachmentBytes(attachment)?.toString("utf8") ?? "")
+    .join("\n");
+  const headerText = (parsed.headers ?? [])
+    .map((header) => `${header.key}: ${header.value}`)
+    .join("\n");
+  const source = `${headerText}\n${report}\n${parsed.text ?? ""}`;
+  const status = source.match(/^Status:\s*([245]\.\d{1,3}\.\d{1,3})/im)?.[1] ?? null;
+  const action = source.match(/^Action:\s*([a-z]+)/im)?.[1]?.toLowerCase() ?? null;
+  const diagnostic = source.match(/^Diagnostic-Code:\s*([^\n\r]+)/im)?.[1]?.trim().slice(0, 300) ?? null;
+  const originalMessageId = source.match(/^Original-Message-ID:\s*(<[^>]+>)/im)?.[1] ?? null;
+  const feedbackType = source.match(/^Feedback-Type:\s*([^\n\r]+)/im)?.[1]?.trim().toLowerCase() ?? null;
+  const isFeedback = Boolean(feedbackType) || contentType.includes("feedback-report");
+
+  const originalTo = original.match(/^To:\s*(?:[^<\n]*<)?([^\s>,;]+@[^\s>,;]+)/im)?.[1] ?? null;
+  const recipient = isFeedback
+    ? (source.match(/^Original-Rcpt-To:\s*<?([^\s>]+)>?/im)?.[1] ??
+        source.match(/^Final-Recipient:\s*rfc822;\s*<?([^\s>]+)>?/im)?.[1] ??
+        originalTo)
+    : (source.match(/^Final-Recipient:\s*rfc822;\s*<?([^\s>]+)>?/im)?.[1] ??
+        source.match(/^Original-Recipient:\s*rfc822;\s*<?([^\s>]+)>?/im)?.[1] ?? null);
+  if (!recipient) return null;
+
+  const permanent = Boolean(status?.startsWith("5"));
+  const delayed = Boolean(status?.startsWith("4")) || action === "delayed";
+  return {
+    kind: isFeedback ? "arf" : "dsn",
+    recipient: recipient.toLowerCase(),
+    status,
+    action,
+    diagnostic,
+    originalMessageId,
+    feedbackType,
+    permanent,
+    delayed,
+  };
 }
 
 function attachmentBytes(attachment: Attachment): Buffer | null {
@@ -106,7 +268,8 @@ function contactName(fromName: string, email: string): { firstName: string; last
 }
 
 async function findOrCreateContact(mailbox: MailboxRecord, fromEmail: string, fromName: string) {
-  const existing = await prisma.contact.findFirst({ where: { email: fromEmail } });
+  // A merged-away contact is soft-deleted; inbound mail belongs to the target.
+  const existing = await prisma.contact.findFirst({ where: { email: fromEmail, deletedAt: null } });
   if (existing) return existing;
   let ownerId = mailbox.createdById;
   if (!ownerId) {
@@ -134,11 +297,27 @@ async function findOrCreateContact(mailbox: MailboxRecord, fromEmail: string, fr
   });
 }
 
-async function findConversationForMessage(
+/** Strips reply/forward prefixes so broken-header replies can still be matched. */
+export function normalizeThreadSubject(subject: string): string {
+  return subject
+    .replace(/^\s*((re|fw|fwd|aw|sv)\s*:\s*)+/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Threading order: Message-ID/References first, then the thread's initial id,
+ * and only then a conservative subject fallback. The fallback stays inside one
+ * mailbox and contact and a 30-day window, so two unrelated "Re: Quote" threads
+ * do not get merged across customers or years.
+ */
+export async function findConversationForMessage(
   mailbox: MailboxRecord,
   messageId: string,
   inReplyTo: string,
   references: string,
+  fallback?: { contactId: string; subject: string; date: Date },
 ) {
   const candidates = [inReplyTo, ...references.split(/\s+/)]
     .map((value) => value.trim())
@@ -154,9 +333,27 @@ async function findConversationForMessage(
       return prisma.conversation.findUnique({ where: { id: parent.conversationId } });
     }
   }
-  return prisma.conversation.findFirst({
+  const byThreadId = await prisma.conversation.findFirst({
     where: { mailboxId: mailbox.id, externalThreadId: messageId },
   });
+  if (byThreadId || !fallback) return byThreadId;
+
+  const normalized = normalizeThreadSubject(fallback.subject);
+  if (normalized.length < 3) return null;
+  const since = new Date(fallback.date.getTime() - 30 * 86_400_000);
+  const candidatesBySubject = await prisma.conversation.findMany({
+    where: {
+      mailboxId: mailbox.id,
+      contactId: fallback.contactId,
+      lastMessageAt: { gte: since },
+    },
+    orderBy: { lastMessageAt: "desc" },
+    take: 20,
+  });
+  return (
+    candidatesBySubject.find((conversation) => normalizeThreadSubject(conversation.subject) === normalized) ??
+    null
+  );
 }
 
 async function storeAttachments(
@@ -198,7 +395,7 @@ async function importMessage(
   mailbox: MailboxRecord,
   parsed: Email,
   receivedAt: Date,
-  meta: { uid: number; folder: string; seen: boolean },
+  meta: { uid: number; folder: string; seen: boolean; uidValidity?: string },
 ): Promise<"imported" | "skipped"> {
   const from = addressOf(parsed.from);
   if (!from) return "skipped";
@@ -213,7 +410,8 @@ async function importMessage(
     return "skipped";
   }
 
-  const messageId = normalizedMessageId(parsed.messageId, mailbox.email);
+  const syntheticSeed = `${mailbox.id}:${meta.folder}:${meta.uidValidity ?? mailbox.uidValidity ?? ""}:${meta.uid}`;
+  const messageId = normalizedMessageId(parsed.messageId, mailbox.email, syntheticSeed);
   const duplicate = await prisma.message.findFirst({
     // The same message can legitimately arrive in two mailboxes (for example a
     // shared alias), so a duplicate is only a duplicate inside this mailbox.
@@ -246,9 +444,23 @@ async function importMessage(
   const subject = (parsed.subject ?? "(No subject)").slice(0, 300);
   const text = (parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "")).trim() || "(No message body)";
   const htmlBody = parsed.html ? parsed.html.slice(0, 2_000_000) : null;
+  const auth = parseInboundAuthentication(parsed);
+  const spam = scoreInboundMessage({
+    auth,
+    fromEmail: from.email,
+    mailboxEmail: mailbox.email,
+    replyTo: parsed.replyTo?.[0]?.address ?? null,
+    subject,
+    text,
+    html: htmlBody,
+  });
   const date = parsed.date && !Number.isNaN(new Date(parsed.date).getTime()) ? new Date(parsed.date) : receivedAt;
 
-  let conversation = await findConversationForMessage(mailbox, messageId, inReplyTo, references);
+  let conversation = await findConversationForMessage(mailbox, messageId, inReplyTo, references, {
+    contactId: contact.id,
+    subject,
+    date,
+  });
   let createdNow = false;
   if (!conversation) {
     conversation = await prisma.conversation.create({
@@ -287,6 +499,9 @@ async function importMessage(
         ccEmails: addressListJson(parsed.cc),
         bccEmails: addressListJson(parsed.bcc),
         htmlBody,
+        inboundAuth: authenticationJson(auth),
+        spamScore: spam.score,
+        spamStatus: spam.status,
         externalId: messageId,
         status: "sent",
         seenAt: meta.seen ? new Date() : null,
@@ -365,71 +580,133 @@ async function importMessage(
 }
 
 /**
- * A delivery status notification is not a customer email. It is turned into a
- * suppression, an outbox failure and a system message on the original thread.
+ * A delivery report is not a customer email. Permanent 5.x.x failures become a
+ * suppression, an outbox failure and a system message; 4.x.x delays only
+ * reschedule the outbox row so a temporary mailbox problem is not punished.
+ * Abuse/fraud feedback reports unsubscribe the recipient from marketing but
+ * never pretend the original message failed to deliver.
  */
 async function handleBounce(mailbox: MailboxRecord, parsed: Email): Promise<boolean> {
-  const contentType = headerValue(parsed, "content-type").toLowerCase();
+  const report = parseDeliveryReport(parsed);
+  if (!report) return false;
   const from = addressOf(parsed.from)?.email ?? "";
-  const looksLikeReport =
-    contentType.includes("multipart/report") ||
-    contentType.includes("delivery-status") ||
-    /mailer-daemon|postmaster/.test(from);
-  if (!looksLikeReport) return false;
 
-  const report = parsed.attachments
-    .filter((attachment) => /delivery-status|message\/rfc822|text\/plain/i.test(attachment.mimeType ?? ""))
-    .map((attachment) => attachmentBytes(attachment)?.toString("utf8") ?? "")
-    .join("\n");
-  const source = `${report}\n${parsed.text ?? ""}`;
-  const recipient = source.match(/Final-Recipient:\s*rfc822;\s*<?([^\s>]+)>?/i)?.[1]?.toLowerCase();
-  const status = source.match(/Status:\s*([245]\.\d+\.\d+)/i)?.[1];
-  const action = source.match(/Action:\s*(\w+)/i)?.[1] ?? "";
-  const originalId = source.match(/Original-Message-ID:\s*(<[^>]+>)/i)?.[1];
-  const diagnostic = source.match(/Diagnostic-Code:\s*([^\n\r]+)/i)?.[1]?.slice(0, 300) ?? null;
-  if (!recipient || !/fail/i.test(action)) return false;
-
-  const permanent = Boolean(status?.startsWith("5"));
-  if (permanent) {
+  if (report.kind === "arf") {
+    // A "not-spam" feedback report is not a complaint and must not suppress.
+    if (!isComplaintFeedback(report.feedbackType)) return true;
     await addSuppression({
       workspaceId: mailbox.workspaceId as string,
-      email: recipient,
+      email: report.recipient as string,
+      reason: "complaint",
+      scope: "marketing",
+      detail: `Feedback-Type: ${report.feedbackType}`,
+      source: "imap-arf",
+    });
+    const outbox = report.originalMessageId
+      ? await prisma.emailOutbox.findFirst({
+          where: {
+            OR: [
+              { rfcMessageId: report.originalMessageId },
+              { rfcMessageId: report.originalMessageId.replace(/^<|>$/g, "") },
+            ],
+          },
+          select: { conversationId: true },
+        })
+      : null;
+    if (outbox?.conversationId) {
+      await prisma.message.create({
+        data: {
+          conversationId: outbox.conversationId,
+          direction: "inbound",
+          kind: "system",
+          body: `Spam complaint received from ${report.recipient} (${report.feedbackType}). They will no longer receive marketing email.`,
+          authorName: "Mail delivery",
+          toEmail: report.recipient,
+          fromEmail: from,
+          status: "delivered",
+          seenAt: new Date(),
+        },
+      }).catch(() => undefined);
+      await publishWorkspaceEvent(
+        mailbox.workspaceId as string,
+        "inbox",
+        { conversationId: outbox.conversationId, mailboxId: mailbox.id },
+        { mailboxId: mailbox.id },
+      );
+    }
+    return true;
+  }
+
+  // Success notifications are reports too, but they need no failure state.
+  if (report.action === "delivered" || report.status?.startsWith("2")) {
+    if (report.originalMessageId) {
+      await prisma.emailOutbox.updateMany({
+        where: {
+          OR: [
+            { rfcMessageId: report.originalMessageId },
+            { rfcMessageId: report.originalMessageId.replace(/^<|>$/g, "") },
+          ],
+        },
+        data: { status: "sent", sentAt: new Date(), error: null, failureType: null, nextAttemptAt: null },
+      });
+    }
+    return true;
+  }
+
+  // Ignore reports that are neither a failure, a delay nor a delivery success.
+  if (!["failed", "delayed"].includes(report.action ?? "") && !report.permanent && !report.delayed) {
+    return false;
+  }
+
+  if (report.permanent) {
+    await addSuppression({
+      workspaceId: mailbox.workspaceId as string,
+      email: report.recipient as string,
       reason: "bounce",
-      detail: diagnostic ?? status ?? "Permanent delivery failure",
+      scope: "all",
+      detail: report.diagnostic ?? report.status ?? "Permanent delivery failure",
       source: "imap-bounce",
     });
   }
 
   let conversationId: string | null = null;
-  if (originalId) {
+  if (report.originalMessageId) {
     const outbox = await prisma.emailOutbox.findFirst({
-      where: { OR: [{ rfcMessageId: originalId }, { rfcMessageId: originalId.replace(/^<|>$/g, "") }] },
+      where: {
+        OR: [
+          { rfcMessageId: report.originalMessageId },
+          { rfcMessageId: report.originalMessageId.replace(/^<|>$/g, "") },
+        ],
+      },
       select: { id: true, conversationId: true },
     });
     if (outbox) {
       conversationId = outbox.conversationId;
+      const label = report.permanent ? "failed permanently" : "was delayed";
+      const detail = [report.status, report.action, report.diagnostic].filter(Boolean).join(" / ") || "bounce";
       await prisma.emailOutbox.update({
         where: { id: outbox.id },
         data: {
           status: "failed",
-          failureType: permanent ? "permanent" : "retryable",
-          nextAttemptAt: permanent ? null : new Date(Date.now() + 30 * 60_000),
-          error: `Delivery ${permanent ? "failed permanently" : "was delayed"}: ${diagnostic ?? status ?? "bounce"}`,
-          blockedReason: permanent ? "Address bounced; suppressed." : null,
+          failureType: report.permanent ? "permanent" : "retryable",
+          nextAttemptAt: report.permanent ? null : new Date(Date.now() + 30 * 60_000),
+          error: `Delivery ${label}: ${detail}`,
+          blockedReason: report.permanent ? `Address bounced; suppressed (${detail}).` : null,
         },
       });
     }
   }
 
   if (conversationId) {
+    const detail = [report.status, report.action, report.diagnostic].filter(Boolean).join(" / ");
     await prisma.message.create({
       data: {
         conversationId,
         direction: "inbound",
         kind: "system",
-        body: `Delivery ${permanent ? "failed" : "delayed"} for ${recipient}. ${diagnostic ?? status ?? ""}`.trim(),
+        body: `Delivery ${report.permanent ? "failed permanently" : "delayed"} for ${report.recipient}. ${detail}`.trim(),
         authorName: "Mail delivery",
-        toEmail: recipient,
+        toEmail: report.recipient,
         fromEmail: from,
         status: "delivered",
         seenAt: new Date(),
@@ -449,9 +726,13 @@ async function handleBounce(mailbox: MailboxRecord, parsed: Email): Promise<bool
 async function importSentMessage(
   mailbox: MailboxRecord,
   parsed: Email,
-  meta: { uid: number; folder: string },
+  meta: { uid: number; folder: string; uidValidity?: string },
 ): Promise<"imported" | "skipped"> {
-  const messageId = normalizedMessageId(parsed.messageId, mailbox.email);
+  const messageId = normalizedMessageId(
+    parsed.messageId,
+    mailbox.email,
+    `${mailbox.id}:${meta.folder}:${meta.uidValidity ?? ""}:${meta.uid}`,
+  );
   const existing = await prisma.message.findFirst({
     where: { externalId: messageId, conversation: { mailboxId: mailbox.id } },
     select: { id: true },
@@ -485,13 +766,13 @@ async function importSentMessage(
   const text = (parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "")).trim() || "(No message body)";
   const references = parsed.references?.trim() ?? "";
   const inReplyTo = parsed.inReplyTo?.trim() ?? "";
-  let conversation = await findConversationForMessage(mailbox, messageId, inReplyTo, references);
-  if (!conversation) {
-    conversation = await prisma.conversation.findFirst({
-      where: { mailboxId: mailbox.id, contactId: contact.id },
-      orderBy: { lastMessageAt: "desc" },
-    });
-  }
+  const sentDate =
+    parsed.date && !Number.isNaN(new Date(parsed.date).getTime()) ? new Date(parsed.date) : new Date();
+  let conversation = await findConversationForMessage(mailbox, messageId, inReplyTo, references, {
+    contactId: contact.id,
+    subject,
+    date: sentDate,
+  });
   if (!conversation) {
     conversation = await prisma.conversation.create({
       data: {
@@ -541,8 +822,16 @@ async function importSentMessage(
 }
 
 /** Stores drafts found in the mailbox as editable outbox drafts. */
-async function importDraft(mailbox: MailboxRecord, parsed: Email): Promise<void> {
-  const messageId = normalizedMessageId(parsed.messageId, mailbox.email);
+async function importDraft(
+  mailbox: MailboxRecord,
+  parsed: Email,
+  meta: { uid: number; folder: string; uidValidity?: string },
+): Promise<void> {
+  const messageId = normalizedMessageId(
+    parsed.messageId,
+    mailbox.email,
+    `${mailbox.id}:${meta.folder}:${meta.uidValidity ?? ""}:${meta.uid}`,
+  );
   const dedupeKey = `imap-draft:${messageId}`;
   const toAddress = (parsed.to ?? []).map((address) => addressOf(address)?.email).filter(Boolean)[0] ?? "";
   const subject = (parsed.subject ?? "(No subject)").slice(0, 200);
@@ -601,13 +890,34 @@ async function syncFolder(
     const validity = String(status.uidValidity ?? "");
     const uidNext = status.uidNext ?? 0;
     let fromUid = state.lastUid;
+    let fetchRange: string | null = null;
     if (!state.uidValidity || validity !== state.uidValidity || fromUid >= uidNext) {
-      fromUid = Math.max(0, uidNext - 1 - INITIAL_SYNC_MESSAGES);
+      if (mailbox.backfillDays && mailbox.backfillDays > 0) {
+        // First import (or a reset folder) can backfill a date window, newest
+        // first, instead of silently importing only the last 50 messages.
+        const since = new Date(Date.now() - mailbox.backfillDays * 86_400_000);
+        const found = await client.search({ since }, { uid: true });
+        const uids = (Array.isArray(found) ? found : [])
+          .sort((left, right) => left - right)
+          .slice(-BACKFILL_MESSAGES);
+        if (uids.length) {
+          fromUid = Math.min(...uids) - 1;
+          fetchRange = uids.join(",");
+        } else {
+          fromUid = Math.max(0, uidNext - 1);
+          fetchRange = null;
+        }
+      } else {
+        fromUid = Math.max(0, uidNext - 1 - INITIAL_SYNC_MESSAGES);
+        fetchRange = `${fromUid + 1}:*`;
+      }
+    } else {
+      fetchRange = `${fromUid + 1}:*`;
     }
     let maxUid = fromUid;
-    if (uidNext > fromUid + 1) {
+    if (fetchRange && uidNext > fromUid + 1) {
       const fetched: { uid: number; source: Buffer; seen: boolean }[] = [];
-      for await (const item of client.fetch(`${fromUid + 1}:*`, { uid: true, source: true, flags: true })) {
+      for await (const item of client.fetch(fetchRange, { uid: true, source: true, flags: true })) {
         if (!item.uid || !item.source) continue;
         fetched.push({ uid: item.uid, source: item.source, seen: Boolean(item.flags?.has("\\Seen")) });
       }
@@ -626,15 +936,20 @@ async function syncFolder(
               uid: item.uid,
               folder: name,
               seen: item.seen,
+              uidValidity: validity,
             });
             if (outcome === "imported") result.imported += 1;
             else result.skipped += 1;
           } else if (kind === "sent") {
-            const outcome = await importSentMessage(mailbox, parsed, { uid: item.uid, folder: name });
+            const outcome = await importSentMessage(mailbox, parsed, {
+              uid: item.uid,
+              folder: name,
+              uidValidity: validity,
+            });
             if (outcome === "imported") result.imported += 1;
             else result.skipped += 1;
           } else {
-            await importDraft(mailbox, parsed);
+            await importDraft(mailbox, parsed, { uid: item.uid, folder: name, uidValidity: validity });
             result.imported += 1;
           }
         } catch (error) {

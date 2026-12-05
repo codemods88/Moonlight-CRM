@@ -83,17 +83,27 @@ export async function removeSuppression(workspaceId: string, email: string) {
   });
 }
 
-/** Sending limits are counted from rows that actually left the outbox. */
+/**
+ * Sending limits count recent sent rows plus in-flight claims. A second worker
+ * must see the first worker's `sending` row or both can exceed the limit.
+ */
 export async function mailboxRateLimit(
   mailboxId: string,
   limits: { maxPerHour: number | null; maxPerDay: number | null },
   now = new Date(),
 ): Promise<{ limited: boolean; reason?: string; retryAt?: Date }> {
-  if (limits.maxPerHour) {
-    const since = new Date(now.getTime() - 60 * 60_000);
-    const count = await prisma.emailOutbox.count({
-      where: { mailboxId, status: "sent", sentAt: { gte: since } },
+  const countSince = (since: Date) =>
+    prisma.emailOutbox.count({
+      where: {
+        mailboxId,
+        OR: [
+          { status: "sent", sentAt: { gte: since } },
+          { status: "sending", lastAttemptAt: { gte: since } },
+        ],
+      },
     });
+  if (limits.maxPerHour) {
+    const count = await countSince(new Date(now.getTime() - 60 * 60_000));
     if (count >= limits.maxPerHour) {
       return {
         limited: true,
@@ -103,10 +113,7 @@ export async function mailboxRateLimit(
     }
   }
   if (limits.maxPerDay) {
-    const since = new Date(now.getTime() - 24 * 60 * 60_000);
-    const count = await prisma.emailOutbox.count({
-      where: { mailboxId, status: "sent", sentAt: { gte: since } },
-    });
+    const count = await countSince(new Date(now.getTime() - 24 * 60 * 60_000));
     if (count >= limits.maxPerDay) {
       return {
         limited: true,

@@ -7,13 +7,17 @@
  *   bun scripts/backup-db.ts
  *   bun scripts/backup-db.ts --database file:/data/moonlight.db --out backups
  *   bun scripts/backup-db.ts --database postgresql://user:pass@host/db --out backups
+ *   bun scripts/backup-db.ts --attachments-dir /data/attachments
  *
  * DATABASE_URL is used when --database is omitted. A relative Prisma file URL
  * such as file:./dev.db is resolved against backend/prisma, matching Prisma.
+ * When MAILBOX_ATTACHMENT_DIR is set (or --attachments-dir is passed), a
+ * sibling -attachments.tar.gz with a hashed manifest is written too.
  */
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { attachmentsArchiveFor, createAttachmentsArchive } from "./attachment-archive";
 import { loadBackendEnv } from "./load-env";
 
 loadBackendEnv();
@@ -26,20 +30,33 @@ type Provider = "sqlite" | "postgresql";
 type Options = {
   database?: string;
   out?: string;
+  attachmentsDir?: string;
+  skipAttachments: boolean;
 };
 
 function usage(): never {
   console.error(
-    "Usage: bun scripts/backup-db.ts [--database <path-or-url>] [--out <dir>]",
+    "Usage: bun scripts/backup-db.ts [--database <path-or-url>] [--out <dir>] " +
+      "[--attachments-dir <dir>] [--skip-attachments]",
   );
   process.exit(1);
 }
 
 function parseOptions(argv: string[]): Options {
-  const options: Options = {};
+  const options: Options = { skipAttachments: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--help" || arg === "-h") usage();
+    if (arg === "--skip-attachments") {
+      options.skipAttachments = true;
+      continue;
+    }
+    if (arg === "--attachments-dir") {
+      options.attachmentsDir = argv[index + 1];
+      if (!options.attachmentsDir) usage();
+      index += 1;
+      continue;
+    }
     if (arg === "--database") {
       options.database = argv[index + 1];
       if (!options.database) usage();
@@ -157,6 +174,10 @@ const outDir = options.out
 
 mkdirSync(outDir, { recursive: true, mode: 0o700 });
 const target = uniqueTarget(outDir, provider === "postgresql" ? "dump" : "db");
+const attachmentDirectory = options.skipAttachments
+  ? null
+  : (options.attachmentsDir ?? process.env.MAILBOX_ATTACHMENT_DIR)?.trim() || null;
+let attachmentsArchive: string | null = null;
 
 try {
   if (provider === "postgresql") {
@@ -170,9 +191,22 @@ try {
   } catch {
     /* non-POSIX filesystems may not support chmod */
   }
+  if (attachmentDirectory) {
+    const directory = resolve(process.cwd(), attachmentDirectory);
+    if (!existsSync(directory) || !statSync(directory).isDirectory()) {
+      throw new Error(`attachment directory not found at ${directory}`);
+    }
+    const archive = attachmentsArchiveFor(target);
+    const result = createAttachmentsArchive(directory, archive);
+    attachmentsArchive = result.archive;
+    console.error(
+      `[backup] attachments: ${result.archive} (${result.manifest.fileCount} files, ${result.manifest.totalBytes} bytes)`,
+    );
+  }
   console.log(target);
 } catch (error) {
   rmSync(target, { force: true });
+  if (attachmentsArchive) rmSync(attachmentsArchive, { force: true });
   console.error(`[backup] failed: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }

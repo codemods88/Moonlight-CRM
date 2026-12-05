@@ -1,6 +1,8 @@
+import crypto from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { prismaUnscoped } from "../src/lib/prisma";
+import { prismaUnscoped, runWithWorkspace } from "../src/lib/prisma";
 import { decryptMailboxPassword } from "../src/lib/mailboxCrypto";
+import { mailboxAuth } from "../src/lib/mailboxOAuth";
 import { apiJson, getTestServer, login, request, type Session } from "./helpers";
 
 const SUPER_ADMIN = "dana.whitfield@brightwavesolar.example";
@@ -154,4 +156,104 @@ describe("mailbox configuration", () => {
     expect(deleted.ok).toBe(true);
     expect(await prismaUnscoped.mailbox.findUnique({ where: { id: mailbox.id } })).toBeNull();
   });
+});
+
+describe("mailbox OAuth PKCE and revocation", () => {
+  it("uses S256 PKCE, a single-use state cookie, revocation and a re-auth alert", async () => {
+    await apiJson(superAdmin, "/api/mailboxes/oauth/google", {
+      method: "PUT",
+      json: { clientId: "client-id.apps.googleusercontent.com", clientSecret: "oauth-client-secret" },
+    });
+    const created = await apiJson<{ mailbox: { id: string } }>(superAdmin, "/api/mailboxes", {
+      method: "POST",
+      json: payload({
+        email: `oauth.${run}@brightwavesolar.example`,
+        username: `oauth.${run}@brightwavesolar.example`,
+        authType: "oauth",
+        oauthProvider: "google",
+        password: undefined,
+        isDefault: false,
+      }),
+    });
+
+    const start = await request(superAdmin, `/api/mailboxes/${created.mailbox.id}/oauth/start?provider=google`);
+    expect(start.status).toBe(200);
+    const startBody = (await start.json()) as { url: string };
+    const authUrl = new URL(startBody.url);
+    const challenge = authUrl.searchParams.get("code_challenge") ?? "";
+    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(challenge.length).toBe(43);
+    const flowCookie = start.headers.getSetCookie().find((value) => value.startsWith("mailbox_oauth_flow="))?.split(";")[0];
+    expect(flowCookie).toBeTruthy();
+
+    const originalFetch = globalThis.fetch;
+    let tokenBody = new URLSearchParams();
+    const revokedTokens: string[] = [];
+    let tokenMode: "ok" | "invalid" = "ok";
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0] | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://oauth2.googleapis.com/token") {
+        tokenBody = new URLSearchParams(String(init?.body ?? ""));
+        if (tokenMode === "invalid") {
+          return new Response(JSON.stringify({ error: "invalid_grant", error_description: "expired" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({ access_token: "access-token", refresh_token: "refresh-token", expires_in: 3600 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://oauth2.googleapis.com/revoke") {
+        revokedTokens.push(new URLSearchParams(String(init?.body ?? "")).get("token") ?? "");
+        return new Response(null, { status: 200 });
+      }
+      return originalFetch(input as Parameters<typeof fetch>[0], init);
+    }) as typeof fetch;
+
+    try {
+      const state = authUrl.searchParams.get("state") ?? "";
+      const callback = await request(null, `/api/mailboxes/oauth/callback?code=test-code&state=${encodeURIComponent(state)}`, {
+        redirect: "manual",
+        headers: { Cookie: `${superAdmin.cookie}; ${flowCookie}` },
+      });
+      expect(callback.status).toBe(302);
+      const verifier = tokenBody.get("code_verifier") ?? "";
+      expect(verifier.length).toBeGreaterThanOrEqual(43);
+      expect(crypto.createHash("sha256").update(verifier).digest("base64url")).toBe(challenge);
+
+      // The callback consumes the flow cookie; replaying the same state fails.
+      const replay = await request(null, `/api/mailboxes/oauth/callback?code=test-code&state=${encodeURIComponent(state)}`, {
+        redirect: "manual",
+        headers: { Cookie: superAdmin.cookie },
+      });
+      expect(replay.status).toBe(400);
+
+      const stored = await prismaUnscoped.mailbox.findUniqueOrThrow({ where: { id: created.mailbox.id } });
+      expect(stored.oauthRefreshCiphertext).toBeTruthy();
+      await prismaUnscoped.mailbox.update({
+        where: { id: created.mailbox.id },
+        data: { oauthAccessCiphertext: null, oauthExpiresAt: new Date(Date.now() - 60_000) },
+      });
+      tokenMode = "invalid";
+      await expect(
+        runWithWorkspace(workspaceId, () => mailboxAuth({ ...stored, oauthAccessCiphertext: null, oauthExpiresAt: new Date(0) })),
+      ).rejects.toThrow("Reconnect this mailbox");
+      const alert = await prismaUnscoped.notification.findFirst({
+        where: { mailboxId: created.mailbox.id, type: "mailbox_reauth_required" },
+      });
+      expect(Boolean(alert)).toBe(true);
+
+      const disconnected = await apiJson<{ ok: boolean }>(
+        superAdmin,
+        `/api/mailboxes/${created.mailbox.id}/oauth/disconnect`,
+        { method: "POST" },
+      );
+      expect(disconnected.ok).toBe(true);
+      expect(revokedTokens).toContain("refresh-token");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }, 30_000);
 });

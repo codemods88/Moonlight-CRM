@@ -1,5 +1,6 @@
 import { prismaUnscoped } from "../lib/prisma";
 import { publishWorkspaceEvent } from "../lib/events";
+import { sendAlertWebhook } from "./observability";
 
 const STALE_SYNC_MS = 2 * 60 * 60_000;
 
@@ -38,9 +39,14 @@ export async function runMailboxHealthChecks(now = new Date()) {
       where: { workspaceId: mailbox.workspaceId, role: "super_admin", disabledAt: null },
       select: { id: true },
     });
+    let notifyWebhook = false;
     for (const admin of admins) {
       alerts += 1;
       const dedupeKey = `mailbox-health:${mailbox.id}:${admin.id}:${day}`;
+      const existing = await prismaUnscoped.notification.findUnique({
+        where: { dedupeKey },
+        select: { id: true },
+      });
       const notification = await prismaUnscoped.notification.upsert({
         where: { dedupeKey },
         create: {
@@ -55,12 +61,26 @@ export async function runMailboxHealthChecks(now = new Date()) {
         },
         update: {},
       });
+      if (!existing) notifyWebhook = true;
       await publishWorkspaceEvent(
         mailbox.workspaceId,
         "notification",
         { id: notification.id },
         { userId: admin.id },
       );
+    }
+    if (notifyWebhook) {
+      // Best effort and off the health-loop critical path.
+      void sendAlertWebhook({
+        type: "mailbox_health",
+        workspaceId: mailbox.workspaceId,
+        mailboxId: mailbox.id,
+        title: `Mailbox needs attention: ${mailbox.name}`,
+        body: problems.join("; ").slice(0, 300),
+        link: `/settings?tab=mailboxes&mailbox=${mailbox.id}`,
+        metadata: { retryableFailures: retryable, staleSync: stale ? 1 : 0 },
+        occurredAt: now,
+      });
     }
   }
   return { alerts };

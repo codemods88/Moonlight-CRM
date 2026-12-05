@@ -249,6 +249,9 @@ export type Message = {
   ccEmails?: string | null;
   bccEmails?: string | null;
   htmlBody?: string | null;
+  inboundAuth?: string | null;
+  spamScore?: number;
+  spamStatus?: string;
   status?: string;
   attachments?: MessageAttachment[];
   createdAt: string;

@@ -35,10 +35,13 @@ type Mailbox = {
   syncReadState: boolean;
   maxPerHour: number | null;
   maxPerDay: number | null;
+  backfillDays: number | null;
   routingStrategy: "none" | "round_robin" | "team";
   routingTeamId: string | null;
   slaFirstResponseMinutes: number | null;
   slaNextResponseMinutes: number | null;
+  timezone: string;
+  businessHours: { days: number[]; start: string; end: string } | null;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -123,6 +126,19 @@ type Suppression = {
   createdAt: string;
 };
 
+type QuarantinedAttachment = {
+  id: string;
+  kind: "message" | "outbox";
+  filename: string;
+  contentType: string;
+  size: number;
+  scanStatus: string;
+  scanDetail: string | null;
+  createdAt: string;
+  mailboxEmail: string | null;
+  subject: string | null;
+};
+
 type MailboxForm = {
   name: string;
   email: string;
@@ -141,10 +157,16 @@ type MailboxForm = {
   syncReadState: boolean;
   maxPerHour: string;
   maxPerDay: string;
+  backfillDays: string;
   routingStrategy: "none" | "round_robin" | "team";
   routingTeamId: string;
   slaFirstResponseMinutes: string;
   slaNextResponseMinutes: string;
+  timezone: string;
+  businessHoursEnabled: boolean;
+  businessDays: string;
+  businessStart: string;
+  businessEnd: string;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -176,10 +198,16 @@ const EMPTY_FORM: MailboxForm = {
   syncReadState: true,
   maxPerHour: "",
   maxPerDay: "",
+  backfillDays: "",
   routingStrategy: "none",
   routingTeamId: "",
   slaFirstResponseMinutes: "",
   slaNextResponseMinutes: "",
+  timezone: "UTC",
+  businessHoursEnabled: false,
+  businessDays: "1,2,3,4,5",
+  businessStart: "09:00",
+  businessEnd: "17:00",
   smtpHost: "",
   smtpPort: 587,
   smtpSecure: false,
@@ -212,10 +240,16 @@ function formFor(mailbox: Mailbox): MailboxForm {
     syncReadState: mailbox.syncReadState,
     maxPerHour: mailbox.maxPerHour ? String(mailbox.maxPerHour) : "",
     maxPerDay: mailbox.maxPerDay ? String(mailbox.maxPerDay) : "",
+    backfillDays: mailbox.backfillDays ? String(mailbox.backfillDays) : "",
     routingStrategy: mailbox.routingStrategy,
     routingTeamId: mailbox.routingTeamId ?? "",
     slaFirstResponseMinutes: mailbox.slaFirstResponseMinutes ? String(mailbox.slaFirstResponseMinutes) : "",
     slaNextResponseMinutes: mailbox.slaNextResponseMinutes ? String(mailbox.slaNextResponseMinutes) : "",
+    timezone: mailbox.timezone ?? "UTC",
+    businessHoursEnabled: Boolean(mailbox.businessHours),
+    businessDays: mailbox.businessHours?.days?.join(",") ?? "1,2,3,4,5",
+    businessStart: mailbox.businessHours?.start ?? "09:00",
+    businessEnd: mailbox.businessHours?.end ?? "17:00",
     smtpHost: mailbox.smtpHost,
     smtpPort: mailbox.smtpPort,
     smtpSecure: mailbox.smtpSecure,
@@ -267,6 +301,7 @@ export function MailboxesSection() {
   const mailboxData = useApi<MailboxesResponse>("/mailboxes");
   const health = useApi<{ mailboxes: Health[] }>("/mailboxes/health");
   const suppressions = useApi<{ suppressions: Suppression[] }>("/mailboxes/suppressions");
+  const quarantine = useApi<{ attachments: QuarantinedAttachment[] }>("/attachment-quarantine");
   const oauth = useApi<{
     providers: { provider: string; label: string; configured: boolean; clientId: string | null; tenantId: string | null }[];
     redirectUri: string | null;
@@ -332,8 +367,20 @@ export function MailboxesSection() {
         aliases: form.aliases || null,
         maxPerHour: form.maxPerHour || null,
         maxPerDay: form.maxPerDay || null,
+        backfillDays: form.backfillDays || null,
         slaFirstResponseMinutes: form.slaFirstResponseMinutes || null,
         slaNextResponseMinutes: form.slaNextResponseMinutes || null,
+        timezone: form.timezone || "UTC",
+        businessHours: form.businessHoursEnabled
+          ? {
+              days: form.businessDays
+                .split(",")
+                .map((day) => Number(day.trim()))
+                .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
+              start: form.businessStart,
+              end: form.businessEnd,
+            }
+          : null,
       };
       if (editing) await api.patch(`/mailboxes/${editing.id}`, payload);
       else await api.post("/mailboxes", payload);
@@ -539,6 +586,20 @@ export function MailboxesSection() {
       { sendMode },
       sendMode === "automatic" ? "Outbound email will send automatically." : "Outbound email now needs approval.",
     );
+
+  const reviewQuarantined = async (row: QuarantinedAttachment, action: "release" | "reject") => {
+    try {
+      await api.post(`/attachment-quarantine/${row.kind}/${row.id}/${action}`, {});
+      toast.success(
+        action === "release"
+          ? `${row.filename} passed the rescan and was released.`
+          : `${row.filename} was deleted.`,
+      );
+      quarantine.reload();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not review that attachment.");
+    }
+  };
 
   const removeSuppression = async (row: Suppression) => {
     try {
@@ -889,6 +950,51 @@ export function MailboxesSection() {
         </div>
       </div>
 
+      <div className="settings-card">
+        <div className="row-between">
+          <div>
+            <h3 className="section-title" style={{ fontSize: 16 }}>Quarantined attachments</h3>
+            <p className="small muted">
+              Files held by the attachment policy or the configured scanner. Release only after a clean rescan, or
+              reject to delete the blob. Quarantined files are never downloadable.
+            </p>
+          </div>
+          <Button size="sm" variant="ghost" onClick={quarantine.reload}>
+            Refresh
+          </Button>
+        </div>
+        <div className="stack gap-8" style={{ marginTop: 10 }}>
+          {quarantine.data?.attachments.length ? (
+            quarantine.data.attachments.slice(0, 50).map((row) => (
+              <div
+                key={`${row.kind}-${row.id}`}
+                className="row-between"
+                style={{ gap: 12, borderBottom: "1px solid var(--border)", padding: "6px 0" }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div className="small truncate">{row.filename}</div>
+                  <div className="tiny muted">
+                    {row.mailboxEmail ?? "Unassigned"} · {Math.max(1, Math.round(row.size / 1024))} KB ·{" "}
+                    {formatDateTime(row.createdAt)}
+                    {row.scanDetail ? ` · ${row.scanDetail}` : ""}
+                  </div>
+                </div>
+                <div className="inline" style={{ gap: 4 }}>
+                  <Button size="sm" variant="outline" onClick={() => void reviewQuarantined(row, "release")}>
+                    Release
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void reviewQuarantined(row, "reject")}>
+                    Reject
+                  </Button>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="small muted">No quarantined attachments.</div>
+          )}
+        </div>
+      </div>
+
       <Modal
         open={open}
         title={editing ? "Edit mailbox" : "Add mailbox"}
@@ -1028,6 +1134,21 @@ export function MailboxesSection() {
             />
           </div>
 
+          <Field
+            label="Initial backfill (days)"
+            hint="On the first sync, import mail from this many days back (max 3,650). Leave blank for the newest 50 messages."
+          >
+            <TextInput
+              type="number"
+              min={1}
+              max={3650}
+              value={form.backfillDays}
+              onChange={(event) => update("backfillDays", event.target.value)}
+              placeholder="30"
+              style={{ maxWidth: 220 }}
+            />
+          </Field>
+
           <div className="section-title" style={{ fontSize: 15 }}>Routing and response targets</div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 12 }}>
             <Field label="Routing">
@@ -1090,6 +1211,47 @@ export function MailboxesSection() {
                 placeholder="1000"
               />
             </Field>
+          </div>
+          <div className="inline wrap" style={{ gap: 12, marginTop: 4 }}>
+            <CheckOption
+              checked={form.businessHoursEnabled}
+              onChange={(value) => update("businessHoursEnabled", value)}
+              label="Count SLA time in business hours"
+            />
+            <Field label="Timezone">
+              <TextInput
+                value={form.timezone}
+                onChange={(event) => update("timezone", event.target.value)}
+                placeholder="Europe/London"
+                style={{ width: 180 }}
+              />
+            </Field>
+            {form.businessHoursEnabled ? (
+              <>
+                <Field label="Days" hint="0 = Sunday, 6 = Saturday">
+                  <TextInput
+                    value={form.businessDays}
+                    onChange={(event) => update("businessDays", event.target.value)}
+                    placeholder="1,2,3,4,5"
+                    style={{ width: 130 }}
+                  />
+                </Field>
+                <Field label="Start">
+                  <TextInput
+                    type="time"
+                    value={form.businessStart}
+                    onChange={(event) => update("businessStart", event.target.value)}
+                  />
+                </Field>
+                <Field label="End">
+                  <TextInput
+                    type="time"
+                    value={form.businessEnd}
+                    onChange={(event) => update("businessEnd", event.target.value)}
+                  />
+                </Field>
+              </>
+            ) : null}
           </div>
           <p className="tiny muted">
             The first sync imports the most recent 50 messages from the inbox, sent and drafts folders. Existing mail is

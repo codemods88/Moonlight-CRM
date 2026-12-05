@@ -98,6 +98,31 @@ type MailboxOption = {
   accessLevel?: "view" | "reply" | "manage";
 };
 
+type PendingSend =
+  | { mode: "comment"; conversationId: string; body: string }
+  | {
+      mode: "reply";
+      conversationId: string;
+      body: string;
+      htmlBody?: string;
+      cc?: string;
+      bcc?: string;
+      fromEmail?: string;
+      scheduledAt?: string;
+      attachmentIds: string[];
+    }
+  | {
+      mode: "forward";
+      conversationId: string;
+      mailboxId: string;
+      toEmail: string;
+      subject: string;
+      body: string;
+      fromEmail?: string;
+      scheduledAt?: string;
+      attachmentIds: string[];
+    };
+
 type ConversationDetail = {
   conversation: ConversationRow & {
     contact: Contact & {
@@ -131,6 +156,12 @@ export default function InboxPage() {
   const [replyCc, setReplyCc] = useState("");
   const [replyBcc, setReplyBcc] = useState("");
   const [showCcBcc, setShowCcBcc] = useState(false);
+  const [forwardTo, setForwardTo] = useState("");
+  const [replySubject, setReplySubject] = useState<string | null>(null);
+  const [scheduledAt, setScheduledAt] = useState("");
+  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
+  const [undoSeconds, setUndoSeconds] = useState(0);
   const [plainTextMessages, setPlainTextMessages] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -142,6 +173,9 @@ export default function InboxPage() {
   const [mergeTargetId, setMergeTargetId] = useState("");
   const [merging, setMerging] = useState(false);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftIdRef = useRef<string | null>(null);
+  const composerEpochRef = useRef(0);
+  const pendingSendRef = useRef<PendingSend | null>(null);
 
   const availableMailboxes = useApi<{ mailboxes: MailboxOption[] }>("/mailboxes/available");
   const list = useApi<ConversationListResponse>(
@@ -176,6 +210,27 @@ export default function InboxPage() {
   const messages = conversation?.messages ?? [];
 
   useEffect(() => {
+    // A pending undo send belongs to the thread it was started from.
+    composerEpochRef.current += 1;
+    draftIdRef.current = null;
+    pendingSendRef.current = null;
+    setPendingSend(null);
+    setUndoSeconds(0);
+    setDraftStatus("idle");
+    setForwardTo("");
+    setReplySubject(null);
+    setScheduledAt("");
+  }, [selectedId]);
+
+  useEffect(
+    () => () => {
+      // Navigating away cancels the undo window without calling the API.
+      pendingSendRef.current = null;
+    },
+    [],
+  );
+
+  useEffect(() => {
     const source = new EventSource("/api/events");
     const refresh = () => {
       list.reload();
@@ -190,6 +245,12 @@ export default function InboxPage() {
     setSelectedId(id);
     setMobileMode("thread");
     setReply("");
+    setReplyFiles([]);
+    setReplyHtml(false);
+    setReplyCc("");
+    setReplyBcc("");
+    setForwardTo("");
+    setReplySubject(null);
     if (params.get("conversation")) {
       const nextParams = new URLSearchParams(params);
       nextParams.delete("conversation");
@@ -266,8 +327,52 @@ export default function InboxPage() {
     }
   };
 
+  const startReply = () => {
+    setReplyKind("email");
+    setReplySubject(null);
+    setForwardTo("");
+    setScheduledAt("");
+  };
+
+  const startComment = () => {
+    setReplyKind("comment");
+    setReplySubject(null);
+    setForwardTo("");
+    setScheduledAt("");
+  };
+
+  const startForward = (message: Message) => {
+    if (!conversation?.mailbox) return;
+    setReplyKind("email");
+    setReplySubject(`Fwd: ${message.subject || conversation.subject}`);
+    setForwardTo("");
+    setScheduledAt("");
+    setReplyCc("");
+    setReplyBcc("");
+    setShowCcBcc(false);
+    setReplyHtml(false);
+    composerEpochRef.current += 1;
+    draftIdRef.current = null;
+    setDraftStatus("idle");
+    const from = message.fromEmail ? `${message.authorName} <${message.fromEmail}>` : message.authorName;
+    const quote = [
+      "---------- Forwarded message ----------",
+      `From: ${from}`,
+      `Date: ${formatDateTime(message.createdAt)}`,
+      `Subject: ${message.subject ?? conversation.subject}`,
+      `To: ${message.toEmail ?? ""}`,
+      "",
+      message.body,
+    ].join("\n");
+    setReply(quote);
+    window.setTimeout(() => replyRef.current?.focus(), 0);
+  };
+
   const startReplyAll = () => {
     setReplyKind("email");
+    setReplySubject(null);
+    setForwardTo("");
+    setScheduledAt("");
     const lastInbound = [...messages].reverse().find((message) => message.direction === "inbound");
     const own = new Set(
       [contact?.email, conversation?.mailbox?.email, currentUser?.email]
@@ -281,36 +386,124 @@ export default function InboxPage() {
     setShowCcBcc(true);
   };
 
-  const sendReply = async () => {
-    if (!selectedId || !reply.trim()) return;
+  const clearComposer = () => {
+    setReply("");
+    setReplyFiles([]);
+    setReplyHtml(false);
+    setReplyCc("");
+    setReplyBcc("");
+    setForwardTo("");
+    setReplySubject(null);
+    setScheduledAt("");
+    setDraftStatus("idle");
+  };
+
+  const discardDraft = async () => {
+    const id = draftIdRef.current;
+    composerEpochRef.current += 1;
+    draftIdRef.current = null;
+    if (id) await api.patch(`/outbox/${id}`, { status: "discarded" }).catch(() => undefined);
+  };
+
+  /** Creates one draft, then keeps updating that row as the composer changes. */
+  const persistDraft = async (): Promise<string | null> => {
+    if (!selectedId || !conversation?.mailbox || !reply.trim()) return null;
+    const forwarding = replySubject !== null;
+    const payload = {
+      mailboxId: conversation.mailbox.id,
+      conversationId: selectedId,
+      toEmail: forwarding ? forwardTo.trim() : contact?.email ?? "",
+      subject: replySubject ?? (/^re:/i.test(conversation.subject) ? conversation.subject : `Re: ${conversation.subject}`),
+      body: reply.trim(),
+      htmlBody: replyHtml ? reply.trim() : null,
+      ccEmails: replyCc.trim() || null,
+      bccEmails: replyBcc.trim() || null,
+      fromEmail: replyFrom || null,
+      attachmentIds: replyFiles.map((file) => file.id),
+    };
+    const existingId = draftIdRef.current;
+    if (existingId) {
+      await api.patch(`/outbox/${existingId}`, payload);
+      return existingId;
+    }
+    const result = await api.post<{ email: { id: string } }>("/outbox", {
+      ...payload,
+      status: "draft",
+    });
+    draftIdRef.current = result.email.id;
+    return result.email.id;
+  };
+
+  const performSend = async (payload: PendingSend) => {
     setSending(true);
     try {
-      const result = await api.post<{ queued?: boolean; email?: unknown }>(
-        `/conversations/${selectedId}/messages`,
-        {
-          body: reply.trim(),
-          kind: replyKind,
-          ...(replyKind === "email" && replyHtml ? { htmlBody: reply.trim() } : {}),
-          ...(replyKind === "email" && replyCc.trim() ? { cc: replyCc } : {}),
-          ...(replyKind === "email" && replyBcc.trim() ? { bcc: replyBcc } : {}),
-          ...(replyFiles.length ? { attachmentIds: replyFiles.map((file) => file.id) } : {}),
-          ...(replyFrom ? { fromEmail: replyFrom } : {}),
-        },
-      );
-      toast.success(
-        replyKind === "comment"
-          ? "Internal comment saved."
-          : result.email
-            ? result.queued
-              ? "Reply queued in the Email outbox for approval."
-              : "Reply sent through the mailbox."
-            : "Reply logged to the timeline. No mailbox is configured.",
-      );
-      setReply("");
-      setReplyFiles([]);
-      setReplyHtml(false);
-      setReplyCc("");
-      setReplyBcc("");
+      if (payload.mode === "forward") {
+        const result = await api.post<{ email?: { status?: string; error?: string }; scheduled?: boolean }>("/outbox", {
+          mailboxId: payload.mailboxId,
+          conversationId: payload.conversationId,
+          toEmail: payload.toEmail,
+          subject: payload.subject,
+          body: payload.body,
+          fromEmail: payload.fromEmail || null,
+          attachmentIds: payload.attachmentIds,
+          ...(payload.scheduledAt ? { scheduledAt: payload.scheduledAt } : {}),
+        });
+        if (result.email?.status === "failed") {
+          throw new Error(result.email.error ?? "The message could not be forwarded.");
+        }
+        toast.success(
+          result.scheduled
+            ? "Forward scheduled in the Email outbox."
+            : result.email?.status === "sent"
+              ? "Message forwarded."
+              : "Forward queued in the Email outbox.",
+        );
+      } else if (payload.mode === "reply" && payload.scheduledAt) {
+        if (!conversation?.mailbox || !contact?.email) throw new Error("This thread has no mailbox recipient.");
+        const result = await api.post<{ email?: { status?: string; error?: string }; scheduled?: boolean }>("/outbox", {
+          mailboxId: conversation.mailbox.id,
+          conversationId: payload.conversationId,
+          toEmail: contact.email,
+          subject: /^re:/i.test(conversation.subject) ? conversation.subject : `Re: ${conversation.subject}`,
+          body: payload.body,
+          htmlBody: payload.htmlBody ?? null,
+          ccEmails: payload.cc ?? null,
+          bccEmails: payload.bcc ?? null,
+          fromEmail: payload.fromEmail || null,
+          attachmentIds: payload.attachmentIds,
+          scheduledAt: payload.scheduledAt,
+        });
+        if (result.email?.status === "failed") {
+          throw new Error(result.email.error ?? "The reply could not be scheduled.");
+        }
+        toast.success("Reply scheduled in the Email outbox.");
+      } else {
+        const result = await api.post<{ queued?: boolean; email?: unknown }>(
+          `/conversations/${payload.conversationId}/messages`,
+          {
+            body: payload.body,
+            kind: payload.mode,
+            ...(payload.mode === "reply" && payload.htmlBody ? { htmlBody: payload.htmlBody } : {}),
+            ...(payload.mode === "reply" && payload.cc ? { cc: payload.cc } : {}),
+            ...(payload.mode === "reply" && payload.bcc ? { bcc: payload.bcc } : {}),
+            ...(payload.mode === "reply" && payload.attachmentIds.length
+              ? { attachmentIds: payload.attachmentIds }
+              : {}),
+            ...(payload.mode === "reply" && payload.fromEmail ? { fromEmail: payload.fromEmail } : {}),
+          },
+        );
+        toast.success(
+          payload.mode === "comment"
+            ? "Internal comment saved."
+            : result.email
+              ? result.queued
+                ? "Reply queued in the Email outbox for approval."
+                : "Reply sent through the mailbox."
+              : "Reply logged to the timeline. No mailbox is configured.",
+        );
+      }
+      if (payload.mode !== "comment") await discardDraft();
+      clearComposer();
       detail.reload();
       list.reload();
     } catch (err) {
@@ -320,34 +513,160 @@ export default function InboxPage() {
     }
   };
 
+  const startUndoSend = (payload: PendingSend) => {
+    if (pendingSendRef.current) return;
+    pendingSendRef.current = payload;
+    setPendingSend(payload);
+    setUndoSeconds(5);
+  };
+
+  const cancelUndoSend = () => {
+    pendingSendRef.current = null;
+    setPendingSend(null);
+    setUndoSeconds(0);
+  };
+
+  const handleSend = () => {
+    if (!selectedId || !reply.trim() || sending || pendingSend) return;
+    if (replyKind === "comment") {
+      void performSend({ mode: "comment", conversationId: selectedId, body: reply.trim() });
+      return;
+    }
+    const scheduledIso = scheduledAt ? new Date(scheduledAt).toISOString() : undefined;
+    if (scheduledIso && new Date(scheduledIso).getTime() <= Date.now()) {
+      toast.error("Schedule a time in the future.");
+      return;
+    }
+    if (replySubject !== null) {
+      if (!conversation?.mailbox || !forwardTo.trim()) return;
+      if (scheduledIso) {
+        void performSend({
+          mode: "forward",
+          conversationId: selectedId,
+          mailboxId: conversation.mailbox.id,
+          toEmail: forwardTo.trim(),
+          subject: replySubject,
+          body: reply.trim(),
+          fromEmail: replyFrom || undefined,
+          scheduledAt: scheduledIso,
+          attachmentIds: replyFiles.map((file) => file.id),
+        });
+        return;
+      }
+      startUndoSend({
+        mode: "forward",
+        conversationId: selectedId,
+        mailboxId: conversation.mailbox.id,
+        toEmail: forwardTo.trim(),
+        subject: replySubject,
+        body: reply.trim(),
+        fromEmail: replyFrom || undefined,
+        attachmentIds: replyFiles.map((file) => file.id),
+      });
+      return;
+    }
+    if (scheduledIso) {
+      void performSend({
+        mode: "reply",
+        conversationId: selectedId,
+        body: reply.trim(),
+        htmlBody: replyHtml ? reply.trim() : undefined,
+        cc: replyCc.trim() || undefined,
+        bcc: replyBcc.trim() || undefined,
+        fromEmail: replyFrom || undefined,
+        scheduledAt: scheduledIso,
+        attachmentIds: replyFiles.map((file) => file.id),
+      });
+      return;
+    }
+    startUndoSend({
+      mode: "reply",
+      conversationId: selectedId,
+      body: reply.trim(),
+      htmlBody: replyHtml ? reply.trim() : undefined,
+      cc: replyCc.trim() || undefined,
+      bcc: replyBcc.trim() || undefined,
+      fromEmail: replyFrom || undefined,
+      attachmentIds: replyFiles.map((file) => file.id),
+    });
+  };
+
   const saveDraft = async () => {
     if (!selectedId || !reply.trim() || !conversation?.mailbox) return;
     setSending(true);
     try {
-      await api.post("/outbox", {
-        mailboxId: conversation.mailbox.id,
-        conversationId: selectedId,
-        toEmail: conversation.contact.email,
-        subject: /^re:/i.test(conversation.subject) ? conversation.subject : `Re: ${conversation.subject}`,
-        body: reply.trim(),
-        htmlBody: replyHtml ? reply.trim() : null,
-        ccEmails: replyCc.trim() || null,
-        bccEmails: replyBcc.trim() || null,
-        fromEmail: replyFrom || null,
-        attachmentIds: replyFiles.map((file) => file.id),
-        status: "draft",
-      });
+      composerEpochRef.current += 1;
+      const id = await persistDraft();
+      if (!id) throw new Error("Could not save the draft.");
+      draftIdRef.current = null;
       toast.success("Draft saved in the Email outbox.");
-      setReply("");
-      setReplyFiles([]);
-      setReplyCc("");
-      setReplyBcc("");
+      clearComposer();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save the draft.");
     } finally {
       setSending(false);
     }
   };
+
+  useEffect(() => {
+    if (!pendingSend) return;
+    if (undoSeconds <= 0) {
+      const payload = pendingSendRef.current;
+      pendingSendRef.current = null;
+      setPendingSend(null);
+      if (payload) void performSend(payload);
+      return;
+    }
+    const timer = window.setTimeout(() => setUndoSeconds((current) => current - 1), 1000);
+    return () => window.clearTimeout(timer);
+    // performSend is intentionally read at fire time so the latest mailbox state wins.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSend, undoSeconds]);
+
+  useEffect(() => {
+    if (
+      !selectedId ||
+      !conversation?.mailbox ||
+      !canReply ||
+      replyKind !== "email" ||
+      !reply.trim() ||
+      (replySubject !== null && !forwardTo.trim()) ||
+      pendingSend
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const epoch = composerEpochRef.current;
+      setDraftStatus("saving");
+      void persistDraft()
+        .then((id) => {
+          if (epoch !== composerEpochRef.current) {
+            if (id) void api.patch(`/outbox/${id}`, { status: "discarded" }).catch(() => undefined);
+            return;
+          }
+          setDraftStatus(id ? "saved" : "idle");
+        })
+        .catch(() => setDraftStatus("error"));
+    }, 2000);
+    return () => window.clearTimeout(timer);
+    // The draft row id lives in a ref so saving does not retrigger this effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    reply,
+    replyCc,
+    replyBcc,
+    replyHtml,
+    replyFiles,
+    replyFrom,
+    forwardTo,
+    replySubject,
+    replyKind,
+    selectedId,
+    conversation?.mailbox?.id,
+    contact?.email,
+    canReply,
+    pendingSend,
+  ]);
 
   const patchConversation = async (payload: Record<string, unknown>, message: string) => {
     if (!selectedId) return;
@@ -761,6 +1080,21 @@ export default function InboxPage() {
                         {message.kind === "comment" ? <Lock size={11} style={{ display: "inline", marginRight: 4 }} /> : null}
                         {message.authorName} · {formatDateTime(message.createdAt)}
                         {message.kind === "comment" ? " · Internal comment" : ""}
+                        {message.spamStatus === "suspicious" ? (
+                          <Badge tone="warning" title="Sender authentication is missing or failed; verify before replying.">
+                            Suspicious
+                          </Badge>
+                        ) : null}
+                        {message.kind !== "comment" && conversation.mailbox && canReply ? (
+                          <button
+                            type="button"
+                            className="tiny muted"
+                            style={{ border: 0, background: "transparent", cursor: "pointer", marginLeft: 8, padding: 0 }}
+                            onClick={() => startForward(message)}
+                          >
+                            Forward
+                          </button>
+                        ) : null}
                       </div>
                       {parseAddresses(message.ccEmails).length ? (
                         <div className="tiny muted">Cc: {parseAddresses(message.ccEmails).join(", ")}</div>
@@ -830,13 +1164,13 @@ export default function InboxPage() {
             <div className="thread-composer">
               <div className="row-between wrap" style={{ gap: 8 }}>
                 <div className="inline" style={{ gap: 4 }}>
-                  <Button size="sm" variant={replyKind === "email" ? "primary" : "ghost"} onClick={() => setReplyKind("email")}>
+                  <Button size="sm" variant={replyKind === "email" ? "primary" : "ghost"} onClick={startReply}>
                     Email reply
                   </Button>
                   <Button size="sm" variant="ghost" onClick={startReplyAll} disabled={!contact}>
                     Reply all
                   </Button>
-                  <Button size="sm" variant={replyKind === "comment" ? "primary" : "ghost"} onClick={() => setReplyKind("comment")}>
+                  <Button size="sm" variant={replyKind === "comment" ? "primary" : "ghost"} onClick={startComment}>
                     Internal comment
                   </Button>
                 </div>
@@ -950,6 +1284,42 @@ export default function InboxPage() {
                   ))}
                 </div>
               ) : null}
+              {replyKind === "email" && replySubject !== null ? (
+                <div className="inline wrap" style={{ gap: 6 }}>
+                  <TextInput
+                    value={forwardTo}
+                    onChange={(event) => {
+                      setForwardTo(event.target.value);
+                      setDraftStatus("idle");
+                    }}
+                    placeholder="Forward to (email)"
+                    aria-label="Forward recipient"
+                    style={{ flex: 1, minWidth: 220 }}
+                  />
+                  <span className="tiny muted truncate" style={{ alignSelf: "center" }}>
+                    Subject: {replySubject}
+                  </span>
+                </div>
+              ) : null}
+              {replyKind === "email" && conversation?.mailbox ? (
+                <div className="inline wrap" style={{ gap: 8 }}>
+                  <span className="tiny muted" style={{ alignSelf: "center" }}>Schedule send</span>
+                  <input
+                    type="datetime-local"
+                    className="input"
+                    value={scheduledAt}
+                    min={new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16)}
+                    onChange={(event) => setScheduledAt(event.target.value)}
+                    aria-label="Schedule send time"
+                    style={{ maxWidth: 220, height: 32, fontSize: 12 }}
+                  />
+                  {scheduledAt ? (
+                    <button type="button" className="tiny muted" onClick={() => setScheduledAt("")}>
+                      Clear schedule
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               {replyKind === "email" && showCcBcc ? (
                 <div className="inline wrap" style={{ gap: 6 }}>
                   <TextInput
@@ -972,12 +1342,34 @@ export default function InboxPage() {
                 ref={replyRef}
                 className="textarea"
                 value={reply}
-                onChange={(event) => setReply(event.target.value)}
-                placeholder={replyKind === "comment" ? "Add an internal note for the team…" : "Write a reply…"}
+                onChange={(event) => {
+                  setReply(event.target.value);
+                  setDraftStatus("idle");
+                }}
+                placeholder={
+                  replyKind === "comment"
+                    ? "Add an internal note for the team…"
+                    : replySubject !== null
+                      ? "Add a note and forward…"
+                      : "Write a reply…"
+                }
                 style={{ minHeight: 70 }}
                 aria-label="Reply body"
                 readOnly={!canReply}
               />
+              {pendingSend ? (
+                <div
+                  className="row-between wrap"
+                  style={{ gap: 8, padding: "8px 10px", borderRadius: 8, background: "var(--surface-2, #f5f6f8)" }}
+                >
+                  <span className="small">
+                    {pendingSend.mode === "forward" ? "Forwarding" : "Sending"} in {undoSeconds}s…
+                  </span>
+                  <Button size="sm" variant="ghost" onClick={cancelUndoSend}>
+                    Undo
+                  </Button>
+                </div>
+              ) : null}
               <div className="row-between wrap" style={{ gap: 8 }}>
                 <span className="tiny muted">
                   <Lock size={11} style={{ display: "inline", marginRight: 4 }} />
@@ -986,13 +1378,16 @@ export default function InboxPage() {
                     : conversation?.mailbox
                       ? `Replies send through ${conversation.mailbox.email} (or queue for approval).`
                       : "No mailbox is configured; replies are logged to the timeline only."}
+                  {replyKind === "email" && conversation?.mailbox && draftStatus !== "idle" ? (
+                    <span> · {draftStatus === "saving" ? "Saving draft…" : draftStatus === "saved" ? "Draft saved" : "Draft not saved"}</span>
+                  ) : null}
                 </span>
                 <div className="inline" style={{ gap: 6 }}>
                   {replyKind === "email" && conversation?.mailbox ? (
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={!reply.trim() || !canReply || sending}
+                      disabled={!reply.trim() || !canReply || sending || Boolean(pendingSend)}
                       onClick={() => void saveDraft()}
                     >
                       Save draft
@@ -1003,10 +1398,21 @@ export default function InboxPage() {
                     size="sm"
                     icon={<Send size={14} />}
                     loading={sending}
-                    disabled={!reply.trim() || !canReply}
-                    onClick={() => void sendReply()}
+                    disabled={
+                      !reply.trim() ||
+                      !canReply ||
+                      Boolean(pendingSend) ||
+                      (replySubject !== null && !forwardTo.trim())
+                    }
+                    onClick={handleSend}
                   >
-                    {replyKind === "comment" ? "Save comment" : conversation?.mailbox ? "Send reply" : "Log reply"}
+                    {replyKind === "comment"
+                      ? "Save comment"
+                      : replySubject !== null
+                        ? "Forward"
+                        : conversation?.mailbox
+                          ? "Send reply"
+                          : "Log reply"}
                   </Button>
                 </div>
               </div>
