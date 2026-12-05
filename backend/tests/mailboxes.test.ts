@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
+import { decryptMailboxPassword } from "../src/lib/mailboxCrypto";
 import { apiJson, getTestServer, login, request, type Session } from "./helpers";
 
 const SUPER_ADMIN = "dana.whitfield@brightwavesolar.example";
@@ -93,8 +94,10 @@ describe("mailbox configuration", () => {
     expect(JSON.stringify(created)).not.toContain("passwordCiphertext");
 
     const stored = await prismaUnscoped.mailbox.findUniqueOrThrow({ where: { id: created.mailbox.id } });
-    expect(stored.passwordCiphertext.startsWith("v1.")).toBe(true);
+    // Credentials use the versioned envelope so the encryption key can rotate.
+    expect(/^v2\.[a-f0-9]{8}\./.test(stored.passwordCiphertext)).toBe(true);
     expect(stored.passwordCiphertext).not.toContain("app-password-123");
+    expect(decryptMailboxPassword(stored.passwordCiphertext)).toBe("app-password-123");
 
     const listed = await apiJson<{ mailboxes: { id: string }[]; sendMode: string }>(superAdmin, "/api/mailboxes");
     expect(listed.mailboxes.some((mailbox) => mailbox.id === created.mailbox.id)).toBe(true);

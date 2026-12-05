@@ -343,6 +343,13 @@ settings.patch("/settings/users/:id", async (c) => {
       if (data.disabledAt) {
         await tx.team.updateMany({ where: { leadId: target.id }, data: { leadId: null } });
         await tx.session.deleteMany({ where: { userId: target.id } });
+        // Offboarding also releases the user's shared mailboxes: direct grants
+        // end and their open conversations return to the unassigned queue.
+        await tx.mailboxAccess.deleteMany({ where: { userId: target.id } });
+        await tx.conversation.updateMany({
+          where: { assigneeId: target.id },
+          data: { assigneeId: null, slaDueAt: null, slaNotifiedAt: null },
+        });
       }
       return next;
     });

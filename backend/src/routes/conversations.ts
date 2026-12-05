@@ -5,8 +5,10 @@ import { handleRouteError, jsonError, requireUser } from "../lib/http";
 import { audit, ensureUser } from "../services/recordWrite";
 import { createActivity } from "../services/activity";
 import { queueEmail } from "../services/emailOutbox";
+import { markConversationSeenInMailbox } from "../services/mailboxSync";
+import { recordFirstResponse } from "../services/mailboxRouting";
 import { accessibleMailboxIds, canManageMailbox, hasMailboxAccess, requireMailboxAccess } from "../lib/mailboxAccess";
-import { enumValue, requiredString } from "../lib/validate";
+import { emailList, enumValue, requiredString } from "../lib/validate";
 import { getWorkspaceBehavior } from "../lib/workspaceBehavior";
 import { publishWorkspaceEvent } from "../lib/events";
 
@@ -144,6 +146,9 @@ conversations.patch("/conversations/:id", async (c) => {
     if (body.assigneeId !== undefined && !canManageMailbox(accessLevel)) {
       return jsonError(c, 403, "You need manage access to assign mailbox conversations.");
     }
+    if (body.legalHold !== undefined && !canManageMailbox(accessLevel)) {
+      return jsonError(c, 403, "You need manage access to change the legal hold on this conversation.");
+    }
     const data: Prisma.ConversationUpdateInput = { userModified: true };
     let nextAssigneeId: string | undefined;
     if (body.status !== undefined) data.status = enumValue(body.status, ["open", "closed"] as const, "Status");
@@ -163,11 +168,15 @@ conversations.patch("/conversations/:id", async (c) => {
         : { disconnect: true };
     }
     if (body.unread !== undefined) data.unread = Boolean(body.unread);
+    if (body.legalHold !== undefined) data.legalHold = Boolean(body.legalHold);
     const updated = await prisma.conversation.update({
       where: { id: existing.id },
       data,
       include: { contact: { select: { id: true, firstName: true, lastName: true } }, assignee: { select: { id: true, name: true } } },
     });
+    if (body.unread === false) {
+      await markConversationSeenInMailbox(existing.id).catch(() => undefined);
+    }
     if (
       behavior.notifyInbox &&
       nextAssigneeId &&
@@ -210,6 +219,8 @@ conversations.post("/conversations/:id/read", async (c) => {
     if (!existing) return jsonError(c, 404, "That conversation could not be found.");
     if (existing.mailboxId) await requireMailboxAccess(user, existing.mailboxId, "view");
     await prisma.conversation.update({ where: { id: existing.id }, data: { unread: false } });
+    // Best effort: keep the mail server's read flag in step with the CRM.
+    await markConversationSeenInMailbox(existing.id).catch(() => undefined);
     return c.json({ ok: true });
   } catch (error) {
     return handleRouteError(c, error);
@@ -242,10 +253,23 @@ conversations.post("/conversations/:id/messages", async (c) => {
         select: { externalId: true },
       });
       const subject = /^re:/i.test(conversation.subject) ? conversation.subject : `Re: ${conversation.subject}`;
+      const ccEmails = emailList(body.ccEmails ?? body.cc, "CC").filter(
+        (entry) => entry !== conversation.contact.email.toLowerCase(),
+      );
+      const bccEmails = emailList(body.bccEmails ?? body.bcc, "BCC").filter(
+        (entry) => entry !== conversation.contact.email.toLowerCase() && !ccEmails.includes(entry),
+      );
       const queued = await queueEmail({
         toEmail: conversation.contact.email,
+        ccEmails,
+        bccEmails,
         subject: subject.slice(0, 300),
         body: text,
+        htmlBody: body.htmlBody ? String(body.htmlBody).slice(0, 100_000) : null,
+        fromEmail: body.fromEmail ? String(body.fromEmail) : null,
+        attachmentIds: Array.isArray(body.attachmentIds)
+          ? body.attachmentIds.map((id: unknown) => String(id)).slice(0, 10)
+          : [],
         kind: "reply",
         conversationId: conversation.id,
         mailboxId: conversation.mailbox.id,
@@ -255,8 +279,8 @@ conversations.post("/conversations/:id/messages", async (c) => {
         createdById: user.id,
         dedupeKey: idempotencyKey ? `conversation-reply:${conversation.id}:${user.id}:${idempotencyKey}` : null,
       });
-      if (queued.status === "failed") {
-        return jsonError(c, 400, queued.error ?? "The email could not be delivered. Check the mailbox configuration.");
+      if (queued.status === "failed" || queued.status === "blocked") {
+        return jsonError(c, 400, queued.blockedReason ?? queued.error ?? "The email could not be delivered. Check the mailbox configuration.");
       }
       await audit(
         user.id,
@@ -268,6 +292,12 @@ conversations.post("/conversations/:id/messages", async (c) => {
       return c.json({ email: queued, queued: queued.status !== "sent" }, 201);
     }
 
+    const loggedCc = emailList(body.ccEmails ?? body.cc, "CC").filter(
+      (entry) => entry !== conversation.contact.email.toLowerCase(),
+    );
+    const loggedBcc = emailList(body.bccEmails ?? body.bcc, "BCC").filter(
+      (entry) => entry !== conversation.contact.email.toLowerCase() && !loggedCc.includes(entry),
+    );
     const message = await prisma.message.create({
       data: {
         conversationId: conversation.id,
@@ -276,6 +306,9 @@ conversations.post("/conversations/:id/messages", async (c) => {
         body: text,
         authorName: user.name,
         authorId: user.id,
+        toEmail: kind === "email" ? conversation.contact.email : null,
+        ccEmails: kind === "email" && loggedCc.length ? JSON.stringify(loggedCc) : null,
+        bccEmails: kind === "email" && loggedBcc.length ? JSON.stringify(loggedBcc) : null,
       },
     });
     await prisma.conversation.update({
@@ -287,6 +320,10 @@ conversations.post("/conversations/:id/messages", async (c) => {
         userModified: true,
       },
     });
+    if (kind !== "comment") {
+      // A reply logged without an enabled mailbox still stops the response clock.
+      await recordFirstResponse(conversation.id).catch(() => undefined);
+    }
 
     // Internal comments and replies without an enabled mailbox stay on the timeline only.
     const associations: { recordType: "contact" | "company"; recordId: string }[] = [
@@ -307,6 +344,125 @@ conversations.post("/conversations/:id/messages", async (c) => {
     });
     await audit(user.id, "conversation.replied", "conversation", conversation.id, `Replied to ${conversation.subject}`);
     return c.json({ message }, 201);
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+/** Merges a duplicate thread into another conversation in the same mailbox. */
+conversations.post("/conversations/:id/merge", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const source = await prisma.conversation.findUnique({
+      where: { id: c.req.param("id") },
+      select: { id: true, subject: true, mailboxId: true, legalHold: true, _count: { select: { messages: true } } },
+    });
+    if (!source) return jsonError(c, 404, "That conversation could not be found.");
+    if (source.mailboxId) await requireMailboxAccess(user, source.mailboxId, "manage");
+    const body = await c.req.json().catch(() => ({}));
+    const targetId = String(body.targetId ?? "");
+    if (!targetId || targetId === source.id) return jsonError(c, 400, "Choose another conversation to merge into.");
+    const target = await prisma.conversation.findUnique({
+      where: { id: targetId },
+      select: { id: true, subject: true, mailboxId: true, legalHold: true },
+    });
+    if (!target) return jsonError(c, 404, "That conversation could not be found.");
+    if (target.mailboxId !== source.mailboxId) {
+      return jsonError(c, 400, "Conversations in different mailboxes cannot be merged.");
+    }
+    if (target.mailboxId) await requireMailboxAccess(user, target.mailboxId, "manage");
+    if (target.legalHold || source.legalHold) {
+      return jsonError(c, 409, "Conversations under legal hold cannot be merged.");
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.message.updateMany({ where: { conversationId: source.id }, data: { conversationId: target.id } });
+      // Outbox rows are linked by id, not by relation, so a merge must move them
+      // or replies would point at a conversation that no longer exists.
+      await tx.emailOutbox.updateMany({
+        where: { conversationId: source.id },
+        data: { conversationId: target.id },
+      });
+      const latest = await tx.message.findFirst({
+        where: { conversationId: target.id },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true },
+      });
+      const unread = await tx.message.count({
+        where: { conversationId: target.id, direction: "inbound", seenAt: null },
+      });
+      await tx.conversation.update({
+        where: { id: target.id },
+        data: {
+          lastMessageAt: latest?.createdAt ?? new Date(),
+          unread: unread > 0,
+          legalHold: target.legalHold || source.legalHold,
+        },
+      });
+      await tx.conversation.delete({ where: { id: source.id } });
+    });
+    await audit(
+      user.id,
+      "conversation.merged",
+      "conversation",
+      target.id,
+      `Merged “${source.subject}” into “${target.subject}”`,
+      { sourceId: source.id, messages: source._count.messages },
+    );
+    return c.json({ ok: true, conversationId: target.id, mergedMessages: source._count.messages });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+/** Downloads a conversation as an .eml transcript with its audit trail entry. */
+conversations.get("/conversations/:id/export", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const conversation = await prisma.conversation.findUnique({
+      where: { id: c.req.param("id") },
+      include: {
+        contact: { select: { firstName: true, lastName: true, email: true } },
+        mailbox: { select: { email: true } },
+        messages: {
+          orderBy: { createdAt: "asc" },
+          include: { attachments: { select: { filename: true, contentType: true, size: true } } },
+        },
+      },
+    });
+    if (!conversation) return jsonError(c, 404, "That conversation could not be found.");
+    if (conversation.mailboxId) await requireMailboxAccess(user, conversation.mailboxId, "view");
+
+    const latest = conversation.messages[conversation.messages.length - 1];
+    const clean = (value: string) => value.replace(/[\r\n]+/g, " ");
+    const headers = [
+      `From: ${clean(latest?.fromEmail ?? conversation.mailbox?.email ?? "unknown")}`,
+      `To: ${clean(latest?.toEmail ?? conversation.contact.email)}`,
+      `Subject: ${clean(conversation.subject)}`,
+      `Date: ${(latest ? new Date(latest.createdAt) : new Date()).toUTCString()}`,
+      `X-Moonlight-Conversation: ${conversation.id}`,
+      "MIME-Version: 1.0",
+      'Content-Type: text/plain; charset="utf-8"',
+    ].join("\r\n");
+    const transcript = conversation.messages
+      .map((message) => {
+        const when = new Date(message.createdAt).toISOString();
+        const attachments = message.attachments.length
+          ? `\nAttachments: ${message.attachments.map((file) => `${file.filename} (${file.size} bytes)`).join(", ")}`
+          : "";
+        return `--- ${when} ${message.direction} ${message.authorName} ---\n${message.body}${attachments}`;
+      })
+      .join("\n\n");
+    const body = `${headers}\r\n\r\n${transcript}\r\n`;
+    await audit(user.id, "conversation.exported", "conversation", conversation.id, `Exported ${conversation.subject}`);
+    return new Response(body, {
+      headers: {
+        "Content-Type": "message/rfc822; charset=utf-8",
+        "Content-Disposition": `attachment; filename="conversation-${conversation.id}.eml"`,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   } catch (error) {
     return handleRouteError(c, error);
   }

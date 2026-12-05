@@ -2,6 +2,9 @@ import dns from "node:dns/promises";
 import { HttpError } from "./http";
 import { boolValue, emailAddress, intValue, optionalString, requiredString } from "./validate";
 
+export const MAILBOX_AUTH_TYPES = ["password", "oauth"] as const;
+export const ROUTING_STRATEGIES = ["none", "round_robin", "team"] as const;
+
 export type MailboxInput = {
   name: string;
   email: string;
@@ -9,6 +12,20 @@ export type MailboxInput = {
   replyTo: string | null;
   username: string;
   password?: string;
+  authType: string;
+  signature: string | null;
+  aliases: string[] | null;
+  sentFolder: string;
+  draftsFolder: string;
+  syncSent: boolean;
+  syncDrafts: boolean;
+  syncReadState: boolean;
+  maxPerHour: number | null;
+  maxPerDay: number | null;
+  routingStrategy: string;
+  routingTeamId: string | null;
+  slaFirstResponseMinutes: number | null;
+  slaNextResponseMinutes: number | null;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -29,6 +46,24 @@ export type MailboxPublicRow = {
   fromName: string;
   replyTo: string | null;
   username: string;
+  authType: string;
+  signature: string | null;
+  aliases: string | null;
+  sentFolder: string;
+  draftsFolder: string;
+  syncSent: boolean;
+  syncDrafts: boolean;
+  syncReadState: boolean;
+  maxPerHour: number | null;
+  maxPerDay: number | null;
+  routingStrategy: string;
+  routingTeamId: string | null;
+  slaFirstResponseMinutes: number | null;
+  slaNextResponseMinutes: number | null;
+  deliverabilityReport: string | null;
+  deliverabilityCheckedAt: Date | null;
+  oauthProvider: string | null;
+  oauthRefreshCiphertext?: string | null;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -47,6 +82,7 @@ export type MailboxPublicRow = {
 };
 
 const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function hostValue(value: unknown, field: string): string {
   const host = requiredString(value, field, 255).toLowerCase();
@@ -57,9 +93,12 @@ function hostValue(value: unknown, field: string): string {
 }
 
 function privateAddress(address: string): boolean {
-  if (address === "::1" || address === "0:0:0:0:0:0:0:1") return true;
-  if (/^(fc|fd|fe8|fe9|fea|feb)/i.test(address)) return true;
-  const parts = address.split(".").map(Number);
+  const lower = address.toLowerCase();
+  if (lower === "::" || lower === "::1" || lower === "0:0:0:0:0:0:0:1") return true;
+  // IPv4-mapped IPv6 addresses must be checked against the IPv4 rules.
+  if (lower.startsWith("::ffff:")) return privateAddress(lower.slice("::ffff:".length));
+  if (/^(fc|fd|fe8|fe9|fea|feb)/i.test(lower)) return true;
+  const parts = lower.split(".").map(Number);
   if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) return false;
   return (
     parts[0] === 10 ||
@@ -93,10 +132,36 @@ export async function assertSafeMailHost(host: string): Promise<void> {
   }
 }
 
+function optionalMinutes(value: unknown, field: string): number | null {
+  if (value === undefined || value === null || value === "") return null;
+  return intValue(value, field, 1, 60 * 24 * 30);
+}
+
+function optionalCount(value: unknown, field: string): number | null {
+  if (value === undefined || value === null || value === "") return null;
+  return intValue(value, field, 1, 100_000);
+}
+
+function aliasList(value: unknown): string[] | null {
+  if (value === undefined || value === null || value === "") return null;
+  const raw = Array.isArray(value)
+    ? value.map((entry) => String(entry))
+    : String(value).split(/[\s,]+/);
+  const aliases = [...new Set(raw.map((entry) => entry.trim().toLowerCase()).filter(Boolean))];
+  if (aliases.length > 20) throw new HttpError(400, "A mailbox can have at most 20 aliases.");
+  for (const alias of aliases) {
+    if (!EMAIL_PATTERN.test(alias)) throw new HttpError(400, `Enter a valid alias address: ${alias}`);
+  }
+  return aliases.length ? aliases : null;
+}
+
 export function parseMailboxInput(body: unknown, requirePassword: boolean): MailboxInput {
   const source = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const authType = source.authType === "oauth" ? "oauth" : "password";
   const password = source.password === undefined || source.password === null ? undefined : String(source.password);
-  if (requirePassword && !password) throw new HttpError(400, "Mailbox password is required.");
+  if (requirePassword && authType === "password" && !password) {
+    throw new HttpError(400, "Mailbox password is required.");
+  }
   if (password !== undefined && (password.length < 1 || password.length > 500)) {
     throw new HttpError(400, "Mailbox password must be between 1 and 500 characters.");
   }
@@ -104,9 +169,18 @@ export function parseMailboxInput(body: unknown, requirePassword: boolean): Mail
   const imapSecure = boolValue(source.imapSecure, true);
   const folder = optionalString(source.folder, "IMAP folder", 120) ?? "INBOX";
   const replyTo = optionalString(source.replyTo, "Reply-to address", 200);
-  if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
+  if (replyTo && !EMAIL_PATTERN.test(replyTo)) {
     throw new HttpError(400, "Enter a valid reply-to address.");
   }
+  const routingStrategy = String(source.routingStrategy ?? "none");
+  if (!ROUTING_STRATEGIES.includes(routingStrategy as (typeof ROUTING_STRATEGIES)[number])) {
+    throw new HttpError(400, "Choose a valid mailbox routing strategy.");
+  }
+  const routingTeamId = optionalString(source.routingTeamId, "Routing team", 60);
+  if (routingStrategy === "team" && !routingTeamId) {
+    throw new HttpError(400, "Choose a team for team routing.");
+  }
+  const signature = optionalString(source.signature, "Signature", 2000);
   return {
     name: requiredString(source.name, "Mailbox name", 80),
     email: emailAddress(source.email),
@@ -114,6 +188,20 @@ export function parseMailboxInput(body: unknown, requirePassword: boolean): Mail
     replyTo,
     username: requiredString(source.username, "Mailbox username", 200),
     password,
+    authType,
+    signature,
+    aliases: aliasList(source.aliases),
+    sentFolder: optionalString(source.sentFolder, "Sent folder", 120) ?? "Sent",
+    draftsFolder: optionalString(source.draftsFolder, "Drafts folder", 120) ?? "Drafts",
+    syncSent: boolValue(source.syncSent, true),
+    syncDrafts: boolValue(source.syncDrafts, true),
+    syncReadState: boolValue(source.syncReadState, true),
+    maxPerHour: optionalCount(source.maxPerHour, "Hourly sending limit"),
+    maxPerDay: optionalCount(source.maxPerDay, "Daily sending limit"),
+    routingStrategy,
+    routingTeamId,
+    slaFirstResponseMinutes: optionalMinutes(source.slaFirstResponseMinutes, "First response target"),
+    slaNextResponseMinutes: optionalMinutes(source.slaNextResponseMinutes, "Next response target"),
     smtpHost: hostValue(source.smtpHost, "SMTP host"),
     smtpPort: intValue(source.smtpPort ?? 587, "SMTP port", 1, 65535),
     smtpSecure,
@@ -136,6 +224,24 @@ export function serializeMailbox(row: MailboxPublicRow & { passwordCiphertext?: 
     fromName: row.fromName,
     replyTo: row.replyTo,
     username: row.username,
+    authType: row.authType,
+    signature: row.signature,
+    aliases: row.aliases ? (JSON.parse(row.aliases) as string[]) : [],
+    sentFolder: row.sentFolder,
+    draftsFolder: row.draftsFolder,
+    syncSent: row.syncSent,
+    syncDrafts: row.syncDrafts,
+    syncReadState: row.syncReadState,
+    maxPerHour: row.maxPerHour,
+    maxPerDay: row.maxPerDay,
+    routingStrategy: row.routingStrategy,
+    routingTeamId: row.routingTeamId,
+    slaFirstResponseMinutes: row.slaFirstResponseMinutes,
+    slaNextResponseMinutes: row.slaNextResponseMinutes,
+    deliverabilityReport: row.deliverabilityReport ? (JSON.parse(row.deliverabilityReport) as unknown) : null,
+    deliverabilityCheckedAt: row.deliverabilityCheckedAt,
+    oauthProvider: row.oauthProvider,
+    oauthConnected: Boolean(row.oauthRefreshCiphertext),
     smtpHost: row.smtpHost,
     smtpPort: row.smtpPort,
     smtpSecure: row.smtpSecure,

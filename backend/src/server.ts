@@ -6,6 +6,7 @@ import api from "./routes";
 import { startSequenceScheduler } from "./services/sequenceScheduler";
 import { startMailboxScheduler } from "./services/mailboxSync";
 import { startOutboxScheduler } from "./services/outboxScheduler";
+import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
 
 async function ensureSchema() {
@@ -141,6 +142,7 @@ export async function startServer() {
   startSequenceScheduler();
   startMailboxScheduler();
   startOutboxScheduler();
+  startRealtimeFanout();
   console.log(`[api] Moonlight CRM API listening on http://0.0.0.0:${port}`);
   return server;
 }

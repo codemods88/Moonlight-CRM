@@ -116,6 +116,14 @@ export async function advanceDueSequence(
         createdById: sequence.ownerId,
         dedupeKey: `sequence-step:${sequence.id}:${enrollment.id}:${step.id}`,
       });
+      if (queued.status === "blocked") {
+        // A suppressed or bounced address must not keep receiving steps.
+        await prisma.enrollment.update({
+          where: { id: enrollment.id },
+          data: { status: "unenrolled", userModified: true },
+        });
+        continue;
+      }
       delivery = queued.status;
     }
 

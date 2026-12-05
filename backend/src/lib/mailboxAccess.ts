@@ -7,7 +7,7 @@ export type MailboxAccessLevel = (typeof MAILBOX_ACCESS_LEVELS)[number];
 
 const RANK: Record<MailboxAccessLevel, number> = { view: 1, reply: 2, manage: 3 };
 
-export type MailboxActor = Pick<DbUser, "id" | "role">;
+export type MailboxActor = Pick<DbUser, "id" | "role"> & { teamId?: string | null };
 
 export function normalizeMailboxAccessLevel(value: unknown): MailboxAccessLevel {
   const level = String(value ?? "");
@@ -21,15 +21,46 @@ export function isMailboxSuperAdmin(actor: MailboxActor): boolean {
   return actor.role === "super_admin";
 }
 
-/** Super Admins manage every mailbox; everyone else needs an explicit grant. */
+function highest(current: MailboxAccessLevel | undefined, next: string): MailboxAccessLevel | undefined {
+  if (!MAILBOX_ACCESS_LEVELS.includes(next as MailboxAccessLevel)) return current;
+  const level = next as MailboxAccessLevel;
+  if (!current || RANK[level] > RANK[current]) return level;
+  return current;
+}
+
+/**
+ * Effective grants merge direct and team access, ignoring expired rows. A user
+ * keeps the highest level either source gives them.
+ */
+export async function effectiveMailboxLevels(actor: MailboxActor): Promise<Map<string, MailboxAccessLevel>> {
+  if (isMailboxSuperAdmin(actor)) return new Map();
+  const now = new Date();
+  const unexpired = { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] };
+  const [direct, team] = await Promise.all([
+    prisma.mailboxAccess.findMany({
+      where: { userId: actor.id, ...unexpired },
+      select: { mailboxId: true, accessLevel: true },
+    }),
+    actor.teamId
+      ? prisma.mailboxTeamAccess.findMany({
+          where: { teamId: actor.teamId, ...unexpired },
+          select: { mailboxId: true, accessLevel: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const levels = new Map<string, MailboxAccessLevel>();
+  for (const row of [...direct, ...team]) {
+    const level = highest(levels.get(row.mailboxId), row.accessLevel);
+    if (level) levels.set(row.mailboxId, level);
+  }
+  return levels;
+}
+
+/** Super Admins manage every mailbox; everyone else needs an effective grant. */
 export async function mailboxAccessLevel(actor: MailboxActor, mailboxId: string): Promise<MailboxAccessLevel | null> {
   if (isMailboxSuperAdmin(actor)) return "manage";
-  const row = await prisma.mailboxAccess.findFirst({
-    where: { mailboxId, userId: actor.id },
-    select: { accessLevel: true },
-  });
-  if (!row || !MAILBOX_ACCESS_LEVELS.includes(row.accessLevel as MailboxAccessLevel)) return null;
-  return row.accessLevel as MailboxAccessLevel;
+  const levels = await effectiveMailboxLevels(actor);
+  return levels.get(mailboxId) ?? null;
 }
 
 export async function hasMailboxAccess(
@@ -57,11 +88,7 @@ export async function requireMailboxAccess(
 /** Null means unrestricted (Super Admin); otherwise only these mailbox ids are visible. */
 export async function accessibleMailboxIds(actor: MailboxActor): Promise<string[] | null> {
   if (isMailboxSuperAdmin(actor)) return null;
-  const rows = await prisma.mailboxAccess.findMany({
-    where: { userId: actor.id },
-    select: { mailboxId: true },
-  });
-  return rows.map((row) => row.mailboxId);
+  return [...(await effectiveMailboxLevels(actor)).keys()];
 }
 
 /** Null means unrestricted (Super Admin); otherwise only mailboxes at or above the level. */
@@ -70,12 +97,10 @@ export async function mailboxIdsForLevel(
   minimum: MailboxAccessLevel,
 ): Promise<string[] | null> {
   if (isMailboxSuperAdmin(actor)) return null;
-  const levels = MAILBOX_ACCESS_LEVELS.filter((level) => RANK[level] >= RANK[minimum]);
-  const rows = await prisma.mailboxAccess.findMany({
-    where: { userId: actor.id, accessLevel: { in: levels } },
-    select: { mailboxId: true },
-  });
-  return rows.map((row) => row.mailboxId);
+  const levels = await effectiveMailboxLevels(actor);
+  return [...levels.entries()]
+    .filter(([, level]) => RANK[level] >= RANK[minimum])
+    .map(([mailboxId]) => mailboxId);
 }
 
 export async function listAccessibleMailboxes(actor: MailboxActor) {
@@ -86,19 +111,14 @@ export async function listAccessibleMailboxes(actor: MailboxActor) {
       select: { id: true, name: true, email: true, isDefault: true },
     });
   }
-  const ids = await accessibleMailboxIds(actor);
-  if (!ids?.length) return [];
+  const levels = await effectiveMailboxLevels(actor);
+  if (!levels.size) return [];
   const rows = await prisma.mailbox.findMany({
-    where: { id: { in: ids }, enabled: true },
+    where: { id: { in: [...levels.keys()] }, enabled: true },
     orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
     select: { id: true, name: true, email: true, isDefault: true },
   });
-  const levels = await prisma.mailboxAccess.findMany({
-    where: { userId: actor.id, mailboxId: { in: rows.map((row) => row.id) } },
-    select: { mailboxId: true, accessLevel: true },
-  });
-  const byMailbox = new Map(levels.map((row) => [row.mailboxId, row.accessLevel as MailboxAccessLevel]));
-  return rows.map((row) => ({ ...row, accessLevel: byMailbox.get(row.id) ?? "view" }));
+  return rows.map((row) => ({ ...row, accessLevel: levels.get(row.id) ?? "view" }));
 }
 
 /**
@@ -159,4 +179,31 @@ export function canManageMailbox(level: MailboxAccessLevel | null): boolean {
 
 export function canReplyToMailbox(level: MailboxAccessLevel | null): boolean {
   return level === "reply" || level === "manage";
+}
+
+/**
+ * Applies the workspace default when a mailbox is created. `none` keeps the
+ * previous behaviour: only Super Admins see a new mailbox until access is set.
+ */
+export async function applyDefaultMailboxAccess(mailboxId: string, workspaceId: string): Promise<number> {
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { mailboxDefaultAccessLevel: true },
+  });
+  const level = workspace?.mailboxDefaultAccessLevel;
+  if (!level || !(MAILBOX_ACCESS_LEVELS as readonly string[]).includes(level)) return 0;
+  const users = await prisma.user.findMany({
+    where: { workspaceId, disabledAt: null, role: { not: "super_admin" } },
+    select: { id: true },
+  });
+  if (!users.length) return 0;
+  await prisma.mailboxAccess.createMany({
+    data: users.map((user) => ({
+      workspaceId,
+      mailboxId,
+      userId: user.id,
+      accessLevel: level,
+    })),
+  });
+  return users.length;
 }

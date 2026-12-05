@@ -64,9 +64,21 @@ notifications.get("/notifications", async (c) => {
     }
 
     const mailboxIds = await accessibleMailboxIds(user);
+    const muted = await prisma.mailboxAccess.findMany({
+      where: { userId: user.id, muteNotifications: true },
+      select: { mailboxId: true },
+    });
+    const mutedIds = muted.map((row) => row.mailboxId);
     const mailboxWhere = mailboxIds
-      ? { OR: [{ mailboxId: null }, { mailboxId: { in: mailboxIds } }] }
-      : {};
+      ? {
+          AND: [
+            { OR: [{ mailboxId: null }, { mailboxId: { in: mailboxIds } }] },
+            ...(mutedIds.length ? [{ mailboxId: { notIn: mutedIds } }] : []),
+          ],
+        }
+      : mutedIds.length
+        ? { mailboxId: { notIn: mutedIds } }
+        : {};
     const visibleWhere = behavior.notifyTaskDue
       ? { userId: user.id, ...mailboxWhere }
       : { userId: user.id, type: { not: "task_overdue" }, ...mailboxWhere };
@@ -102,9 +114,21 @@ notifications.post("/notifications/read", async (c) => {
     const { user } = await requireUser(c);
     const body = await c.req.json().catch(() => ({}));
     const mailboxIds = await accessibleMailboxIds(user);
+    const muted = await prisma.mailboxAccess.findMany({
+      where: { userId: user.id, muteNotifications: true },
+      select: { mailboxId: true },
+    });
+    const mutedIds = muted.map((row) => row.mailboxId);
     const mailboxWhere = mailboxIds
-      ? { OR: [{ mailboxId: null }, { mailboxId: { in: mailboxIds } }] }
-      : {};
+      ? {
+          AND: [
+            { OR: [{ mailboxId: null }, { mailboxId: { in: mailboxIds } }] },
+            ...(mutedIds.length ? [{ mailboxId: { notIn: mutedIds } }] : []),
+          ],
+        }
+      : mutedIds.length
+        ? { mailboxId: { notIn: mutedIds } }
+        : {};
     if (body.id) {
       const existing = await prisma.notification.findFirst({
         where: { id: String(body.id), userId: user.id, ...mailboxWhere },

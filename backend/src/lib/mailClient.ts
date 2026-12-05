@@ -1,15 +1,21 @@
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
-import { decryptMailboxPassword } from "./mailboxCrypto";
 import { assertSafeMailHost } from "./mailboxValidation";
+import { mailboxAuth } from "./mailboxOAuth";
 
 export type MailboxConnection = {
   id: string;
+  workspaceId: string;
   email: string;
   fromName: string;
   replyTo: string | null;
   username: string;
   passwordCiphertext: string;
+  authType?: string;
+  oauthProvider?: string | null;
+  oauthRefreshCiphertext?: string | null;
+  oauthAccessCiphertext?: string | null;
+  oauthExpiresAt?: Date | null;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -19,13 +25,17 @@ export type MailboxConnection = {
   folder: string;
 };
 
-function smtpTransport(mailbox: MailboxConnection) {
+async function smtpTransport(mailbox: MailboxConnection) {
+  const auth = await mailboxAuth(mailbox);
   return nodemailer.createTransport({
     host: mailbox.smtpHost,
     port: mailbox.smtpPort,
     secure: mailbox.smtpSecure,
     requireTLS: !mailbox.smtpSecure,
-    auth: { user: mailbox.username, pass: decryptMailboxPassword(mailbox.passwordCiphertext) },
+    auth:
+      auth.type === "oauth"
+        ? { type: "OAuth2", user: auth.user, accessToken: auth.accessToken }
+        : { user: auth.user, pass: auth.pass },
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 30_000,
@@ -35,9 +45,27 @@ function smtpTransport(mailbox: MailboxConnection) {
   });
 }
 
+/** Builds an unconnected IMAP client with the mailbox's current credentials. */
+export async function imapClient(mailbox: MailboxConnection): Promise<ImapFlow> {
+  const auth = await mailboxAuth(mailbox);
+  return new ImapFlow({
+    host: mailbox.imapHost,
+    port: mailbox.imapPort,
+    secure: mailbox.imapSecure,
+    auth:
+      auth.type === "oauth"
+        ? { user: auth.user, accessToken: auth.accessToken }
+        : { user: auth.user, pass: auth.pass },
+    connectionTimeout: 20_000,
+    greetingTimeout: 20_000,
+    socketTimeout: 60_000,
+    logger: false,
+  });
+}
+
 export async function testSmtpConnection(mailbox: MailboxConnection): Promise<void> {
   await assertSafeMailHost(mailbox.smtpHost);
-  const transport = smtpTransport(mailbox);
+  const transport = await smtpTransport(mailbox);
   try {
     await transport.verify();
   } finally {
@@ -47,16 +75,7 @@ export async function testSmtpConnection(mailbox: MailboxConnection): Promise<vo
 
 export async function testImapConnection(mailbox: MailboxConnection): Promise<void> {
   await assertSafeMailHost(mailbox.imapHost);
-  const client = new ImapFlow({
-    host: mailbox.imapHost,
-    port: mailbox.imapPort,
-    secure: mailbox.imapSecure,
-    auth: { user: mailbox.username, pass: decryptMailboxPassword(mailbox.passwordCiphertext) },
-    connectionTimeout: 15_000,
-    greetingTimeout: 15_000,
-    socketTimeout: 30_000,
-    logger: false,
-  });
+  const client = await imapClient(mailbox);
   try {
     await client.connect();
     const lock = await client.getMailboxLock(mailbox.folder || "INBOX");
@@ -66,28 +85,60 @@ export async function testImapConnection(mailbox: MailboxConnection): Promise<vo
   }
 }
 
+export type SendAttachment = {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+};
+
 export type SendMailInput = {
   to: string;
+  cc?: string[];
+  bcc?: string[];
   subject: string;
   text: string;
   messageId: string;
   inReplyTo?: string | null;
   references?: string | null;
+  html?: string | null;
+  fromEmail?: string | null;
+  attachments?: SendAttachment[];
+  headers?: Record<string, string>;
 };
+
+/** Rejects header injection through user-supplied names and addresses. */
+function safeHeader(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").slice(0, 998);
+}
 
 export async function deliverMail(mailbox: MailboxConnection, input: SendMailInput): Promise<void> {
   await assertSafeMailHost(mailbox.smtpHost);
-  const transport = smtpTransport(mailbox);
+  const transport = await smtpTransport(mailbox);
   try {
     await transport.sendMail({
-      from: { name: mailbox.fromName, address: mailbox.email },
+      from: { name: safeHeader(mailbox.fromName), address: input.fromEmail || mailbox.email },
       replyTo: mailbox.replyTo ?? undefined,
-      to: input.to,
-      subject: input.subject,
+      to: safeHeader(input.to),
+      ...(input.cc?.length ? { cc: input.cc.map(safeHeader).join(", ") } : {}),
+      ...(input.bcc?.length ? { bcc: input.bcc.map(safeHeader).join(", ") } : {}),
+      subject: safeHeader(input.subject),
       text: input.text,
-      messageId: input.messageId,
-      inReplyTo: input.inReplyTo ?? undefined,
-      references: input.references ?? undefined,
+      ...(input.html ? { html: input.html } : {}),
+      messageId: safeHeader(input.messageId),
+      inReplyTo: input.inReplyTo ? safeHeader(input.inReplyTo) : undefined,
+      references: input.references ? safeHeader(input.references) : undefined,
+      ...(input.attachments?.length
+        ? {
+            attachments: input.attachments.map((attachment) => ({
+              filename: safeHeader(attachment.filename),
+              content: attachment.content,
+              contentType: attachment.contentType,
+            })),
+          }
+        : {}),
+      ...(input.headers
+        ? { headers: Object.fromEntries(Object.entries(input.headers).map(([key, value]) => [safeHeader(key), safeHeader(value)])) }
+        : {}),
     });
   } finally {
     transport.close();

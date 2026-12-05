@@ -22,6 +22,7 @@ import trash from "./trash";
 import outbox from "./outbox";
 import mailboxes from "./mailboxes";
 import events from "./events";
+import unsubscribe from "./unsubscribe";
 import { getSessionUser, toSafeUser, type AppEnv } from "../lib/http";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
@@ -50,11 +51,31 @@ api.use("*", async (c, next) => {
       });
       visibleOwnerIds = members.map((member) => member.id);
       if (!visibleOwnerIds.length) visibleOwnerIds = [session.user.id];
-      const grants = await prismaUnscoped.mailboxAccess.findMany({
-        where: { workspaceId: session.user.workspaceId, userId: session.user.id },
-        select: { mailboxId: true },
-      });
-      if (grants.length) accessibleMailboxIds = grants.map((grant) => grant.mailboxId);
+      const now = new Date();
+      const [grants, teamGrants] = await Promise.all([
+        prismaUnscoped.mailboxAccess.findMany({
+          where: {
+            workspaceId: session.user.workspaceId,
+            userId: session.user.id,
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+          select: { mailboxId: true },
+        }),
+        session.user.teamId
+          ? prismaUnscoped.mailboxTeamAccess.findMany({
+              where: {
+                workspaceId: session.user.workspaceId,
+                teamId: session.user.teamId,
+                OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+              },
+              select: { mailboxId: true },
+            })
+          : Promise.resolve([]),
+      ]);
+      const mailboxIds = [
+        ...new Set([...grants, ...teamGrants].map((grant) => grant.mailboxId)),
+      ];
+      if (mailboxIds.length) accessibleMailboxIds = mailboxIds;
     }
     return runWithWorkspace(session.user.workspaceId, next, { visibleOwnerIds, accessibleMailboxIds });
   }
@@ -97,6 +118,7 @@ api.route("/", customFields);
 api.route("/", trash);
 api.route("/", outbox);
 api.route("/", mailboxes);
+api.route("/", unsubscribe);
 api.route("/", events);
 api.route("/", views);
 api.route("/", contacts);

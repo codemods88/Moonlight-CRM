@@ -38,6 +38,38 @@ async function transferOwnedRecords(tx: Prisma.TransactionClient, fromId: string
   ]);
 }
 
+account.get("/account/profile", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    return c.json({ user: { id: user.id, emailSignature: user.emailSignature } });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+account.patch("/account/profile", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const body = await c.req.json().catch(() => ({}));
+    if (!("emailSignature" in body)) {
+      return jsonError(c, 400, "Nothing to update.");
+    }
+    const signature =
+      body.emailSignature === null || body.emailSignature === ""
+        ? null
+        : String(body.emailSignature).slice(0, 1000);
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: { emailSignature: signature },
+      select: { id: true, emailSignature: true },
+    });
+    await audit(user.id, "user.signature_updated", "user", user.id, "Updated personal email signature");
+    return c.json({ user: updated });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 account.post("/account/reset-link/:id", async (c) => {
   try {
     const { user: actor } = await requireAdmin(c);

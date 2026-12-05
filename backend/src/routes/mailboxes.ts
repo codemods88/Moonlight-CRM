@@ -1,12 +1,36 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireSuperAdmin, requireUser, requireWorkspace } from "../lib/http";
-import { encryptMailboxPassword } from "../lib/mailboxCrypto";
+import { encryptMailboxSecret } from "../lib/mailboxCrypto";
 import { parseMailboxInput, serializeMailbox } from "../lib/mailboxValidation";
 import { testImapConnection, testSmtpConnection } from "../lib/mailClient";
-import { listAccessibleMailboxes, normalizeMailboxAccessLevel, requireMailboxAccess } from "../lib/mailboxAccess";
+import {
+  applyDefaultMailboxAccess,
+  listAccessibleMailboxes,
+  normalizeMailboxAccessLevel,
+  requireMailboxAccess,
+  MAILBOX_ACCESS_LEVELS,
+} from "../lib/mailboxAccess";
 import { syncMailbox } from "../services/mailboxSync";
-import { audit } from "../services/recordWrite";
+import { audit, } from "../services/recordWrite";
+import { checkDeliverability } from "../lib/deliverability";
+import {
+  authorizationUrl,
+  exchangeAuthorizationCode,
+  getOAuthApp,
+  normalizeOAuthProvider,
+  oauthRedirectUri,
+  providerOptions,
+  signOAuthState,
+  verifyOAuthState,
+} from "../lib/mailboxOAuth";
+import {
+  attachmentDownloadToken,
+  attachmentStorageBackend,
+  readAttachmentBytes,
+  verifyAttachmentDownloadToken,
+} from "../services/attachmentStore";
+import { removeSuppression } from "../services/mailboxPolicy";
 
 const mailboxes = new Hono();
 
@@ -18,7 +42,7 @@ function connectionError(error: unknown): string {
 mailboxes.get("/mailboxes", async (c) => {
   try {
     const { workspaceId } = await requireSuperAdmin(c);
-    const [rows, workspace] = await Promise.all([
+    const [rows, workspace, teams] = await Promise.all([
       prisma.mailbox.findMany({
         orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
         include: {
@@ -26,9 +50,22 @@ mailboxes.get("/mailboxes", async (c) => {
             include: { user: { select: { id: true, name: true, email: true, role: true } } },
             orderBy: { createdAt: "asc" },
           },
+          teamAccess: {
+            include: { team: { select: { id: true, name: true } } },
+            orderBy: { createdAt: "asc" },
+          },
         },
       }),
-      prisma.workspace.findUnique({ where: { id: workspaceId }, select: { mailboxSendMode: true } }),
+      prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        select: {
+          mailboxSendMode: true,
+          mailboxDefaultAccessLevel: true,
+          mailboxRetentionDays: true,
+          mailboxDlpRules: true,
+        },
+      }),
+      prisma.team.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     ]);
     return c.json({
       mailboxes: rows.map((row) => ({
@@ -36,10 +73,24 @@ mailboxes.get("/mailboxes", async (c) => {
         access: row.access.map((entry) => ({
           userId: entry.userId,
           accessLevel: entry.accessLevel,
+          expiresAt: entry.expiresAt,
+          muteNotifications: entry.muteNotifications,
           user: entry.user,
+        })),
+        teamAccess: row.teamAccess.map((entry) => ({
+          teamId: entry.teamId,
+          accessLevel: entry.accessLevel,
+          expiresAt: entry.expiresAt,
+          team: entry.team,
         })),
       })),
       sendMode: workspace?.mailboxSendMode ?? "approval",
+      defaultAccessLevel: workspace?.mailboxDefaultAccessLevel ?? "none",
+      retentionDays: workspace?.mailboxRetentionDays ?? null,
+      dlpRules: workspace?.mailboxDlpRules ? (JSON.parse(workspace.mailboxDlpRules) as unknown) : [],
+      teams,
+      oauthProviders: providerOptions(),
+      storage: attachmentStorageBackend(),
     });
   } catch (error) {
     return handleRouteError(c, error);
@@ -50,15 +101,66 @@ mailboxes.patch("/mailboxes/settings", async (c) => {
   try {
     const { user, workspaceId } = await requireSuperAdmin(c);
     const body = await c.req.json().catch(() => ({}));
-    const sendMode = String(body.sendMode ?? "");
-    if (!["approval", "automatic"].includes(sendMode)) {
-      return jsonError(c, 400, "Choose approval or automatic sending.");
+    const data: Record<string, unknown> = {};
+    if (body.sendMode !== undefined) {
+      const sendMode = String(body.sendMode ?? "");
+      if (!["approval", "automatic"].includes(sendMode)) {
+        return jsonError(c, 400, "Choose approval or automatic sending.");
+      }
+      data.mailboxSendMode = sendMode;
     }
-    await prisma.workspace.update({ where: { id: workspaceId }, data: { mailboxSendMode: sendMode } });
-    await audit(user.id, "mailbox.settings_updated", "workspace", workspaceId, `Mailbox sending set to ${sendMode}`, {
-      sendMode,
+    if (body.defaultAccessLevel !== undefined) {
+      const level = String(body.defaultAccessLevel);
+      if (level !== "none" && !MAILBOX_ACCESS_LEVELS.includes(level as never)) {
+        return jsonError(c, 400, "Choose none, view, reply or manage as the default mailbox access.");
+      }
+      data.mailboxDefaultAccessLevel = level;
+    }
+    if (body.retentionDays !== undefined) {
+      if (body.retentionDays === null || body.retentionDays === "") data.mailboxRetentionDays = null;
+      else {
+        const days = Number(body.retentionDays);
+        if (!Number.isInteger(days) || days < 1 || days > 3650) {
+          return jsonError(c, 400, "Retention must be between 1 and 3650 days.");
+        }
+        data.mailboxRetentionDays = days;
+      }
+    }
+    if (body.dlpRules !== undefined) {
+      if (!Array.isArray(body.dlpRules)) return jsonError(c, 400, "DLP rules must be a list.");
+      const rules = body.dlpRules.slice(0, 20).map((entry: unknown) => {
+        const rule = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+        const label = String(rule.label ?? "").slice(0, 80).trim();
+        const pattern = String(rule.pattern ?? "").slice(0, 300).trim();
+        if (!label || !pattern) return null;
+        try {
+          new RegExp(pattern);
+        } catch {
+          return null;
+        }
+        return { label, pattern, action: rule.action === "block" ? "block" : "warn" };
+      }).filter(Boolean);
+      data.mailboxDlpRules = rules.length ? JSON.stringify(rules) : null;
+    }
+    if (!Object.keys(data).length) return jsonError(c, 400, "Nothing to update.");
+    const workspace = await prisma.workspace.update({
+      where: { id: workspaceId },
+      data,
+      select: {
+        mailboxSendMode: true,
+        mailboxDefaultAccessLevel: true,
+        mailboxRetentionDays: true,
+        mailboxDlpRules: true,
+      },
     });
-    return c.json({ sendMode });
+    await audit(user.id, "mailbox.settings_updated", "workspace", workspaceId, "Updated mailbox settings", data);
+    return c.json({
+      ok: true,
+      sendMode: workspace.mailboxSendMode,
+      defaultAccessLevel: workspace.mailboxDefaultAccessLevel,
+      retentionDays: workspace.mailboxRetentionDays,
+      dlpRules: workspace.mailboxDlpRules ? JSON.parse(workspace.mailboxDlpRules) : [],
+    });
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -81,7 +183,21 @@ mailboxes.post("/mailboxes", async (c) => {
         fromName: input.fromName,
         replyTo: input.replyTo,
         username: input.username,
-        passwordCiphertext: encryptMailboxPassword(input.password ?? ""),
+        passwordCiphertext: encryptMailboxSecret(input.password ?? ""),
+        authType: input.authType,
+        signature: input.signature,
+        aliases: input.aliases ? JSON.stringify(input.aliases) : null,
+        sentFolder: input.sentFolder,
+        draftsFolder: input.draftsFolder,
+        syncSent: input.syncSent,
+        syncDrafts: input.syncDrafts,
+        syncReadState: input.syncReadState,
+        maxPerHour: input.maxPerHour,
+        maxPerDay: input.maxPerDay,
+        routingStrategy: input.routingStrategy,
+        routingTeamId: input.routingTeamId,
+        slaFirstResponseMinutes: input.slaFirstResponseMinutes,
+        slaNextResponseMinutes: input.slaNextResponseMinutes,
         smtpHost: input.smtpHost,
         smtpPort: input.smtpPort,
         smtpSecure: input.smtpSecure,
@@ -96,10 +212,13 @@ mailboxes.post("/mailboxes", async (c) => {
         createdById: user.id,
       },
     });
+    const granted = await applyDefaultMailboxAccess(row.id, workspaceId);
     await audit(user.id, "mailbox.created", "mailbox", row.id, `Configured mailbox ${row.email}`, {
       email: row.email,
       smtpHost: row.smtpHost,
       imapHost: row.imapHost,
+      authType: row.authType,
+      defaultAccessGrants: granted,
     });
     return c.json({ mailbox: serializeMailbox(row) }, 201);
   } catch (error) {
@@ -113,9 +232,16 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
     const existing = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That mailbox could not be found.");
     const input = parseMailboxInput(await c.req.json().catch(() => ({})), false);
+    if (input.routingTeamId) {
+      const team = await prisma.team.findFirst({ where: { id: input.routingTeamId }, select: { id: true } });
+      if (!team) return jsonError(c, 400, "That routing team could not be found.");
+    }
     const isDefault = input.isDefault;
     if (isDefault) {
-      await prisma.mailbox.updateMany({ where: { isDefault: true, id: { not: existing.id } }, data: { isDefault: false } });
+      await prisma.mailbox.updateMany({
+        where: { isDefault: true, id: { not: existing.id } },
+        data: { isDefault: false },
+      });
     }
     const row = await prisma.mailbox.update({
       where: { id: existing.id },
@@ -125,7 +251,21 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
         fromName: input.fromName,
         replyTo: input.replyTo,
         username: input.username,
-        ...(input.password !== undefined ? { passwordCiphertext: encryptMailboxPassword(input.password) } : {}),
+        ...(input.password !== undefined ? { passwordCiphertext: encryptMailboxSecret(input.password) } : {}),
+        authType: input.authType,
+        signature: input.signature,
+        aliases: input.aliases ? JSON.stringify(input.aliases) : null,
+        sentFolder: input.sentFolder,
+        draftsFolder: input.draftsFolder,
+        syncSent: input.syncSent,
+        syncDrafts: input.syncDrafts,
+        syncReadState: input.syncReadState,
+        maxPerHour: input.maxPerHour,
+        maxPerDay: input.maxPerDay,
+        routingStrategy: input.routingStrategy,
+        routingTeamId: input.routingTeamId,
+        slaFirstResponseMinutes: input.slaFirstResponseMinutes,
+        slaNextResponseMinutes: input.slaNextResponseMinutes,
         smtpHost: input.smtpHost,
         smtpPort: input.smtpPort,
         smtpSecure: input.smtpSecure,
@@ -209,6 +349,27 @@ mailboxes.post("/mailboxes/:id/sync", async (c) => {
   }
 });
 
+mailboxes.post("/mailboxes/:id/deliverability", async (c) => {
+  try {
+    const { user } = await requireSuperAdmin(c);
+    const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
+    if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
+    const report = await checkDeliverability(mailbox.email);
+    await prisma.mailbox.update({
+      where: { id: mailbox.id },
+      data: { deliverabilityReport: JSON.stringify(report), deliverabilityCheckedAt: new Date() },
+    });
+    await audit(user.id, "mailbox.deliverability_checked", "mailbox", mailbox.id, `Checked deliverability for ${mailbox.email}`, {
+      domain: report.domain,
+      spf: report.spf.ok,
+      dmarc: report.dmarc.ok,
+    });
+    return c.json({ report });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 mailboxes.get("/mailboxes/available", async (c) => {
   try {
     const { user, workspaceId } = await requireWorkspace(c);
@@ -222,12 +383,234 @@ mailboxes.get("/mailboxes/available", async (c) => {
   }
 });
 
+mailboxes.get("/mailboxes/health", async (c) => {
+  try {
+    await requireSuperAdmin(c);
+    const rows = await prisma.mailbox.findMany({
+      orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        enabled: true,
+        syncEnabled: true,
+        lastSyncAt: true,
+        lastSyncError: true,
+        syncLockedAt: true,
+        deliverabilityCheckedAt: true,
+        deliverabilityReport: true,
+        folders: { select: { name: true, kind: true, lastSyncAt: true, lastSyncError: true } },
+        _count: { select: { conversations: true } },
+      },
+    });
+    const health = await Promise.all(
+      rows.map(async (row) => {
+        const [queued, sending, failed, retryable, sentToday] = await Promise.all([
+          prisma.emailOutbox.count({ where: { mailboxId: row.id, status: "queued" } }),
+          prisma.emailOutbox.count({ where: { mailboxId: row.id, status: "sending" } }),
+          prisma.emailOutbox.count({ where: { mailboxId: row.id, status: "failed" } }),
+          prisma.emailOutbox.count({ where: { mailboxId: row.id, status: "failed", failureType: "retryable" } }),
+          prisma.emailOutbox.count({
+            where: { mailboxId: row.id, status: "sent", sentAt: { gte: new Date(Date.now() - 86_400_000) } },
+          }),
+        ]);
+        const slaBreaches = await prisma.conversation.count({
+          where: { mailboxId: row.id, status: "open", slaDueAt: { lt: new Date() }, slaNotifiedAt: null },
+        });
+        // A mailbox with inbound sync turned off is not stale.
+        const staleSync = row.syncEnabled
+          ? row.lastSyncAt
+            ? Date.now() - row.lastSyncAt.getTime() > 60 * 60_000
+            : true
+          : false;
+        return {
+          id: row.id,
+          name: row.name,
+          email: row.email,
+          enabled: row.enabled,
+          lastSyncAt: row.lastSyncAt,
+          lastSyncError: row.lastSyncError,
+          syncLocked: Boolean(row.syncLockedAt),
+          staleSync,
+          conversations: row._count.conversations,
+          outbox: { queued, sending, failed, retryable, sentToday },
+          slaBreaches,
+          deliverability: row.deliverabilityReport ? JSON.parse(row.deliverabilityReport) : null,
+          deliverabilityCheckedAt: row.deliverabilityCheckedAt,
+          folders: row.folders,
+          status:
+            !row.enabled
+              ? "disabled"
+              : row.lastSyncError || staleSync || retryable > 0
+                ? "attention"
+                : "healthy",
+        };
+      }),
+    );
+    return c.json({ mailboxes: health, storage: attachmentStorageBackend() });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.get("/mailboxes/oauth", async (c) => {
+  try {
+    const { workspaceId } = await requireSuperAdmin(c);
+    const apps = await prisma.mailboxOAuthApp.findMany({ where: { workspaceId } });
+    return c.json({
+      providers: providerOptions().map((provider) => {
+        const app = apps.find((entry) => entry.provider === provider.provider);
+        return {
+          ...provider,
+          configured: Boolean(app),
+          clientId: app?.clientId ?? null,
+          tenantId: app?.tenantId ?? null,
+          hasSecret: Boolean(app?.clientSecretCiphertext),
+        };
+      }),
+      redirectUri: (() => {
+        try {
+          return oauthRedirectUri();
+        } catch {
+          return null;
+        }
+      })(),
+    });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.put("/mailboxes/oauth/:provider", async (c) => {
+  try {
+    const { user, workspaceId } = await requireSuperAdmin(c);
+    const provider = normalizeOAuthProvider(c.req.param("provider"));
+    const body = await c.req.json().catch(() => ({}));
+    const clientId = String(body.clientId ?? "").trim();
+    const clientSecret = body.clientSecret === undefined ? undefined : String(body.clientSecret ?? "").trim();
+    const tenantId = body.tenantId === undefined ? undefined : String(body.tenantId ?? "").trim() || null;
+    if (!clientId) return jsonError(c, 400, "Enter the OAuth client ID.");
+    if (clientId.length > 300) return jsonError(c, 400, "That client ID is too long.");
+    const existing = await prisma.mailboxOAuthApp.findFirst({ where: { workspaceId, provider } });
+    if (!clientSecret && !existing) return jsonError(c, 400, "Enter the OAuth client secret.");
+    const row = existing
+      ? await prisma.mailboxOAuthApp.update({
+          where: { id: existing.id },
+          data: {
+            clientId,
+            tenantId,
+            ...(clientSecret ? { clientSecretCiphertext: encryptMailboxSecret(clientSecret) } : {}),
+          },
+        })
+      : await prisma.mailboxOAuthApp.create({
+          data: {
+            workspaceId,
+            provider,
+            clientId,
+            tenantId,
+            clientSecretCiphertext: encryptMailboxSecret(clientSecret as string),
+          },
+        });
+    await audit(user.id, "mailbox.oauth_app_updated", "mailbox_oauth_app", row.id, `Updated ${provider} OAuth app`, {
+      provider,
+      clientId,
+      tenantId,
+    });
+    return c.json({ ok: true, provider, configured: true });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.get("/mailboxes/:id/oauth/start", async (c) => {
+  try {
+    const { user, workspaceId } = await requireSuperAdmin(c);
+    const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
+    if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
+    if (mailbox.authType !== "oauth") {
+      return jsonError(c, 400, "Set this mailbox to OAuth before connecting it.");
+    }
+    const provider = normalizeOAuthProvider(c.req.query("provider") ?? mailbox.oauthProvider);
+    if (mailbox.oauthProvider && provider !== mailbox.oauthProvider) {
+      return jsonError(c, 400, `This mailbox is configured for ${mailbox.oauthProvider} sign-in.`);
+    }
+    const app = await getOAuthApp(workspaceId, provider);
+    if (!app) return jsonError(c, 400, `Add a ${provider} OAuth application before connecting this mailbox.`);
+    const state = signOAuthState({ mailboxId: mailbox.id, userId: user.id, workspaceId, ts: Date.now() });
+    return c.json({
+      url: authorizationUrl({ provider: app.provider, clientId: app.clientId, tenantId: app.tenantId }, state),
+      redirectUri: oauthRedirectUri(),
+    });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.get("/mailboxes/oauth/callback", async (c) => {
+  try {
+    const { user, workspaceId } = await requireSuperAdmin(c);
+    const state = verifyOAuthState(c.req.query("state") ?? "");
+    if (state.userId !== user.id || state.workspaceId !== workspaceId) {
+      return jsonError(c, 400, "The mailbox sign-in link does not belong to this session.");
+    }
+    const error = c.req.query("error");
+    if (error) return c.redirect(`/settings?tab=mailboxes&oauth=error&reason=${encodeURIComponent(error)}`);
+    const code = c.req.query("code");
+    if (!code) return jsonError(c, 400, "The mailbox sign-in did not return a code.");
+    const mailbox = await prisma.mailbox.findFirst({ where: { id: state.mailboxId, workspaceId } });
+    if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
+    const app = await getOAuthApp(workspaceId, normalizeOAuthProvider(mailbox.oauthProvider));
+    if (!app) return jsonError(c, 400, "The OAuth application for this mailbox was removed.");
+    const token = await exchangeAuthorizationCode(app, code);
+    await prisma.mailbox.update({
+      where: { id: mailbox.id },
+      data: {
+        authType: "oauth",
+        oauthAccessCiphertext: encryptMailboxSecret(token.access_token as string),
+        oauthRefreshCiphertext: token.refresh_token
+          ? encryptMailboxSecret(token.refresh_token)
+          : mailbox.oauthRefreshCiphertext,
+        oauthExpiresAt: token.expires_in ? new Date(Date.now() + token.expires_in * 1000) : null,
+        oauthScope: token.scope ?? null,
+      },
+    });
+    await audit(user.id, "mailbox.oauth_connected", "mailbox", mailbox.id, `Connected ${mailbox.email} with OAuth`, {
+      provider: mailbox.oauthProvider,
+    });
+    return c.redirect(`/settings?tab=mailboxes&oauth=connected&mailbox=${mailbox.id}`);
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.post("/mailboxes/:id/oauth/disconnect", async (c) => {
+  try {
+    const { user } = await requireSuperAdmin(c);
+    const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
+    if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
+    await prisma.mailbox.update({
+      where: { id: mailbox.id },
+      data: {
+        authType: "password",
+        oauthAccessCiphertext: null,
+        oauthRefreshCiphertext: null,
+        oauthExpiresAt: null,
+        oauthScope: null,
+      },
+    });
+    await audit(user.id, "mailbox.oauth_disconnected", "mailbox", mailbox.id, `Disconnected OAuth for ${mailbox.email}`);
+    return c.json({ ok: true });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 mailboxes.get("/mailboxes/:id/access", async (c) => {
   try {
     await requireSuperAdmin(c);
     const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
     if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
-    const [users, access] = await Promise.all([
+    const [users, access, teamAccess, teams] = await Promise.all([
       prisma.user.findMany({
         where: { role: { not: "super_admin" }, disabledAt: null },
         orderBy: [{ name: "asc" }, { email: "asc" }],
@@ -241,15 +624,28 @@ mailboxes.get("/mailboxes/:id/access", async (c) => {
       }),
       prisma.mailboxAccess.findMany({
         where: { mailboxId: mailbox.id },
-        select: { userId: true, accessLevel: true },
+        select: { userId: true, accessLevel: true, expiresAt: true, muteNotifications: true },
       }),
+      prisma.mailboxTeamAccess.findMany({
+        where: { mailboxId: mailbox.id },
+        select: { teamId: true, accessLevel: true, expiresAt: true },
+      }),
+      prisma.team.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } }),
     ]);
-    const levels = new Map(access.map((entry) => [entry.userId, entry.accessLevel]));
+    const levels = new Map(access.map((entry) => [entry.userId, entry]));
+    const teamLevels = new Map(teamAccess.map((entry) => [entry.teamId, entry]));
     return c.json({
       mailbox: { id: mailbox.id, name: mailbox.name, email: mailbox.email },
       users: users.map((user) => ({
         ...user,
-        accessLevel: levels.get(user.id) ?? null,
+        accessLevel: levels.get(user.id)?.accessLevel ?? null,
+        expiresAt: levels.get(user.id)?.expiresAt ?? null,
+        muteNotifications: levels.get(user.id)?.muteNotifications ?? false,
+      })),
+      teams: teams.map((team) => ({
+        ...team,
+        accessLevel: teamLevels.get(team.id)?.accessLevel ?? null,
+        expiresAt: teamLevels.get(team.id)?.expiresAt ?? null,
       })),
     });
   } catch (error) {
@@ -257,52 +653,177 @@ mailboxes.get("/mailboxes/:id/access", async (c) => {
   }
 });
 
+type AccessEntry = {
+  userId?: unknown;
+  teamId?: unknown;
+  accessLevel?: unknown;
+  expiresAt?: unknown;
+  muteNotifications?: unknown;
+};
+
+function expiryValue(value: unknown): Date | null {
+  if (value === undefined || value === null || value === "") return null;
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) return null;
+  return date;
+}
+
 mailboxes.put("/mailboxes/:id/access", async (c) => {
   try {
     const { user, workspaceId } = await requireSuperAdmin(c);
     const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
     if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
     const body = await c.req.json().catch(() => ({}));
-    const requested = Array.isArray(body.access)
-      ? (body.access as { userId?: unknown; accessLevel?: unknown }[])
-      : [];
-    const seen = new Set<string>();
-    const rows = requested
+    const userEntries: AccessEntry[] = Array.isArray(body.users)
+      ? body.users
+      : Array.isArray(body.access)
+        ? body.access
+        : [];
+    const teamEntries: AccessEntry[] = Array.isArray(body.teams) ? body.teams : [];
+
+    const seenUsers = new Set<string>();
+    const userRows = userEntries
       .map((entry) => ({
         userId: String(entry.userId ?? ""),
         accessLevel: normalizeMailboxAccessLevel(entry.accessLevel),
+        expiresAt: expiryValue(entry.expiresAt),
+        muteNotifications: Boolean(entry.muteNotifications),
       }))
       .filter((entry) => {
-        if (!entry.userId || seen.has(entry.userId)) return false;
-        seen.add(entry.userId);
+        if (!entry.userId || seenUsers.has(entry.userId)) return false;
+        seenUsers.add(entry.userId);
         return true;
       });
-    const validUsers = await prisma.user.findMany({
-      where: { id: { in: rows.map((row) => row.userId) }, role: { not: "super_admin" }, disabledAt: null },
-      select: { id: true },
-    });
-    const validIds = new Set(validUsers.map((user) => user.id));
-    if (rows.some((row) => !validIds.has(row.userId))) {
+    const seenTeams = new Set<string>();
+    const teamRows = teamEntries
+      .map((entry) => ({
+        teamId: String(entry.teamId ?? ""),
+        accessLevel: normalizeMailboxAccessLevel(entry.accessLevel),
+        expiresAt: expiryValue(entry.expiresAt),
+      }))
+      .filter((entry) => {
+        if (!entry.teamId || seenTeams.has(entry.teamId)) return false;
+        seenTeams.add(entry.teamId);
+        return true;
+      });
+
+    const [validUsers, validTeams] = await Promise.all([
+      prisma.user.findMany({
+        where: { id: { in: userRows.map((row) => row.userId) }, role: { not: "super_admin" }, disabledAt: null },
+        select: { id: true },
+      }),
+      prisma.team.findMany({ where: { id: { in: teamRows.map((row) => row.teamId) } }, select: { id: true } }),
+    ]);
+    const validUserIds = new Set(validUsers.map((entry) => entry.id));
+    const validTeamIds = new Set(validTeams.map((entry) => entry.id));
+    if (userRows.some((row) => !validUserIds.has(row.userId))) {
       return jsonError(c, 400, "One or more selected users are not active workspace members.");
     }
+    if (teamRows.some((row) => !validTeamIds.has(row.teamId))) {
+      return jsonError(c, 400, "One or more selected teams could not be found.");
+    }
+
     await prisma.$transaction(async (tx) => {
       await tx.mailboxAccess.deleteMany({ where: { mailboxId: mailbox.id } });
-      if (rows.length) {
+      await tx.mailboxTeamAccess.deleteMany({ where: { mailboxId: mailbox.id } });
+      if (userRows.length) {
         await tx.mailboxAccess.createMany({
-          data: rows.map((row) => ({
+          data: userRows.map((row) => ({
             workspaceId,
             mailboxId: mailbox.id,
             userId: row.userId,
             accessLevel: row.accessLevel,
             grantedById: user.id,
+            expiresAt: row.expiresAt,
+            muteNotifications: row.muteNotifications,
+          })),
+        });
+      }
+      if (teamRows.length) {
+        await tx.mailboxTeamAccess.createMany({
+          data: teamRows.map((row) => ({
+            workspaceId,
+            mailboxId: mailbox.id,
+            teamId: row.teamId,
+            accessLevel: row.accessLevel,
+            grantedById: user.id,
+            expiresAt: row.expiresAt,
           })),
         });
       }
     });
     await audit(user.id, "mailbox.access_updated", "mailbox", mailbox.id, `Updated access for ${mailbox.email}`, {
-      users: rows.map((row) => ({ userId: row.userId, accessLevel: row.accessLevel })),
+      users: userRows.map((row) => ({ userId: row.userId, accessLevel: row.accessLevel, expiresAt: row.expiresAt })),
+      teams: teamRows.map((row) => ({ teamId: row.teamId, accessLevel: row.accessLevel, expiresAt: row.expiresAt })),
     });
-    return c.json({ ok: true, count: rows.length });
+    return c.json({ ok: true, count: userRows.length + teamRows.length });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.get("/mailboxes/:id/access/history", async (c) => {
+  try {
+    await requireSuperAdmin(c);
+    const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
+    if (!mailbox) return jsonError(c, 404, "That mailbox could not be found.");
+    const rows = await prisma.auditLog.findMany({
+      where: { entityType: "mailbox", entityId: mailbox.id, action: { startsWith: "mailbox.access" } },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+      select: { id: true, action: true, summary: true, metadata: true, createdAt: true, actorId: true },
+    });
+    return c.json({ history: rows });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.get("/mailboxes/suppressions", async (c) => {
+  try {
+    await requireSuperAdmin(c);
+    const rows = await prisma.emailSuppression.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 500,
+    });
+    return c.json({ suppressions: rows });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.delete("/mailboxes/suppressions/:id", async (c) => {
+  try {
+    const { user } = await requireSuperAdmin(c);
+    const row = await prisma.emailSuppression.findUnique({ where: { id: c.req.param("id") } });
+    if (!row) return jsonError(c, 404, "That suppression could not be found.");
+    await removeSuppression(row.workspaceId, row.email);
+    await audit(user.id, "mailbox.suppression_removed", "suppression", row.id, `Removed suppression for ${row.email}`);
+    return c.json({ ok: true });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+mailboxes.get("/mailboxes/attachments/:id/link", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const attachment = await prisma.mailboxAttachment.findUnique({
+      where: { id: c.req.param("id") },
+      include: { message: { select: { conversation: { select: { mailboxId: true } } } } },
+    });
+    if (!attachment) return jsonError(c, 404, "That attachment could not be found.");
+    const mailboxId = attachment.message.conversation.mailboxId;
+    if (mailboxId) await requireMailboxAccess(user, mailboxId, "view");
+    if (attachment.scanStatus === "quarantined") {
+      return jsonError(c, 403, "This attachment is quarantined by the attachment policy.");
+    }
+    const token = attachmentDownloadToken(attachment.id, user.id);
+    return c.json({
+      url: `/api/mailboxes/attachments/${attachment.id}?token=${encodeURIComponent(token)}`,
+      expiresInSeconds: 300,
+      scanStatus: attachment.scanStatus,
+    });
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -318,11 +839,24 @@ mailboxes.get("/mailboxes/attachments/:id", async (c) => {
     if (!attachment) return jsonError(c, 404, "That attachment could not be found.");
     const mailboxId = attachment.message.conversation.mailboxId;
     if (mailboxId) await requireMailboxAccess(user, mailboxId, "view");
+    if (attachment.scanStatus === "quarantined") {
+      return jsonError(c, 403, "This attachment is quarantined by the attachment policy.");
+    }
+    const token = c.req.query("token");
+    if (token) {
+      try {
+        verifyAttachmentDownloadToken(token, attachment.id, user.id);
+      } catch (error) {
+        return jsonError(c, 403, error instanceof Error ? error.message : "This attachment link is invalid.");
+      }
+    }
+    const bytes = await readAttachmentBytes(attachment);
     const filename = attachment.filename.replace(/["\\\r\n]/g, "_");
-    return new Response(attachment.content, {
+    return new Response(bytes, {
       headers: {
         "Content-Type": attachment.contentType,
         "Content-Disposition": `attachment; filename="${filename}"`,
+        "Content-Length": String(bytes.length),
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
       },

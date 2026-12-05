@@ -28,7 +28,8 @@
     "db:deploy": "bun scripts/deploy-sqlite.ts",
     "db:deploy:postgres": "bun scripts/sync-postgres-schema.ts && bun scripts/prisma-cli.ts migrate deploy --schema backend/prisma/postgresql/schema.prisma",
     "db:smoke:postgres": "bun scripts/postgres-smoke.ts",
-    "db:restore": "bun scripts/restore-db.ts"
+    "db:restore": "bun scripts/restore-db.ts",
+    "mailbox:rotate-keys": "bun scripts/rotate-mailbox-keys.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "6.3.1",

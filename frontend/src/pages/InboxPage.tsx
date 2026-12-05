@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  GitMerge,
   Handshake,
   Inbox,
   Italic,
@@ -34,10 +35,10 @@ import {
   LoadingState,
   Modal,
   Select,
-  TextArea,
   TextInput,
   statusTone,
 } from "../components/ui";
+import EmailHtml from "../components/email/EmailHtml";
 import { api, qs } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi, useLocalStorage, useTitle } from "../lib/hooks";
@@ -64,9 +65,20 @@ const CHANNELS = [
 
 type ConversationRow = Conversation & {
   assignee?: OwnerRef | null;
+  legalHold?: boolean;
 };
 
 /** Renders the plain-text reply formatting (bold and italic markers) safely. */
+function parseAddresses(value?: string | null): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) ? parsed.map((entry) => String(entry)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
 function messageHtml(body: string): string {
   return body
     .replace(/&/g, "&amp;")
@@ -113,10 +125,22 @@ export default function InboxPage() {
   const [replyKind, setReplyKind] = useState<"email" | "comment">("email");
   const [reply, setReply] = useState("");
   const [sending, setSending] = useState(false);
+  const [replyHtml, setReplyHtml] = useState(false);
+  const [replyFiles, setReplyFiles] = useState<{ id: string; filename: string; size: number }[]>([]);
+  const [replyFrom, setReplyFrom] = useState("");
+  const [replyCc, setReplyCc] = useState("");
+  const [replyBcc, setReplyBcc] = useState("");
+  const [showCcBcc, setShowCcBcc] = useState(false);
+  const [plainTextMessages, setPlainTextMessages] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const [availability, setAvailability] = useLocalStorage<"available" | "away">("moonlight.inbox.availability", "available");
   const [ticketOpen, setTicketOpen] = useState(false);
   const [ticketForm, setTicketForm] = useState({ name: "", priority: "Medium", category: "General inquiry" });
   const [ticketSaving, setTicketSaving] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeTargetId, setMergeTargetId] = useState("");
+  const [merging, setMerging] = useState(false);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
 
   const availableMailboxes = useApi<{ mailboxes: MailboxOption[] }>("/mailboxes/available");
@@ -125,6 +149,11 @@ export default function InboxPage() {
   );
   const detail = useApi<ConversationDetail>(selectedId ? `/conversations/${selectedId}` : null);
   const templates = useApi<{ templates: EmailTemplate[] }>("/templates");
+  const mergeOptions = useApi<ConversationListResponse>(
+    mergeOpen && detail.data?.conversation.mailbox
+      ? `/conversations?mailboxId=${detail.data.conversation.mailbox.id}&sort=recent`
+      : null,
+  );
 
   useEffect(() => {
     const requested = params.get("conversation");
@@ -199,13 +228,74 @@ export default function InboxPage() {
   const canReply = Boolean(conversation) && currentMailboxAccess !== "view";
   const canManageConversation = Boolean(conversation) && currentMailboxAccess === "manage";
 
+  const uploadFiles = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setUploading(true);
+    try {
+      for (const file of Array.from(files)) {
+        const form = new FormData();
+        form.append("file", file);
+        const response = await fetch("/api/outbox/attachments", {
+          method: "POST",
+          body: form,
+          credentials: "same-origin",
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          attachment?: { id: string; filename: string; size: number };
+          error?: string;
+        };
+        if (!response.ok || !payload.attachment) {
+          throw new Error(payload.error ?? "Could not attach that file.");
+        }
+        setReplyFiles((current) => [...current, payload.attachment as { id: string; filename: string; size: number }].slice(0, 10));
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not attach that file.");
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const openAttachment = async (attachmentId: string) => {
+    try {
+      const result = await api.get<{ url: string }>(`/mailboxes/attachments/${attachmentId}/link`);
+      window.location.href = result.url;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not open that attachment.");
+    }
+  };
+
+  const startReplyAll = () => {
+    setReplyKind("email");
+    const lastInbound = [...messages].reverse().find((message) => message.direction === "inbound");
+    const own = new Set(
+      [contact?.email, conversation?.mailbox?.email, currentUser?.email]
+        .filter(Boolean)
+        .map((value) => String(value).toLowerCase()),
+    );
+    const addresses = parseAddresses(lastInbound?.ccEmails);
+    const sender = lastInbound?.fromEmail?.toLowerCase();
+    if (sender && !own.has(sender)) addresses.push(sender);
+    setReplyCc([...new Set(addresses)].filter((address) => !own.has(address.toLowerCase())).join(", "));
+    setShowCcBcc(true);
+  };
+
   const sendReply = async () => {
     if (!selectedId || !reply.trim()) return;
     setSending(true);
     try {
       const result = await api.post<{ queued?: boolean; email?: unknown }>(
         `/conversations/${selectedId}/messages`,
-        { body: reply.trim(), kind: replyKind },
+        {
+          body: reply.trim(),
+          kind: replyKind,
+          ...(replyKind === "email" && replyHtml ? { htmlBody: reply.trim() } : {}),
+          ...(replyKind === "email" && replyCc.trim() ? { cc: replyCc } : {}),
+          ...(replyKind === "email" && replyBcc.trim() ? { bcc: replyBcc } : {}),
+          ...(replyFiles.length ? { attachmentIds: replyFiles.map((file) => file.id) } : {}),
+          ...(replyFrom ? { fromEmail: replyFrom } : {}),
+        },
       );
       toast.success(
         replyKind === "comment"
@@ -217,10 +307,43 @@ export default function InboxPage() {
             : "Reply logged to the timeline. No mailbox is configured.",
       );
       setReply("");
+      setReplyFiles([]);
+      setReplyHtml(false);
+      setReplyCc("");
+      setReplyBcc("");
       detail.reload();
       list.reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save the reply.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const saveDraft = async () => {
+    if (!selectedId || !reply.trim() || !conversation?.mailbox) return;
+    setSending(true);
+    try {
+      await api.post("/outbox", {
+        mailboxId: conversation.mailbox.id,
+        conversationId: selectedId,
+        toEmail: conversation.contact.email,
+        subject: /^re:/i.test(conversation.subject) ? conversation.subject : `Re: ${conversation.subject}`,
+        body: reply.trim(),
+        htmlBody: replyHtml ? reply.trim() : null,
+        ccEmails: replyCc.trim() || null,
+        bccEmails: replyBcc.trim() || null,
+        fromEmail: replyFrom || null,
+        attachmentIds: replyFiles.map((file) => file.id),
+        status: "draft",
+      });
+      toast.success("Draft saved in the Email outbox.");
+      setReply("");
+      setReplyFiles([]);
+      setReplyCc("");
+      setReplyBcc("");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save the draft.");
     } finally {
       setSending(false);
     }
@@ -278,6 +401,26 @@ export default function InboxPage() {
     });
     setReply((current) => (current ? `${current}\n\n${body}` : body));
     setReplyKind("email");
+  };
+
+  const mergeConversation = async () => {
+    if (!selectedId || !mergeTargetId) return;
+    setMerging(true);
+    try {
+      const result = await api.post<{ conversationId: string; mergedMessages: number }>(
+        `/conversations/${selectedId}/merge`,
+        { targetId: mergeTargetId },
+      );
+      toast.success(`Merged ${result.mergedMessages} message${result.mergedMessages === 1 ? "" : "s"}.`);
+      setMergeOpen(false);
+      setSelectedId(result.conversationId);
+      list.reload();
+      detail.reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not merge the conversation.");
+    } finally {
+      setMerging(false);
+    }
   };
 
   const createTicket = async () => {
@@ -549,6 +692,42 @@ export default function InboxPage() {
                     >
                       <Tags size={15} /> Create ticket
                     </button>
+                    <a
+                      className="menu-item"
+                      href={`/api/conversations/${conversation.id}/export`}
+                      download
+                      onClick={close}
+                    >
+                      <FileText size={15} /> Export conversation
+                    </a>
+                    {canManageConversation ? (
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          void patchConversation(
+                            { legalHold: !conversation.legalHold },
+                            conversation.legalHold ? "Legal hold released." : "Legal hold placed. Retention will keep this thread.",
+                          );
+                          close();
+                        }}
+                      >
+                        <Lock size={15} /> {conversation.legalHold ? "Release legal hold" : "Place legal hold"}
+                      </button>
+                    ) : null}
+                    {canManageConversation && conversation.mailbox ? (
+                      <button
+                        type="button"
+                        className="menu-item"
+                        onClick={() => {
+                          setMergeTargetId("");
+                          setMergeOpen(true);
+                          close();
+                        }}
+                      >
+                        <GitMerge size={15} /> Merge into another thread
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="menu-item"
@@ -583,10 +762,41 @@ export default function InboxPage() {
                         {message.authorName} · {formatDateTime(message.createdAt)}
                         {message.kind === "comment" ? " · Internal comment" : ""}
                       </div>
-                      <div
-                        className="message-body"
-                        dangerouslySetInnerHTML={{ __html: messageHtml(message.body) }}
-                      />
+                      {parseAddresses(message.ccEmails).length ? (
+                        <div className="tiny muted">Cc: {parseAddresses(message.ccEmails).join(", ")}</div>
+                      ) : null}
+                      {message.htmlBody && !plainTextMessages.includes(message.id) ? (
+                        <>
+                          <EmailHtml html={message.htmlBody} title={`Message from ${message.authorName}`} />
+                          <button
+                            type="button"
+                            className="tiny muted"
+                            style={{ alignSelf: "flex-start", border: 0, background: "transparent", cursor: "pointer", padding: 0 }}
+                            onClick={() => setPlainTextMessages((current) => [...current, message.id])}
+                          >
+                            View plain text
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <div
+                            className="message-body"
+                            dangerouslySetInnerHTML={{ __html: messageHtml(message.body) }}
+                          />
+                          {message.htmlBody ? (
+                            <button
+                              type="button"
+                              className="tiny muted"
+                              style={{ alignSelf: "flex-start", border: 0, background: "transparent", cursor: "pointer", padding: 0 }}
+                              onClick={() =>
+                                setPlainTextMessages((current) => current.filter((id) => id !== message.id))
+                              }
+                            >
+                              View HTML
+                            </button>
+                          ) : null}
+                        </>
+                      )}
                       {message.attachments?.length ? (
                         <div className="stack gap-4" style={{ marginTop: 6 }}>
                           {message.attachments.map((attachment) => (
@@ -595,6 +805,10 @@ export default function InboxPage() {
                               href={`/api/mailboxes/attachments/${attachment.id}`}
                               className="tiny"
                               style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+                              onClick={(event) => {
+                                event.preventDefault();
+                                void openAttachment(attachment.id);
+                              }}
                             >
                               <Paperclip size={12} /> {attachment.filename} ({Math.max(1, Math.round(attachment.size / 1024))} KB)
                             </a>
@@ -618,6 +832,9 @@ export default function InboxPage() {
                 <div className="inline" style={{ gap: 4 }}>
                   <Button size="sm" variant={replyKind === "email" ? "primary" : "ghost"} onClick={() => setReplyKind("email")}>
                     Email reply
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={startReplyAll} disabled={!contact}>
+                    Reply all
                   </Button>
                   <Button size="sm" variant={replyKind === "comment" ? "primary" : "ghost"} onClick={() => setReplyKind("comment")}>
                     Internal comment
@@ -673,8 +890,84 @@ export default function InboxPage() {
                       </option>
                     ))}
                   </Select>
+                  {replyKind === "email" ? (
+                    <>
+                      <IconButton label="Attach files" onClick={() => fileRef.current?.click()}>
+                        <Paperclip size={14} />
+                      </IconButton>
+                      <Button size="sm" variant="ghost" onClick={() => setShowCcBcc((current) => !current)}>
+                        Cc/Bcc
+                      </Button>
+                      <label className="tiny inline" style={{ gap: 4, cursor: "pointer" }} title="Write HTML instead of plain text">
+                        <input
+                          type="checkbox"
+                          className="checkbox"
+                          checked={replyHtml}
+                          onChange={(event) => setReplyHtml(event.target.checked)}
+                        />
+                        HTML
+                      </label>
+                      {(availableMailboxes.data?.mailboxes.length ?? 0) > 1 ? (
+                        <Select
+                          value={replyFrom || conversation?.mailbox?.email || ""}
+                          onChange={(event) => setReplyFrom(event.target.value)}
+                          style={{ width: 170, height: 30, fontSize: 12 }}
+                          aria-label="Send from mailbox"
+                        >
+                          {availableMailboxes.data?.mailboxes.map((mailbox) => (
+                            <option key={mailbox.id} value={mailbox.email}>
+                              From {mailbox.email}
+                            </option>
+                          ))}
+                        </Select>
+                      ) : null}
+                    </>
+                  ) : null}
                 </div>
               </div>
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(event) => void uploadFiles(event.target.files)}
+              />
+              {uploading ? <div className="tiny muted">Uploading attachment…</div> : null}
+              {replyFiles.length ? (
+                <div className="inline wrap" style={{ gap: 6 }}>
+                  {replyFiles.map((file) => (
+                    <Badge key={file.id} tone="outline">
+                      {file.filename} ({Math.max(1, Math.round(file.size / 1024))} KB)
+                      <button
+                        type="button"
+                        aria-label={`Remove ${file.filename}`}
+                        onClick={() => setReplyFiles((current) => current.filter((entry) => entry.id !== file.id))}
+                        style={{ border: 0, background: "transparent", cursor: "pointer", marginLeft: 4 }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+              {replyKind === "email" && showCcBcc ? (
+                <div className="inline wrap" style={{ gap: 6 }}>
+                  <TextInput
+                    value={replyCc}
+                    onChange={(event) => setReplyCc(event.target.value)}
+                    placeholder="Cc (comma separated)"
+                    aria-label="Cc recipients"
+                    style={{ flex: 1, minWidth: 180 }}
+                  />
+                  <TextInput
+                    value={replyBcc}
+                    onChange={(event) => setReplyBcc(event.target.value)}
+                    placeholder="Bcc (comma separated)"
+                    aria-label="Bcc recipients"
+                    style={{ flex: 1, minWidth: 180 }}
+                  />
+                </div>
+              ) : null}
               <textarea
                 ref={replyRef}
                 className="textarea"
@@ -694,16 +987,28 @@ export default function InboxPage() {
                       ? `Replies send through ${conversation.mailbox.email} (or queue for approval).`
                       : "No mailbox is configured; replies are logged to the timeline only."}
                 </span>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon={<Send size={14} />}
-                  loading={sending}
-                  disabled={!reply.trim() || !canReply}
-                  onClick={() => void sendReply()}
-                >
-                  {replyKind === "comment" ? "Save comment" : conversation?.mailbox ? "Send reply" : "Log reply"}
-                </Button>
+                <div className="inline" style={{ gap: 6 }}>
+                  {replyKind === "email" && conversation?.mailbox ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={!reply.trim() || !canReply || sending}
+                      onClick={() => void saveDraft()}
+                    >
+                      Save draft
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<Send size={14} />}
+                    loading={sending}
+                    disabled={!reply.trim() || !canReply}
+                    onClick={() => void sendReply()}
+                  >
+                    {replyKind === "comment" ? "Save comment" : conversation?.mailbox ? "Send reply" : "Log reply"}
+                  </Button>
+                </div>
               </div>
             </div>
           </div>
@@ -833,6 +1138,50 @@ export default function InboxPage() {
           )}
         </div>
       </aside>
+
+      <Modal
+        open={mergeOpen}
+        title="Merge conversation"
+        onClose={() => setMergeOpen(false)}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setMergeOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              loading={merging}
+              disabled={!mergeTargetId}
+              onClick={() => void mergeConversation()}
+            >
+              Merge
+            </Button>
+          </>
+        }
+      >
+        <div className="form-stack">
+          <p className="small muted">
+            Messages from “{conversation?.subject}” move into the target thread and this conversation is
+            removed. Both conversations must be in the same mailbox.
+          </p>
+          {mergeOptions.loading ? <LoadingState label="Loading conversations" /> : null}
+          <Field label="Merge into" required>
+            <Select value={mergeTargetId} onChange={(event) => setMergeTargetId(event.target.value)}>
+              <option value="">Choose a conversation</option>
+              {(mergeOptions.data?.conversations ?? [])
+                .filter((row) => row.id !== conversation?.id)
+                .map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.subject} — {fullName(row.contact)}
+                  </option>
+                ))}
+            </Select>
+          </Field>
+          {!mergeOptions.loading && !(mergeOptions.data?.conversations ?? []).some((row) => row.id !== conversation?.id) ? (
+            <div className="info-box">No other conversation exists in this mailbox yet.</div>
+          ) : null}
+        </div>
+      </Modal>
 
       <Modal
         open={ticketOpen}

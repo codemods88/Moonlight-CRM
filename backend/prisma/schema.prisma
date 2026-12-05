@@ -30,6 +30,9 @@ model Workspace {
   notifyTaskDue         Boolean @default(true)
   notifyInbox           Boolean @default(true)
   mailboxSendMode       String  @default("approval")
+  mailboxDefaultAccessLevel String @default("none")
+  mailboxRetentionDays  Int?
+  mailboxDlpRules       String?
   createdAt   DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -58,8 +61,14 @@ model Workspace {
   emailOutbox   EmailOutbox[]
   mailboxes     Mailbox[]
   mailboxAccess MailboxAccess[]
+  mailboxTeamAccess MailboxTeamAccess[]
+  mailboxFolders MailboxFolder[]
+  mailboxOAuthApps MailboxOAuthApp[]
   attachments   MailboxAttachment[]
+  outboxAttachments EmailOutboxAttachment[]
+  suppressions  EmailSuppression[]
   sequenceRuns  SequenceRun[]
+  realtimeEvents RealtimeEvent[]
 }
 
 model WorkspaceInvite {
@@ -93,6 +102,8 @@ model User {
   role          String    @default("member")
   jobTitle      String?
   teamId        String?
+  emailSignature String?
+
   lastActiveAt  DateTime?
   disabledAt    DateTime?
   isSeed        Boolean   @default(false)
@@ -203,6 +214,7 @@ model Team {
   leadId      String?
   lead        User?    @relation("TeamLead", fields: [leadId], references: [id], onDelete: SetNull)
   users       User[]
+  mailboxAccess MailboxTeamAccess[]
 
   @@unique([workspaceId, name])
   @@index([workspaceId])
@@ -635,6 +647,12 @@ model Conversation {
   externalThreadId String?
   unread        Boolean   @default(false)
   lastMessageAt DateTime
+  firstResponseAt DateTime?
+  lastInboundAt DateTime?
+  slaDueAt      DateTime?
+  slaBreachedAt DateTime?
+  slaNotifiedAt DateTime?
+  legalHold     Boolean   @default(false)
   isSeed        Boolean   @default(false)
   seedKey       String?   @unique
   seedDate      DateTime?
@@ -671,9 +689,15 @@ model Message {
   subject        String?
   fromEmail      String?
   toEmail        String?
+  ccEmails       String?
+  bccEmails      String?
   htmlBody       String?
   externalId     String?
   status         String   @default("sent")
+  seenAt         DateTime?
+  imapUid        Int?
+  imapFolder     String?
+  legalHold      Boolean  @default(false)
   isSeed         Boolean  @default(false)
   seedKey        String?  @unique
   seedDate       DateTime?
@@ -946,6 +970,28 @@ model Mailbox {
   imapPort           Int       @default(993)
   imapSecure         Boolean   @default(true)
   folder             String    @default("INBOX")
+  authType           String    @default("password")
+  signature          String?
+  aliases            String?
+  sentFolder         String    @default("Sent")
+  draftsFolder       String    @default("Drafts")
+  syncSent           Boolean   @default(true)
+  syncDrafts         Boolean   @default(true)
+  syncReadState      Boolean   @default(true)
+  maxPerHour         Int?
+  maxPerDay          Int?
+  routingStrategy    String    @default("none")
+  routingTeamId      String?
+  roundRobinCursor   Int       @default(0)
+  slaFirstResponseMinutes Int?
+  slaNextResponseMinutes  Int?
+  deliverabilityReport   String?
+  deliverabilityCheckedAt DateTime?
+  oauthProvider      String?
+  oauthRefreshCiphertext String?
+  oauthAccessCiphertext  String?
+  oauthExpiresAt     DateTime?
+  oauthScope         String?
   enabled            Boolean   @default(true)
   isDefault          Boolean   @default(false)
   syncEnabled        Boolean   @default(true)
@@ -962,6 +1008,8 @@ model Mailbox {
   conversations Conversation[]
   emailOutbox   EmailOutbox[]
   access        MailboxAccess[]
+  teamAccess    MailboxTeamAccess[]
+  folders       MailboxFolder[]
 
   @@unique([workspaceId, email])
   @@index([workspaceId, isDefault])
@@ -974,6 +1022,8 @@ model MailboxAccess {
   userId      String
   accessLevel String   @default("view")
   grantedById String?
+  expiresAt   DateTime?
+  muteNotifications Boolean @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -995,6 +1045,11 @@ model MailboxAttachment {
   contentType String
   size        Int
   content     Bytes
+  storageKey  String?
+  sha256      String?
+  scanStatus  String   @default("clean")
+  scanDetail  String?
+  quarantinedAt DateTime?
   createdAt   DateTime @default(now())
 
   @@index([messageId])
@@ -1009,8 +1064,13 @@ model EmailOutbox {
   mailbox        Mailbox?  @relation(fields: [mailboxId], references: [id], onDelete: SetNull)
   conversationId String?
   toEmail        String
+  ccEmails       String?
+  bccEmails      String?
   subject        String
   body           String
+  htmlBody       String?
+  fromEmail      String?
+  blockedReason  String?
   status         String    @default("queued")
   kind           String    @default("sequence")
   sequenceId     String?
@@ -1028,12 +1088,132 @@ model EmailOutbox {
   sentAt         DateTime?
   createdAt      DateTime  @default(now())
 
+  attachments EmailOutboxAttachment[]
+
   @@index([workspaceId, status])
   @@index([contactId])
   @@index([mailboxId])
   @@index([conversationId])
   @@index([status, nextAttemptAt])
   @@index([status, lastAttemptAt])
+}
+
+model MailboxTeamAccess {
+  id          String    @id @default(cuid())
+  workspaceId String
+  mailboxId   String
+  teamId      String
+  accessLevel String    @default("view")
+  grantedById String?
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  mailbox   Mailbox   @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  team      Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, teamId])
+  @@index([workspaceId, teamId])
+}
+
+model MailboxFolder {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  mailboxId     String
+  name          String
+  kind          String    @default("custom")
+  uidValidity   String?
+  lastUid       Int       @default(0)
+  lastSyncAt    DateTime?
+  lastSyncError String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  mailbox   Mailbox   @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, name])
+  @@index([workspaceId])
+}
+
+model MailboxOAuthApp {
+  id                     String   @id @default(cuid())
+  workspaceId            String
+  provider               String
+  clientId               String
+  clientSecretCiphertext String
+  tenantId               String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, provider])
+}
+
+model EmailOutboxAttachment {
+  id          String   @id @default(cuid())
+  workspaceId String
+  outboxId    String?
+  outbox      EmailOutbox? @relation(fields: [outboxId], references: [id], onDelete: Cascade)
+  filename    String
+  contentType String
+  size        Int
+  content     Bytes
+  storageKey  String?
+  sha256      String?
+  scanStatus  String   @default("clean")
+  scanDetail  String?
+  createdAt   DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([outboxId])
+}
+
+model EmailSuppression {
+  id          String   @id @default(cuid())
+  workspaceId String
+  email       String
+  reason      String   @default("manual")
+  /** all = hard block (bounces); marketing = sequences only */
+  scope       String   @default("all")
+  detail      String?
+  source      String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, email])
+  @@index([workspaceId, reason])
+}
+
+model JobLease {
+  name      String   @id
+  ownerId   String
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+
+  @@index([expiresAt])
+}
+
+model RealtimeEvent {
+  id          String   @id @default(cuid())
+  workspaceId String
+  event       String
+  payload     String
+  targetUserId String?
+  mailboxId   String?
+  createdAt   DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([workspaceId, createdAt])
 }
 
 model SequenceRun {

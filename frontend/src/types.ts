@@ -221,6 +221,14 @@ export type Conversation = {
   previewDirection: string;
 };
 
+export type ConversationLifecycle = {
+  legalHold?: boolean;
+  firstResponseAt?: string | null;
+  lastInboundAt?: string | null;
+  slaDueAt?: string | null;
+  slaBreachedAt?: string | null;
+};
+
 export type MessageAttachment = {
   id: string;
   filename: string;
@@ -238,6 +246,9 @@ export type Message = {
   subject?: string | null;
   fromEmail?: string | null;
   toEmail?: string | null;
+  ccEmails?: string | null;
+  bccEmails?: string | null;
+  htmlBody?: string | null;
   status?: string;
   attachments?: MessageAttachment[];
   createdAt: string;

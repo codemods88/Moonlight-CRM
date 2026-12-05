@@ -1,12 +1,21 @@
 import { Hono } from "hono";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, HttpError, jsonError, requireUser } from "../lib/http";
 import { queueEmail } from "../services/emailOutbox";
 import { sendOutboxEmail } from "../services/mailboxSender";
 import { mailboxIdsForLevel, requireMailboxAccess, resolveSendableMailbox } from "../lib/mailboxAccess";
-import { emailAddress, requiredString } from "../lib/validate";
+import { emailAddress, emailList, optionalString, requiredString } from "../lib/validate";
+import {
+  MAX_OUTBOUND_ATTACHMENT_BYTES,
+  MAX_OUTBOUND_ATTACHMENTS,
+  inspectAttachment,
+  storeAttachmentBytes,
+} from "../services/attachmentStore";
 
 const outbox = new Hono();
+
+const OUTBOX_STATUSES = ["queued", "sending", "sent", "failed", "discarded", "blocked", "draft"];
 
 outbox.get("/outbox", async (c) => {
   try {
@@ -18,12 +27,15 @@ outbox.get("/outbox", async (c) => {
       : {};
     const rows = await prisma.emailOutbox.findMany({
       where: { ...scope, ...(status ? { status } : {}) },
-      include: { mailbox: { select: { id: true, name: true, email: true } } },
+      include: {
+        mailbox: { select: { id: true, name: true, email: true } },
+        attachments: { select: { id: true, filename: true, contentType: true, size: true } },
+      },
       orderBy: { createdAt: "desc" },
       take: 200,
     });
     const counts = await Promise.all(
-      ["queued", "sending", "sent", "failed", "discarded"].map(async (key) => [
+      OUTBOX_STATUSES.map(async (key) => [
         key,
         await prisma.emailOutbox.count({ where: { ...scope, status: key } }),
       ] as const),
@@ -33,6 +45,63 @@ outbox.get("/outbox", async (c) => {
     return handleRouteError(c, error);
   }
 });
+
+outbox.post("/outbox/attachments", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const body = await c.req.parseBody();
+    const file = Object.values(body).find((value): value is File => value instanceof File);
+    if (!file) return jsonError(c, 400, "Choose a file to attach.");
+    if (file.size > MAX_OUTBOUND_ATTACHMENT_BYTES) {
+      return jsonError(c, 400, "Attachments must be 10 MB or smaller.");
+    }
+    const pending = await prisma.emailOutboxAttachment.count({
+      where: { workspaceId: user.workspaceId as string, outboxId: null, createdAt: { gte: new Date(Date.now() - 86_400_000) } },
+    });
+    if (pending >= MAX_OUTBOUND_ATTACHMENTS * 5) {
+      return jsonError(c, 429, "Too many unattached uploads. Send or remove the ones you have.");
+    }
+    const filename = file.name.slice(0, 200) || "attachment";
+    const contentType = (file.type || "application/octet-stream").slice(0, 120);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const inspection = inspectAttachment(filename, contentType, bytes);
+    if (inspection.status === "quarantined") {
+      return jsonError(c, 400, inspection.detail ?? "That file type is not allowed.");
+    }
+    const stored = await storeAttachmentBytes(bytes);
+    const row = await prisma.emailOutboxAttachment.create({
+      data: {
+        workspaceId: user.workspaceId as string,
+        filename,
+        contentType,
+        size: bytes.length,
+        content: stored.content,
+        storageKey: stored.storageKey,
+        sha256: stored.sha256,
+        scanStatus: inspection.status,
+        scanDetail: inspection.detail,
+      },
+    });
+    return c.json(
+      { attachment: { id: row.id, filename: row.filename, contentType: row.contentType, size: row.size } },
+      201,
+    );
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+function htmlValue(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  const html = String(value);
+  if (html.length > 100_000) throw new HttpError(400, "That HTML message is too large.");
+  return html;
+}
+
+function attachmentIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((entry) => String(entry)).filter(Boolean))].slice(0, MAX_OUTBOUND_ATTACHMENTS);
+}
 
 outbox.post("/outbox", async (c) => {
   try {
@@ -47,16 +116,31 @@ outbox.post("/outbox", async (c) => {
     if (!mailbox && user.role !== "super_admin") {
       return jsonError(c, 403, "No mailbox is assigned to you. Ask a Super Admin for access.");
     }
+    const draft = body.status === "draft";
+    const toEmail = body.toEmail ? emailAddress(body.toEmail) : draft ? "" : emailAddress(body.toEmail);
+    const ccEmails = emailList(body.ccEmails ?? body.cc, "CC").filter((entry) => entry !== toEmail);
+    const bccEmails = emailList(body.bccEmails ?? body.bcc, "BCC").filter(
+      (entry) => entry !== toEmail && !ccEmails.includes(entry),
+    );
     const email = await queueEmail({
-      toEmail: emailAddress(body.toEmail),
+      toEmail,
+      ccEmails,
+      bccEmails,
       mailboxId: mailbox?.id ?? null,
-      subject: requiredString(body.subject, "Subject", 200),
-      body: requiredString(body.body, "Message", 10000),
-      kind: "manual",
+      subject: requiredString(body.subject ?? (draft ? "(No subject)" : ""), "Subject", 200),
+      body: String(body.body ?? "").slice(0, 10000) || (draft ? "" : requiredString(body.body, "Message", 10000)),
+      htmlBody: htmlValue(body.htmlBody),
+      fromEmail: optionalString(body.fromEmail, "From address", 200),
+      status: draft ? "draft" : "queued",
+      kind: draft ? "draft" : "manual",
       contactId: body.contactId ? String(body.contactId) : null,
       createdById: user.id,
+      attachmentIds: attachmentIds(body.attachmentIds),
       dedupeKey: idempotencyKey ? `manual-outbox:${user.id}:${idempotencyKey}` : null,
     });
+    if (email.status === "blocked") {
+      return jsonError(c, 400, email.blockedReason ?? "That message was blocked before sending.");
+    }
     return c.json({ email }, 201);
   } catch (error) {
     return handleRouteError(c, error);
@@ -68,7 +152,7 @@ outbox.post("/outbox/:id/send", async (c) => {
     const { user } = await requireUser(c);
     const existing = await prisma.emailOutbox.findUnique({
       where: { id: c.req.param("id") },
-      select: { id: true, mailboxId: true, status: true },
+      select: { id: true, mailboxId: true, status: true, createdById: true },
     });
     if (!existing) return jsonError(c, 404, "That queued email could not be found.");
     if (existing.mailboxId) {
@@ -76,8 +160,28 @@ outbox.post("/outbox/:id/send", async (c) => {
     } else if (user.role !== "super_admin" && user.role !== "admin") {
       return jsonError(c, 403, "You do not have permission to send that email.");
     }
+    if (existing.status === "draft" && existing.createdById && existing.createdById !== user.id) {
+      const level = existing.mailboxId
+        ? await requireMailboxAccess(user, existing.mailboxId, "manage")
+        : "manage";
+      if (level !== "manage") return jsonError(c, 403, "Only the author or a mailbox manager can send this draft.");
+    }
+    if (existing.status === "draft") {
+      await prisma.emailOutbox.update({ where: { id: existing.id }, data: { status: "queued" } });
+    }
+    // A blocked row can be retried after the cause is fixed; sendOutboxEmail
+    // re-runs suppression, DLP and attachment checks before claiming it.
+    if (existing.status === "blocked") {
+      await prisma.emailOutbox.update({
+        where: { id: existing.id },
+        data: { status: "queued", blockedReason: null, failureType: null, error: null, nextAttemptAt: null },
+      });
+    }
     const email = await sendOutboxEmail(existing.id);
     if (!email) return jsonError(c, 404, "That queued email could not be found.");
+    if (email.status === "failed" && email.error) {
+      return jsonError(c, email.failureType === "retryable" ? 429 : 400, email.blockedReason ?? email.error);
+    }
     return c.json({ email });
   } catch (error) {
     if (error instanceof HttpError) return handleRouteError(c, error);
@@ -91,19 +195,49 @@ outbox.patch("/outbox/:id", async (c) => {
     const { user } = await requireUser(c);
     const existing = await prisma.emailOutbox.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That queued email could not be found.");
+    const editable = existing.status === "draft" && existing.createdById === user.id;
     if (existing.mailboxId) {
-      await requireMailboxAccess(user, existing.mailboxId, "manage");
-    } else if (user.role !== "super_admin" && user.role !== "admin") {
+      await requireMailboxAccess(user, existing.mailboxId, editable ? "reply" : "manage");
+    } else if (!editable && user.role !== "super_admin" && user.role !== "admin") {
       return jsonError(c, 403, "You do not have permission to update that email.");
     }
     const body = await c.req.json().catch(() => ({}));
-    const status = String(body.status ?? "");
-    if (!["queued", "sent", "discarded", "failed"].includes(status)) {
-      return jsonError(c, 400, "Choose a valid outbox status.");
+    const data: Prisma.EmailOutboxUpdateInput = {};
+    if (body.subject !== undefined) data.subject = requiredString(body.subject, "Subject", 200);
+    if (body.body !== undefined) data.body = requiredString(body.body, "Message", 10000);
+    if (body.htmlBody !== undefined) data.htmlBody = htmlValue(body.htmlBody);
+    if (body.toEmail !== undefined) data.toEmail = emailAddress(body.toEmail);
+    if (body.fromEmail !== undefined) data.fromEmail = optionalString(body.fromEmail, "From address", 200);
+    if (body.status !== undefined) {
+      const status = String(body.status);
+      if (!["queued", "sent", "discarded", "failed", "draft", "blocked"].includes(status)) {
+        return jsonError(c, 400, "Choose a valid outbox status.");
+      }
+      if (existing.status === "sent" && status !== "sent") {
+        return jsonError(c, 400, "A sent email cannot be moved back to the queue.");
+      }
+      data.status = status;
+      data.sentAt = status === "sent" ? new Date() : null;
+      if (status === "queued") {
+        data.failureType = null;
+        data.nextAttemptAt = null;
+        data.error = null;
+        data.blockedReason = null;
+      }
+    }
+    if (body.attachmentIds !== undefined) {
+      await prisma.emailOutboxAttachment.updateMany({
+        where: { id: { in: attachmentIds(body.attachmentIds) }, workspaceId: existing.workspaceId, outboxId: null },
+        data: { outboxId: existing.id },
+      });
+    }
+    if (!Object.keys(data).length && body.attachmentIds === undefined) {
+      return jsonError(c, 400, "Nothing to update.");
     }
     const email = await prisma.emailOutbox.update({
       where: { id: existing.id },
-      data: { status, sentAt: status === "sent" ? new Date() : null },
+      data,
+      include: { attachments: { select: { id: true, filename: true, contentType: true, size: true } } },
     });
     return c.json({ email });
   } catch (error) {

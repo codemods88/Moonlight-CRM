@@ -1,10 +1,20 @@
 import { useState } from "react";
-import { Mail, Plus, RefreshCw, Send, Trash2, Users } from "lucide-react";
+import { Mail, Plus, RefreshCw, Send, ShieldCheck, Trash2, Users } from "lucide-react";
 import { Badge, Button, ConfirmDialog, ErrorState, Field, LoadingState, Modal, Select, TextInput } from "../ui";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { useToast } from "../../lib/toast";
 import { formatDateTime } from "../../lib/format";
+
+type MailboxAccessLevel = "view" | "reply" | "manage";
+
+type AccessHistoryRow = {
+  id: string;
+  action: string;
+  summary: string;
+  actorId: string | null;
+  createdAt: string;
+};
 
 type Mailbox = {
   id: string;
@@ -13,6 +23,22 @@ type Mailbox = {
   fromName: string;
   replyTo: string | null;
   username: string;
+  authType: "password" | "oauth";
+  oauthProvider: string | null;
+  oauthConnected: boolean;
+  signature: string | null;
+  aliases: string[];
+  sentFolder: string;
+  draftsFolder: string;
+  syncSent: boolean;
+  syncDrafts: boolean;
+  syncReadState: boolean;
+  maxPerHour: number | null;
+  maxPerDay: number | null;
+  routingStrategy: "none" | "round_robin" | "team";
+  routingTeamId: string | null;
+  slaFirstResponseMinutes: number | null;
+  slaNextResponseMinutes: number | null;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -27,18 +53,47 @@ type Mailbox = {
   hasPassword: boolean;
   lastSyncAt: string | null;
   lastSyncError: string | null;
+  deliverabilityReport:
+    | { spf?: { ok: boolean; detail: string }; dmarc?: { ok: boolean; detail: string }; dkim?: { detail: string } }
+    | null;
+  deliverabilityCheckedAt: string | null;
   access: {
     userId: string;
     accessLevel: MailboxAccessLevel;
+    expiresAt: string | null;
+    muteNotifications: boolean;
     user: { id: string; name: string; email: string; role: string };
+  }[];
+  teamAccess: {
+    teamId: string;
+    accessLevel: MailboxAccessLevel;
+    expiresAt: string | null;
+    team: { id: string; name: string };
   }[];
   createdAt: string;
   updatedAt: string;
 };
 
-type MailboxAccessLevel = "view" | "reply" | "manage";
+type MailboxesResponse = {
+  mailboxes: Mailbox[];
+  sendMode: "approval" | "automatic";
+  defaultAccessLevel: "none" | MailboxAccessLevel;
+  retentionDays: number | null;
+  dlpRules: { label: string; pattern: string; action: "block" | "warn" }[];
+  teams: { id: string; name: string }[];
+  oauthProviders: { provider: string; label: string }[];
+  storage: "filesystem" | "database";
+};
 
-type MailboxesResponse = { mailboxes: Mailbox[]; sendMode: "approval" | "automatic" };
+type Health = {
+  id: string;
+  status: "healthy" | "attention" | "disabled";
+  staleSync: boolean;
+  conversations: number;
+  outbox: { queued: number; sending: number; failed: number; retryable: number; sentToday: number };
+  slaBreaches: number;
+  folders: { name: string; kind: string; lastSyncAt: string | null; lastSyncError: string | null }[];
+};
 
 type AccessUser = {
   id: string;
@@ -47,9 +102,26 @@ type AccessUser = {
   role: string;
   team: { id: string; name: string } | null;
   accessLevel: MailboxAccessLevel | null;
+  expiresAt: string | null;
+  muteNotifications: boolean;
 };
 
-type MailboxAccessResponse = { mailbox: { id: string; name: string; email: string }; users: AccessUser[] };
+type AccessTeam = { id: string; name: string; accessLevel: MailboxAccessLevel | null; expiresAt: string | null };
+
+type MailboxAccessResponse = {
+  mailbox: { id: string; name: string; email: string };
+  users: AccessUser[];
+  teams: AccessTeam[];
+};
+
+type Suppression = {
+  id: string;
+  email: string;
+  reason: string;
+  scope: string;
+  detail: string | null;
+  createdAt: string;
+};
 
 type MailboxForm = {
   name: string;
@@ -58,6 +130,21 @@ type MailboxForm = {
   replyTo: string;
   username: string;
   password: string;
+  authType: "password" | "oauth";
+  oauthProvider: string;
+  signature: string;
+  aliases: string;
+  sentFolder: string;
+  draftsFolder: string;
+  syncSent: boolean;
+  syncDrafts: boolean;
+  syncReadState: boolean;
+  maxPerHour: string;
+  maxPerDay: string;
+  routingStrategy: "none" | "round_robin" | "team";
+  routingTeamId: string;
+  slaFirstResponseMinutes: string;
+  slaNextResponseMinutes: string;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -78,6 +165,21 @@ const EMPTY_FORM: MailboxForm = {
   replyTo: "",
   username: "",
   password: "",
+  authType: "password",
+  oauthProvider: "google",
+  signature: "",
+  aliases: "",
+  sentFolder: "Sent",
+  draftsFolder: "Drafts",
+  syncSent: true,
+  syncDrafts: true,
+  syncReadState: true,
+  maxPerHour: "",
+  maxPerDay: "",
+  routingStrategy: "none",
+  routingTeamId: "",
+  slaFirstResponseMinutes: "",
+  slaNextResponseMinutes: "",
   smtpHost: "",
   smtpPort: 587,
   smtpSecure: false,
@@ -99,6 +201,21 @@ function formFor(mailbox: Mailbox): MailboxForm {
     replyTo: mailbox.replyTo ?? "",
     username: mailbox.username,
     password: "",
+    authType: mailbox.authType,
+    oauthProvider: mailbox.oauthProvider ?? "google",
+    signature: mailbox.signature ?? "",
+    aliases: mailbox.aliases.join(", "),
+    sentFolder: mailbox.sentFolder,
+    draftsFolder: mailbox.draftsFolder,
+    syncSent: mailbox.syncSent,
+    syncDrafts: mailbox.syncDrafts,
+    syncReadState: mailbox.syncReadState,
+    maxPerHour: mailbox.maxPerHour ? String(mailbox.maxPerHour) : "",
+    maxPerDay: mailbox.maxPerDay ? String(mailbox.maxPerDay) : "",
+    routingStrategy: mailbox.routingStrategy,
+    routingTeamId: mailbox.routingTeamId ?? "",
+    slaFirstResponseMinutes: mailbox.slaFirstResponseMinutes ? String(mailbox.slaFirstResponseMinutes) : "",
+    slaNextResponseMinutes: mailbox.slaNextResponseMinutes ? String(mailbox.slaNextResponseMinutes) : "",
     smtpHost: mailbox.smtpHost,
     smtpPort: mailbox.smtpPort,
     smtpSecure: mailbox.smtpSecure,
@@ -130,8 +247,30 @@ function CheckOption({
   );
 }
 
+function dlpToText(rules: { label: string; pattern: string; action: string }[]): string {
+  return rules.map((rule) => `${rule.label} | ${rule.pattern} | ${rule.action}`).join("\n");
+}
+
+function parseDlp(text: string) {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [label, pattern, action] = line.split("|").map((part) => part.trim());
+      return { label, pattern, action: action === "block" ? "block" : "warn" };
+    })
+    .filter((rule) => rule.label && rule.pattern);
+}
+
 export function MailboxesSection() {
   const mailboxData = useApi<MailboxesResponse>("/mailboxes");
+  const health = useApi<{ mailboxes: Health[] }>("/mailboxes/health");
+  const suppressions = useApi<{ suppressions: Suppression[] }>("/mailboxes/suppressions");
+  const oauth = useApi<{
+    providers: { provider: string; label: string; configured: boolean; clientId: string | null; tenantId: string | null }[];
+    redirectUri: string | null;
+  }>("/mailboxes/oauth");
   const toast = useToast();
   const [editing, setEditing] = useState<Mailbox | null>(null);
   const [form, setForm] = useState<MailboxForm>(EMPTY_FORM);
@@ -139,13 +278,28 @@ export function MailboxesSection() {
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Mailbox | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [accessTarget, setAccessTarget] = useState<Mailbox | null>(null);
   const [accessUsers, setAccessUsers] = useState<AccessUser[]>([]);
+  const [accessTeams, setAccessTeams] = useState<AccessTeam[]>([]);
   const [accessDraft, setAccessDraft] = useState<Record<string, MailboxAccessLevel | "none">>({});
+  const [accessExpiry, setAccessExpiry] = useState<Record<string, string>>({});
+  const [teamDraft, setTeamDraft] = useState<Record<string, MailboxAccessLevel | "none">>({});
+  const [teamExpiry, setTeamExpiry] = useState<Record<string, string>>({});
+  const [historyTarget, setHistoryTarget] = useState<Mailbox | null>(null);
+  const [historyRows, setHistoryRows] = useState<AccessHistoryRow[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [accessLoading, setAccessLoading] = useState(false);
   const [accessSaving, setAccessSaving] = useState(false);
+  const [defaultAccess, setDefaultAccess] = useState<string | null>(null);
+  const [retention, setRetention] = useState<string | null>(null);
+  const [dlpText, setDlpText] = useState<string | null>(null);
+  const [oauthApp, setOauthApp] = useState({ provider: "google", clientId: "", clientSecret: "", tenantId: "" });
+  const [oauthSaving, setOauthSaving] = useState(false);
+
+  const healthById = new Map((health.data?.mailboxes ?? []).map((row) => [row.id, row]));
 
   const update = <K extends keyof MailboxForm>(key: K, value: MailboxForm[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -164,18 +318,29 @@ export function MailboxesSection() {
   };
 
   const save = async () => {
-    if (!editing && !form.password) {
+    if (!editing && form.authType === "password" && !form.password) {
       toast.error("Enter the mailbox password.");
       return;
     }
     setSaving(true);
     try {
-      const payload = { ...form, replyTo: form.replyTo || null, password: form.password || undefined };
+      const payload = {
+        ...form,
+        replyTo: form.replyTo || null,
+        password: form.password || undefined,
+        routingTeamId: form.routingTeamId || null,
+        aliases: form.aliases || null,
+        maxPerHour: form.maxPerHour || null,
+        maxPerDay: form.maxPerDay || null,
+        slaFirstResponseMinutes: form.slaFirstResponseMinutes || null,
+        slaNextResponseMinutes: form.slaNextResponseMinutes || null,
+      };
       if (editing) await api.patch(`/mailboxes/${editing.id}`, payload);
       else await api.post("/mailboxes", payload);
       toast.success(editing ? "Mailbox updated. Test it after saving." : "Mailbox added. Test the connection next.");
       setOpen(false);
       mailboxData.reload();
+      health.reload();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save the mailbox.");
     } finally {
@@ -202,6 +367,7 @@ export function MailboxesSection() {
       const result = await api.post<{ imported: number; skipped: number; errors: number }>(`/mailboxes/${mailbox.id}/sync`, {});
       toast.success(`Sync complete: ${result.imported} imported, ${result.skipped} skipped.`);
       mailboxData.reload();
+      health.reload();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not sync the mailbox.");
     } finally {
@@ -209,19 +375,91 @@ export function MailboxesSection() {
     }
   };
 
+  const checkDeliverability = async (mailbox: Mailbox) => {
+    setCheckingId(mailbox.id);
+    try {
+      await api.post(`/mailboxes/${mailbox.id}/deliverability`, {});
+      toast.success("Deliverability check complete.");
+      mailboxData.reload();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not check deliverability.");
+    } finally {
+      setCheckingId(null);
+    }
+  };
+
+  const connectOAuth = async (mailbox: Mailbox) => {
+    try {
+      const provider = mailbox.oauthProvider ?? form.oauthProvider ?? "google";
+      const result = await api.get<{ url: string }>(`/mailboxes/${mailbox.id}/oauth/start?provider=${provider}`);
+      window.location.href = result.url;
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not start the mailbox sign-in.");
+    }
+  };
+
+  const disconnectOAuth = async (mailbox: Mailbox) => {
+    try {
+      await api.post(`/mailboxes/${mailbox.id}/oauth/disconnect`, {});
+      toast.success("OAuth disconnected. Add a password before sending.");
+      mailboxData.reload();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not disconnect OAuth.");
+    }
+  };
+
+  const saveOauthApp = async () => {
+    setOauthSaving(true);
+    try {
+      await api.put(`/mailboxes/oauth/${oauthApp.provider}`, {
+        clientId: oauthApp.clientId,
+        clientSecret: oauthApp.clientSecret || undefined,
+        tenantId: oauthApp.tenantId || null,
+      });
+      toast.success(`${oauthApp.provider === "google" ? "Google" : "Microsoft"} OAuth app saved.`);
+      setOauthApp({ ...oauthApp, clientSecret: "" });
+      oauth.reload();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save the OAuth app.");
+    } finally {
+      setOauthSaving(false);
+    }
+  };
+
   const openAccess = async (mailbox: Mailbox) => {
     setAccessTarget(mailbox);
     setAccessLoading(true);
     setAccessUsers([]);
+    setAccessTeams([]);
     setAccessDraft({});
+    setTeamDraft({});
+    setAccessExpiry({});
+    setTeamExpiry({});
     try {
       const result = await api.get<MailboxAccessResponse>(`/mailboxes/${mailbox.id}/access`);
       setAccessUsers(result.users);
+      setAccessTeams(result.teams);
       setAccessDraft(
         Object.fromEntries(result.users.map((user) => [user.id, user.accessLevel ?? "none"])) as Record<
           string,
           MailboxAccessLevel | "none"
         >,
+      );
+      setTeamDraft(
+        Object.fromEntries(result.teams.map((team) => [team.id, team.accessLevel ?? "none"])) as Record<
+          string,
+          MailboxAccessLevel | "none"
+        >,
+      );
+      setAccessExpiry(
+        Object.fromEntries(
+          result.users.filter((user) => user.expiresAt).map((user) => [user.id, user.expiresAt?.slice(0, 10) ?? ""]),
+        ),
+      );
+      setTeamExpiry(
+        Object.fromEntries(
+          result.teams.filter((team) => team.expiresAt).map((team) => [team.id, team.expiresAt?.slice(0, 10) ?? ""]),
+        ),
       );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not load mailbox access.");
@@ -231,14 +469,36 @@ export function MailboxesSection() {
     }
   };
 
+  const openHistory = async (mailbox: Mailbox) => {
+    setHistoryTarget(mailbox);
+    setHistoryRows([]);
+    setHistoryLoading(true);
+    try {
+      const result = await api.get<{ history: AccessHistoryRow[] }>(`/mailboxes/${mailbox.id}/access/history`);
+      setHistoryRows(result.history);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not load access history.");
+      setHistoryTarget(null);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const saveAccess = async () => {
     if (!accessTarget) return;
     setAccessSaving(true);
     try {
-      const access = Object.entries(accessDraft)
+      const users = Object.entries(accessDraft)
         .filter(([, level]) => level !== "none")
-        .map(([userId, accessLevel]) => ({ userId, accessLevel }));
-      await api.put(`/mailboxes/${accessTarget.id}/access`, { access });
+        .map(([userId, accessLevel]) => ({
+          userId,
+          accessLevel,
+          expiresAt: accessExpiry[userId] || null,
+        }));
+      const teams = Object.entries(teamDraft)
+        .filter(([, level]) => level !== "none")
+        .map(([teamId, accessLevel]) => ({ teamId, accessLevel, expiresAt: teamExpiry[teamId] || null }));
+      await api.put(`/mailboxes/${accessTarget.id}/access`, { users, teams });
       toast.success(`Access updated for ${accessTarget.email}.`);
       setAccessTarget(null);
       mailboxData.reload();
@@ -264,15 +524,35 @@ export function MailboxesSection() {
     }
   };
 
-  const setSendMode = async (sendMode: "approval" | "automatic") => {
+  const saveSettings = async (payload: Record<string, unknown>, message: string) => {
     try {
-      await api.patch("/mailboxes/settings", { sendMode });
-      toast.success(sendMode === "automatic" ? "Outbound email will send automatically." : "Outbound email now needs approval.");
+      await api.patch("/mailboxes/settings", payload);
+      toast.success(message);
       mailboxData.reload();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not change the sending mode.");
+      toast.error(error instanceof Error ? error.message : "Could not update mailbox settings.");
     }
   };
+
+  const setSendMode = (sendMode: "approval" | "automatic") =>
+    void saveSettings(
+      { sendMode },
+      sendMode === "automatic" ? "Outbound email will send automatically." : "Outbound email now needs approval.",
+    );
+
+  const removeSuppression = async (row: Suppression) => {
+    try {
+      await api.del(`/mailboxes/suppressions/${row.id}`);
+      toast.success(`${row.email} can receive sequence email again.`);
+      suppressions.reload();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not remove the suppression.");
+    }
+  };
+
+  const activeDefaultAccess = defaultAccess ?? mailboxData.data?.defaultAccessLevel ?? "none";
+  const activeRetention = retention ?? (mailboxData.data?.retentionDays ? String(mailboxData.data.retentionDays) : "");
+  const activeDlp = dlpText ?? dlpToText(mailboxData.data?.dlpRules ?? []);
 
   return (
     <div className="stack gap-16">
@@ -294,7 +574,7 @@ export function MailboxesSection() {
             <div className="detail-item-label">Outbound approval</div>
             <Select
               value={mailboxData.data?.sendMode ?? "approval"}
-              onChange={(event) => void setSendMode(event.target.value as "approval" | "automatic")}
+              onChange={(event) => setSendMode(event.target.value as "approval" | "automatic")}
               style={{ marginTop: 6 }}
               aria-label="Mailbox sending mode"
             >
@@ -303,12 +583,120 @@ export function MailboxesSection() {
             </Select>
           </div>
           <div>
-            <div className="detail-item-label">How delivery works</div>
-            <p className="small muted" style={{ marginTop: 6 }}>
-              Automatic mode sends sequence and inbox email immediately. Approval mode keeps every message in the Email
-              outbox until someone with reply access sends it.
-            </p>
+            <div className="detail-item-label">Default access for new mailboxes</div>
+            <Select
+              value={activeDefaultAccess}
+              onChange={(event) => {
+                setDefaultAccess(event.target.value);
+                void saveSettings({ defaultAccessLevel: event.target.value }, "Default mailbox access updated.");
+              }}
+              style={{ marginTop: 6 }}
+              aria-label="Default mailbox access"
+            >
+              <option value="none">Super Admin only</option>
+              <option value="view">View only</option>
+              <option value="reply">Reply &amp; send</option>
+              <option value="manage">Manage inbox</option>
+            </Select>
           </div>
+          <div>
+            <div className="detail-item-label">Message retention (days)</div>
+            <TextInput
+              type="number"
+              min={1}
+              max={3650}
+              value={activeRetention}
+              placeholder="Keep forever"
+              onChange={(event) => setRetention(event.target.value)}
+              onBlur={() =>
+                void saveSettings(
+                  { retentionDays: activeRetention || null },
+                  activeRetention ? `Mail is retained for ${activeRetention} days.` : "Mail is kept until deleted.",
+                )
+              }
+              style={{ marginTop: 6 }}
+            />
+          </div>
+        </div>
+        <p className="small muted" style={{ marginTop: 10 }}>
+          Automatic mode sends sequence and inbox email immediately. Approval mode keeps every message in the Email
+          outbox until someone with reply access sends it. Messages under legal hold are never removed by retention.
+        </p>
+      </div>
+
+      <div className="settings-card">
+        <div className="row-between">
+          <div>
+            <h3 className="section-title" style={{ fontSize: 16 }}>Data-loss rules</h3>
+            <p className="small muted">One rule per line: label | regular expression | block or warn.</p>
+          </div>
+        </div>
+        <textarea
+          className="textarea"
+          value={activeDlp}
+          onChange={(event) => setDlpText(event.target.value)}
+          placeholder={"Customer card | \\b\\d{13,16}\\b | block"}
+          style={{ minHeight: 80, marginTop: 10 }}
+          aria-label="Data-loss rules"
+        />
+        <div className="inline" style={{ marginTop: 8 }}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              void saveSettings({ dlpRules: parseDlp(activeDlp) }, "Data-loss rules saved.");
+              setDlpText(null);
+            }}
+          >
+            Save rules
+          </Button>
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <h3 className="section-title" style={{ fontSize: 16 }}>OAuth applications</h3>
+        <p className="small muted">
+          Register one application per provider, then connect each mailbox from its Edit dialog. Redirect URI:{" "}
+          <code>{oauth.data?.redirectUri ?? "Set APP_ORIGIN to enable OAuth"}</code>
+        </p>
+        <div className="inline wrap" style={{ gap: 8, marginTop: 10 }}>
+          {(oauth.data?.providers ?? []).map((provider) => (
+            <Badge key={provider.provider} tone={provider.configured ? "success" : "outline"}>
+              {provider.label}: {provider.configured ? "configured" : "not configured"}
+            </Badge>
+          ))}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "160px 1fr 1fr 1fr auto", gap: 8, marginTop: 12 }}>
+          <Select
+            value={oauthApp.provider}
+            onChange={(event) => setOauthApp({ ...oauthApp, provider: event.target.value })}
+            aria-label="OAuth provider"
+          >
+            {(oauth.data?.providers ?? [{ provider: "google", label: "Google" }]).map((provider) => (
+              <option key={provider.provider} value={provider.provider}>
+                {provider.label}
+              </option>
+            ))}
+          </Select>
+          <TextInput
+            placeholder="Client ID"
+            value={oauthApp.clientId}
+            onChange={(event) => setOauthApp({ ...oauthApp, clientId: event.target.value })}
+          />
+          <TextInput
+            placeholder="Client secret (leave blank to keep)"
+            type="password"
+            value={oauthApp.clientSecret}
+            onChange={(event) => setOauthApp({ ...oauthApp, clientSecret: event.target.value })}
+          />
+          <TextInput
+            placeholder="Tenant (Microsoft only)"
+            value={oauthApp.tenantId}
+            onChange={(event) => setOauthApp({ ...oauthApp, tenantId: event.target.value })}
+          />
+          <Button size="sm" variant="outline" loading={oauthSaving} onClick={() => void saveOauthApp()}>
+            Save app
+          </Button>
         </div>
       </div>
 
@@ -317,88 +705,148 @@ export function MailboxesSection() {
 
       {mailboxData.data?.mailboxes.length ? (
         <div className="stack gap-12">
-          {mailboxData.data.mailboxes.map((mailbox) => (
-            <div className="settings-card" key={mailbox.id}>
-              <div className="row-between" style={{ gap: 12, alignItems: "flex-start" }}>
-                <div className="inline" style={{ gap: 10, alignItems: "flex-start" }}>
-                  <div
-                    style={{
-                      display: "grid",
-                      placeItems: "center",
-                      width: 30,
-                      height: 30,
-                      borderRadius: 6,
-                      background: "var(--tertiary)",
-                      color: "var(--teal)",
-                    }}
-                  >
-                    <Mail size={16} />
-                  </div>
-                  <div>
-                    <div className="strong">
-                      {mailbox.name} {mailbox.isDefault ? <Badge tone="info">Default</Badge> : null}
+          {mailboxData.data.mailboxes.map((mailbox) => {
+            const status = healthById.get(mailbox.id);
+            return (
+              <div className="settings-card" key={mailbox.id}>
+                <div className="row-between" style={{ gap: 12, alignItems: "flex-start" }}>
+                  <div className="inline" style={{ gap: 10, alignItems: "flex-start" }}>
+                    <div
+                      style={{
+                        display: "grid",
+                        placeItems: "center",
+                        width: 30,
+                        height: 30,
+                        borderRadius: 6,
+                        background: "var(--tertiary)",
+                        color: "var(--teal)",
+                      }}
+                    >
+                      <Mail size={16} />
                     </div>
-                    <div className="small muted">
-                      {mailbox.fromName} &lt;{mailbox.email}&gt;
-                    </div>
-                    <div className="tiny muted" style={{ marginTop: 4 }}>
-                      SMTP {mailbox.smtpHost}:{mailbox.smtpPort} · IMAP {mailbox.imapHost}:{mailbox.imapPort} · {mailbox.folder}
-                    </div>
-                    <div className="tiny muted" style={{ marginTop: 4 }}>
-                      {mailbox.lastSyncAt ? `Last sync ${formatDateTime(mailbox.lastSyncAt)}` : "Not synced yet"}
-                      {mailbox.lastSyncError ? ` · ${mailbox.lastSyncError}` : ""}
-                    </div>
-                    <div className="inline wrap" style={{ gap: 4, marginTop: 8 }}>
-                      {mailbox.access.length ? (
-                        mailbox.access.slice(0, 4).map((entry) => (
-                          <Badge key={entry.userId} tone="outline" title={entry.user.email}>
-                            {entry.user.name} · {entry.accessLevel}
+                    <div>
+                      <div className="strong">
+                        {mailbox.name} {mailbox.isDefault ? <Badge tone="info">Default</Badge> : null}
+                      </div>
+                      <div className="small muted">
+                        {mailbox.fromName} &lt;{mailbox.email}&gt;
+                      </div>
+                      <div className="tiny muted" style={{ marginTop: 4 }}>
+                        SMTP {mailbox.smtpHost}:{mailbox.smtpPort} · IMAP {mailbox.imapHost}:{mailbox.imapPort} ·{" "}
+                        {mailbox.folder}
+                        {mailbox.syncSent ? ` · Sent: ${mailbox.sentFolder}` : ""}
+                      </div>
+                      <div className="tiny muted" style={{ marginTop: 4 }}>
+                        {mailbox.lastSyncAt ? `Last sync ${formatDateTime(mailbox.lastSyncAt)}` : "Not synced yet"}
+                        {mailbox.lastSyncError ? ` · ${mailbox.lastSyncError}` : ""}
+                      </div>
+                      <div className="inline wrap" style={{ gap: 4, marginTop: 8 }}>
+                        {mailbox.access.length ? (
+                          mailbox.access.slice(0, 4).map((entry) => (
+                            <Badge key={entry.userId} tone="outline" title={entry.user.email}>
+                              {entry.user.name} · {entry.accessLevel}
+                              {entry.expiresAt ? " · expiring" : ""}
+                            </Badge>
+                          ))
+                        ) : (
+                          <Badge tone="warning">Only Super Admin</Badge>
+                        )}
+                        {mailbox.teamAccess.map((entry) => (
+                          <Badge key={entry.teamId} tone="outline">
+                            Team {entry.team.name} · {entry.accessLevel}
                           </Badge>
-                        ))
-                      ) : (
-                        <Badge tone="warning">Only Super Admin</Badge>
-                      )}
-                      {mailbox.access.length > 4 ? <span className="tiny muted">+{mailbox.access.length - 4} more</span> : null}
+                        ))}
+                        {mailbox.access.length > 4 ? <span className="tiny muted">+{mailbox.access.length - 4} more</span> : null}
+                      </div>
                     </div>
                   </div>
+                  <div className="stack gap-4" style={{ alignItems: "flex-end" }}>
+                    <div className="inline wrap" style={{ gap: 6 }}>
+                      <Badge tone={mailbox.enabled ? "success" : "neutral"}>{mailbox.enabled ? "Enabled" : "Disabled"}</Badge>
+                      <Badge tone="outline">{mailbox.authType === "oauth" ? "OAuth" : "App password"}</Badge>
+                      <Badge tone={mailbox.syncEnabled ? "outline" : "neutral"}>{mailbox.syncEnabled ? "Inbound on" : "Inbound off"}</Badge>
+                    </div>
+                    {status ? (
+                      <div className="tiny muted" style={{ textAlign: "right" }}>
+                        <Badge tone={status.status === "healthy" ? "success" : status.status === "attention" ? "warning" : "neutral"}>
+                          {status.status}
+                        </Badge>
+                        <div style={{ marginTop: 4 }}>
+                          Outbox {status.outbox.queued} queued · {status.outbox.failed} failed
+                          {status.slaBreaches ? ` · ${status.slaBreaches} SLA due` : ""}
+                        </div>
+                      </div>
+                    ) : null}
+                    {mailbox.deliverabilityReport ? (
+                      <div className="tiny muted" style={{ textAlign: "right" }}>
+                        SPF {mailbox.deliverabilityReport.spf?.ok ? "ok" : "missing"} · DMARC{" "}
+                        {mailbox.deliverabilityReport.dmarc?.ok ? "ok" : "missing"}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
-                <div className="inline wrap" style={{ gap: 6 }}>
-                  <Badge tone={mailbox.enabled ? "success" : "neutral"}>{mailbox.enabled ? "Enabled" : "Disabled"}</Badge>
-                  <Badge tone="outline">{mailbox.syncEnabled ? "Inbound on" : "Inbound off"}</Badge>
+                <div className="inline wrap" style={{ gap: 6, marginTop: 14 }}>
+                  <Button size="sm" variant="outline" icon={<Users size={14} />} onClick={() => void openAccess(mailbox)}>
+                    Access
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void openHistory(mailbox)}>
+                    History
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => openEdit(mailbox)}>
+                    Edit
+                  </Button>
+                  {mailbox.authType === "oauth" ? (
+                    <Button size="sm" variant="outline" icon={<ShieldCheck size={14} />} onClick={() => void connectOAuth(mailbox)}>
+                      {mailbox.oauthConnected ? "Reconnect" : "Connect"} {mailbox.oauthProvider ?? "OAuth"}
+                    </Button>
+                  ) : null}
+                  {mailbox.authType === "oauth" && mailbox.oauthConnected ? (
+                    <Button size="sm" variant="ghost" onClick={() => void disconnectOAuth(mailbox)}>
+                      Disconnect
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={testingId === mailbox.id}
+                    disabled={testingId !== null}
+                    onClick={() => void test(mailbox)}
+                  >
+                    Test connection
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={checkingId === mailbox.id}
+                    disabled={checkingId !== null}
+                    onClick={() => void checkDeliverability(mailbox)}
+                  >
+                    Deliverability
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<RefreshCw size={14} />}
+                    loading={syncingId === mailbox.id}
+                    disabled={!mailbox.syncEnabled || syncingId !== null}
+                    onClick={() => void sync(mailbox)}
+                  >
+                    Sync now
+                  </Button>
+                  <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => setDeleteTarget(mailbox)}>
+                    Remove
+                  </Button>
                 </div>
+                {mailbox.deliverabilityReport ? (
+                  <div className="stack gap-4" style={{ marginTop: 10 }}>
+                    <div className="tiny muted">SPF: {mailbox.deliverabilityReport.spf?.detail}</div>
+                    <div className="tiny muted">DMARC: {mailbox.deliverabilityReport.dmarc?.detail}</div>
+                    <div className="tiny muted">DKIM: {mailbox.deliverabilityReport.dkim?.detail}</div>
+                  </div>
+                ) : null}
               </div>
-              <div className="inline wrap" style={{ gap: 6, marginTop: 14 }}>
-                <Button size="sm" variant="outline" icon={<Users size={14} />} onClick={() => void openAccess(mailbox)}>
-                  Access
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => openEdit(mailbox)}>
-                  Edit
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  loading={testingId === mailbox.id}
-                  disabled={testingId !== null}
-                  onClick={() => void test(mailbox)}
-                >
-                  Test connection
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<RefreshCw size={14} />}
-                  loading={syncingId === mailbox.id}
-                  disabled={!mailbox.syncEnabled || syncingId !== null}
-                  onClick={() => void sync(mailbox)}
-                >
-                  Sync now
-                </Button>
-                <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => setDeleteTarget(mailbox)}>
-                  Remove
-                </Button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : null}
       {mailboxData.data && !mailboxData.data.mailboxes.length ? (
@@ -407,10 +855,44 @@ export function MailboxesSection() {
         </div>
       ) : null}
 
+      <div className="settings-card">
+        <div className="row-between">
+          <div>
+            <h3 className="section-title" style={{ fontSize: 16 }}>Suppression list</h3>
+            <p className="small muted">
+              Addresses that bounced permanently, complained, or unsubscribed. Sequence mail to these addresses is blocked.
+            </p>
+          </div>
+          <Button size="sm" variant="ghost" onClick={suppressions.reload}>
+            Refresh
+          </Button>
+        </div>
+        <div className="stack gap-8" style={{ marginTop: 10 }}>
+          {suppressions.data?.suppressions.length ? (
+            suppressions.data.suppressions.slice(0, 50).map((row) => (
+              <div key={row.id} className="row-between" style={{ gap: 12, borderBottom: "1px solid var(--border)", padding: "6px 0" }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="small truncate">{row.email}</div>
+                  <div className="tiny muted">
+                    {row.reason} · {row.scope === "marketing" ? "Marketing only" : "All mail"} ·{" "}
+                    {formatDateTime(row.createdAt)} {row.detail ? `· ${row.detail}` : ""}
+                  </div>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => void removeSuppression(row)}>
+                  Remove
+                </Button>
+              </div>
+            ))
+          ) : (
+            <div className="small muted">No suppressed addresses.</div>
+          )}
+        </div>
+      </div>
+
       <Modal
         open={open}
         title={editing ? "Edit mailbox" : "Add mailbox"}
-        subtitle="Credentials are encrypted at rest. Use an app password, not your main account password."
+        subtitle="Credentials are encrypted at rest. Use an app password or connect with OAuth."
         onClose={() => setOpen(false)}
         size="lg"
         footer={
@@ -448,20 +930,46 @@ export function MailboxesSection() {
                 placeholder="replies@example.com"
               />
             </Field>
+            <Field label="Sign-in method">
+              <Select
+                value={form.authType}
+                onChange={(event) => update("authType", event.target.value as "password" | "oauth")}
+              >
+                <option value="password">App password</option>
+                <option value="oauth">OAuth (Google / Microsoft)</option>
+              </Select>
+            </Field>
+            <Field label="OAuth provider" hint={form.authType === "oauth" ? "Save, then connect from the mailbox card." : "Only used with OAuth."}>
+              <Select
+                value={form.oauthProvider}
+                onChange={(event) => update("oauthProvider", event.target.value)}
+                disabled={form.authType !== "oauth"}
+              >
+                <option value="google">Google Workspace / Gmail</option>
+                <option value="microsoft">Microsoft 365 / Outlook</option>
+              </Select>
+            </Field>
             <Field label="Login username" required>
               <TextInput value={form.username} onChange={(event) => update("username", event.target.value)} autoComplete="username" />
             </Field>
             <Field
               label="Password / app password"
-              required={!editing}
-              hint={editing ? "Leave blank to keep the current password." : "Stored encrypted; never returned by the API."}
+              required={!editing && form.authType === "password"}
+              hint={form.authType === "oauth" ? "Not used when OAuth is connected." : editing ? "Leave blank to keep the current password." : "Stored encrypted; never returned by the API."}
             >
               <TextInput
                 type="password"
                 value={form.password}
                 onChange={(event) => update("password", event.target.value)}
                 autoComplete="new-password"
+                disabled={form.authType === "oauth"}
               />
+            </Field>
+            <Field label="Signatures" hint="Appended to outbound mail. Team members can set their own in account settings.">
+              <TextInput value={form.signature} onChange={(event) => update("signature", event.target.value)} placeholder="The Brightwave team" />
+            </Field>
+            <Field label="Send-as aliases" hint="Comma separated; verified addresses only.">
+              <TextInput value={form.aliases} onChange={(event) => update("aliases", event.target.value)} placeholder="billing@example.com" />
             </Field>
           </div>
 
@@ -471,17 +979,10 @@ export function MailboxesSection() {
               <TextInput value={form.smtpHost} onChange={(event) => update("smtpHost", event.target.value)} placeholder="smtp.example.com" />
             </Field>
             <Field label="Port" required>
-              <TextInput
-                type="number"
-                value={String(form.smtpPort)}
-                onChange={(event) => update("smtpPort", Number(event.target.value))}
-              />
+              <TextInput type="number" value={String(form.smtpPort)} onChange={(event) => update("smtpPort", Number(event.target.value))} />
             </Field>
             <Field label="Security" required>
-              <Select
-                value={form.smtpSecure ? "tls" : "starttls"}
-                onChange={(event) => update("smtpSecure", event.target.value === "tls")}
-              >
+              <Select value={form.smtpSecure ? "tls" : "starttls"} onChange={(event) => update("smtpSecure", event.target.value === "tls")}>
                 <option value="starttls">STARTTLS</option>
                 <option value="tls">TLS (465)</option>
               </Select>
@@ -494,29 +995,31 @@ export function MailboxesSection() {
               <TextInput value={form.imapHost} onChange={(event) => update("imapHost", event.target.value)} placeholder="imap.example.com" />
             </Field>
             <Field label="Port" required>
-              <TextInput
-                type="number"
-                value={String(form.imapPort)}
-                onChange={(event) => update("imapPort", Number(event.target.value))}
-              />
+              <TextInput type="number" value={String(form.imapPort)} onChange={(event) => update("imapPort", Number(event.target.value))} />
             </Field>
             <Field label="Security" required>
-              <Select
-                value={form.imapSecure ? "tls" : "starttls"}
-                onChange={(event) => update("imapSecure", event.target.value === "tls")}
-              >
+              <Select value={form.imapSecure ? "tls" : "starttls"} onChange={(event) => update("imapSecure", event.target.value === "tls")}>
                 <option value="tls">TLS (993)</option>
                 <option value="starttls">STARTTLS (143)</option>
               </Select>
             </Field>
-            <Field label="Folder" required>
+            <Field label="Inbox folder" required>
               <TextInput value={form.folder} onChange={(event) => update("folder", event.target.value)} placeholder="INBOX" />
+            </Field>
+            <Field label="Sent folder">
+              <TextInput value={form.sentFolder} onChange={(event) => update("sentFolder", event.target.value)} placeholder="Sent" />
+            </Field>
+            <Field label="Drafts folder">
+              <TextInput value={form.draftsFolder} onChange={(event) => update("draftsFolder", event.target.value)} placeholder="Drafts" />
             </Field>
           </div>
 
           <div className="inline wrap" style={{ gap: 16, marginTop: 4 }}>
             <CheckOption checked={form.enabled} onChange={(value) => update("enabled", value)} label="Enabled" />
             <CheckOption checked={form.syncEnabled} onChange={(value) => update("syncEnabled", value)} label="Sync inbound mail" />
+            <CheckOption checked={form.syncSent} onChange={(value) => update("syncSent", value)} label="Sync sent mail" />
+            <CheckOption checked={form.syncDrafts} onChange={(value) => update("syncDrafts", value)} label="Sync drafts" />
+            <CheckOption checked={form.syncReadState} onChange={(value) => update("syncReadState", value)} label="Sync read state" />
             <CheckOption checked={form.isDefault} onChange={(value) => update("isDefault", value)} label="Default mailbox" />
             <CheckOption
               checked={form.ignoreAutoReplies}
@@ -524,9 +1027,74 @@ export function MailboxesSection() {
               label="Ignore auto-replies"
             />
           </div>
+
+          <div className="section-title" style={{ fontSize: 15 }}>Routing and response targets</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 12 }}>
+            <Field label="Routing">
+              <Select
+                value={form.routingStrategy}
+                onChange={(event) => update("routingStrategy", event.target.value as MailboxForm["routingStrategy"])}
+              >
+                <option value="none">Leave unassigned</option>
+                <option value="round_robin">Round-robin</option>
+                <option value="team">Team queue</option>
+              </Select>
+            </Field>
+            <Field label="Routing team" hint={form.routingStrategy === "team" ? "Required for team routing." : "Optional"}>
+              <Select
+                value={form.routingTeamId}
+                onChange={(event) => update("routingTeamId", event.target.value)}
+                disabled={form.routingStrategy === "none"}
+              >
+                <option value="">No team</option>
+                {(mailboxData.data?.teams ?? []).map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="First response (minutes)">
+              <TextInput
+                type="number"
+                min={1}
+                value={form.slaFirstResponseMinutes}
+                onChange={(event) => update("slaFirstResponseMinutes", event.target.value)}
+                placeholder="60"
+              />
+            </Field>
+            <Field label="Next response (minutes)">
+              <TextInput
+                type="number"
+                min={1}
+                value={form.slaNextResponseMinutes}
+                onChange={(event) => update("slaNextResponseMinutes", event.target.value)}
+                placeholder="240"
+              />
+            </Field>
+            <Field label="Sends per hour" hint="Blank means no limit.">
+              <TextInput
+                type="number"
+                min={1}
+                value={form.maxPerHour}
+                onChange={(event) => update("maxPerHour", event.target.value)}
+                placeholder="100"
+              />
+            </Field>
+            <Field label="Sends per day" hint="Blank means no limit.">
+              <TextInput
+                type="number"
+                min={1}
+                value={form.maxPerDay}
+                onChange={(event) => update("maxPerDay", event.target.value)}
+                placeholder="1000"
+              />
+            </Field>
+          </div>
           <p className="tiny muted">
-            The first sync imports the most recent 50 messages. Existing mail is never deleted or marked read. SMTP and
-            IMAP hosts must be public; set MAILBOX_ALLOW_PRIVATE_HOSTS=true only for a deliberate self-hosted mail server.
+            The first sync imports the most recent 50 messages from the inbox, sent and drafts folders. Existing mail is
+            never deleted or marked read. SMTP and IMAP hosts must be public; set MAILBOX_ALLOW_PRIVATE_HOSTS=true only
+            for a deliberate self-hosted mail server.
           </p>
         </div>
       </Modal>
@@ -534,7 +1102,7 @@ export function MailboxesSection() {
       <Modal
         open={Boolean(accessTarget)}
         title="Mailbox access"
-        subtitle="Assign this shared mailbox to active workspace users. Super Admin always has full access."
+        subtitle="Assign this shared mailbox to users or whole teams. Super Admin always has full access."
         onClose={() => setAccessTarget(null)}
         size="md"
         footer={
@@ -549,13 +1117,9 @@ export function MailboxesSection() {
         }
       >
         <div className="stack gap-12">
-          <div className="small muted">
-            {accessTarget ? `${accessTarget.name} · ${accessTarget.email}` : ""}
-          </div>
+          <div className="small muted">{accessTarget ? `${accessTarget.name} · ${accessTarget.email}` : ""}</div>
           {accessLoading ? <LoadingState label="Loading access" /> : null}
-          {!accessLoading && !accessUsers.length ? (
-            <div className="small muted">No active users are available to assign.</div>
-          ) : null}
+          {!accessLoading && !accessUsers.length ? <div className="small muted">No active users are available to assign.</div> : null}
           {accessUsers.map((user) => (
             <div key={user.id} className="row-between" style={{ gap: 12, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
               <div style={{ minWidth: 0 }}>
@@ -565,28 +1129,102 @@ export function MailboxesSection() {
                   {user.team ? ` · ${user.team.name}` : ""}
                 </div>
               </div>
-              <Select
-                value={accessDraft[user.id] ?? "none"}
-                onChange={(event) =>
-                  setAccessDraft((current) => ({
-                    ...current,
-                    [user.id]: event.target.value as MailboxAccessLevel | "none",
-                  }))
-                }
-                style={{ width: 160 }}
-                aria-label={`Access for ${user.name}`}
-              >
-                <option value="none">No access</option>
-                <option value="view">View only</option>
-                <option value="reply">Reply &amp; send</option>
-                <option value="manage">Manage inbox</option>
-              </Select>
+              <div className="inline" style={{ gap: 6 }}>
+                <TextInput
+                  type="date"
+                  value={accessExpiry[user.id] ?? ""}
+                  onChange={(event) => setAccessExpiry((current) => ({ ...current, [user.id]: event.target.value }))}
+                  style={{ width: 140 }}
+                  aria-label={`Access expiry for ${user.name}`}
+                  title="Optional: access ends on this date"
+                />
+                <Select
+                  value={accessDraft[user.id] ?? "none"}
+                  onChange={(event) =>
+                    setAccessDraft((current) => ({
+                      ...current,
+                      [user.id]: event.target.value as MailboxAccessLevel | "none",
+                    }))
+                  }
+                  style={{ width: 160 }}
+                  aria-label={`Access for ${user.name}`}
+                >
+                  <option value="none">No access</option>
+                  <option value="view">View only</option>
+                  <option value="reply">Reply &amp; send</option>
+                  <option value="manage">Manage inbox</option>
+                </Select>
+              </div>
             </div>
           ))}
+          {accessTeams.length ? (
+            <>
+              <div className="section-title" style={{ fontSize: 15, marginTop: 8 }}>Teams</div>
+              {accessTeams.map((team) => (
+                <div key={team.id} className="row-between" style={{ gap: 12, padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+                  <div className="small">Team · {team.name}</div>
+                  <div className="inline" style={{ gap: 6 }}>
+                  <TextInput
+                    type="date"
+                    value={teamExpiry[team.id] ?? ""}
+                    onChange={(event) => setTeamExpiry((current) => ({ ...current, [team.id]: event.target.value }))}
+                    style={{ width: 140 }}
+                    aria-label={`Access expiry for ${team.name}`}
+                    title="Optional: access ends on this date"
+                  />
+                  <Select
+                    value={teamDraft[team.id] ?? "none"}
+                    onChange={(event) =>
+                      setTeamDraft((current) => ({
+                        ...current,
+                        [team.id]: event.target.value as MailboxAccessLevel | "none",
+                      }))
+                    }
+                    style={{ width: 160 }}
+                    aria-label={`Access for ${team.name}`}
+                  >
+                    <option value="none">No access</option>
+                    <option value="view">View only</option>
+                    <option value="reply">Reply &amp; send</option>
+                    <option value="manage">Manage inbox</option>
+                  </Select>
+                  </div>
+                </div>
+              ))}
+            </>
+          ) : null}
           <p className="tiny muted">
             View only can read and download attachments. Reply &amp; send can answer and send from this mailbox. Manage
-            inbox can also assign conversations and retry failed outbox deliveries.
+            inbox can also assign conversations and retry failed outbox deliveries. Expired grants stop working
+            automatically.
           </p>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(historyTarget)}
+        title="Access history"
+        subtitle={historyTarget ? `${historyTarget.name} · ${historyTarget.email}` : undefined}
+        onClose={() => setHistoryTarget(null)}
+        footer={
+          <Button variant="outline" onClick={() => setHistoryTarget(null)}>
+            Close
+          </Button>
+        }
+      >
+        {historyLoading ? <LoadingState label="Loading access history" /> : null}
+        {!historyLoading && !historyRows.length ? (
+          <p className="small muted">No access changes have been recorded for this mailbox yet.</p>
+        ) : null}
+        <div className="stack gap-8">
+          {historyRows.map((row) => (
+            <div key={row.id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)" }}>
+              <div className="small">{row.summary}</div>
+              <div className="tiny muted">
+                {row.action} · {formatDateTime(row.createdAt)}
+              </div>
+            </div>
+          ))}
         </div>
       </Modal>
 

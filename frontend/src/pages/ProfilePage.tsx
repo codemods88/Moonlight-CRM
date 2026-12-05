@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { KeyRound, LogOut, Monitor, ShieldCheck, Trash2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { Avatar, Badge, Button, ConfirmDialog, Field, LoadingState, TextInput } from "../components/ui";
+import { Avatar, Badge, Button, ConfirmDialog, Field, LoadingState, TextArea, TextInput } from "../components/ui";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatDateTime } from "../lib/format";
@@ -39,6 +39,9 @@ export default function ProfilePage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteEmail, setDeleteEmail] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [signature, setSignature] = useState("");
+  const [signatureSaved, setSignatureSaved] = useState("");
+  const [savingSignature, setSavingSignature] = useState(false);
 
   const loadSessions = async () => {
     setLoadingSessions(true);
@@ -58,8 +61,31 @@ export default function ProfilePage() {
 
   useEffect(() => {
     void loadSessions();
+    api
+      .get<{ user: { emailSignature: string | null } }>("/account/profile")
+      .then((result) => {
+        setSignature(result.user.emailSignature ?? "");
+        setSignatureSaved(result.user.emailSignature ?? "");
+      })
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const saveSignature = async () => {
+    setSavingSignature(true);
+    try {
+      const result = await api.patch<{ user: { emailSignature: string | null } }>("/account/profile", {
+        emailSignature: signature.trim() || null,
+      });
+      setSignature(result.user.emailSignature ?? "");
+      setSignatureSaved(result.user.emailSignature ?? "");
+      toast.success("Email signature saved.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save your signature.");
+    } finally {
+      setSavingSignature(false);
+    }
+  };
 
   if (!user) return null;
 
@@ -145,6 +171,35 @@ export default function ProfilePage() {
               {user.team ? <Badge tone="outline">{user.team.name}</Badge> : null}
               {user.jobTitle ? <span className="tiny muted">{user.jobTitle}</span> : null}
             </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-card" style={{ marginBottom: 16 }}>
+        <h2 className="section-title">Email signature</h2>
+        <p className="small muted" style={{ marginBottom: 10 }}>
+          Added to mail you send when the mailbox has no signature of its own.
+        </p>
+        <div className="form-stack" style={{ maxWidth: 520 }}>
+          <Field label="Signature" hint="Plain text, up to 1000 characters.">
+            <TextArea
+              rows={4}
+              maxLength={1000}
+              value={signature}
+              onChange={(event) => setSignature(event.target.value)}
+              placeholder="Pat Buyer\nBrightwave Solar"
+            />
+          </Field>
+          <div className="inline" style={{ gap: 8 }}>
+            <Button
+              variant="primary"
+              loading={savingSignature}
+              disabled={signature === signatureSaved}
+              onClick={() => void saveSignature()}
+            >
+              Save signature
+            </Button>
+            {signature !== signatureSaved ? <span className="tiny muted">Unsaved changes</span> : null}
           </div>
         </div>
       </div>

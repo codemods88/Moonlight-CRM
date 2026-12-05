@@ -32,6 +32,7 @@ type SearchResponse = {
   companies: SearchResult[];
   deals: SearchResult[];
   tickets: SearchResult[];
+  messages: SearchResult[];
   total: number;
 };
 
@@ -42,13 +43,14 @@ type NotificationResponse = {
   notifications: { id: string; title: string; body: string | null; link: string | null; read: boolean }[];
 };
 
-const EMPTY_RESULTS: SearchResponse = { contacts: [], companies: [], deals: [], tickets: [], total: 0 };
+const EMPTY_RESULTS: SearchResponse = { contacts: [], companies: [], deals: [], tickets: [], messages: [], total: 0 };
 
 const GROUPS: { key: keyof Omit<SearchResponse, "total">; label: string; icon: React.ReactNode }[] = [
   { key: "contacts", label: "Contacts", icon: <Users size={15} strokeWidth={1.75} /> },
   { key: "companies", label: "Companies", icon: <Building2 size={15} strokeWidth={1.75} /> },
   { key: "deals", label: "Deals", icon: <Handshake size={15} strokeWidth={1.75} /> },
   { key: "tickets", label: "Tickets", icon: <Tags size={15} strokeWidth={1.75} /> },
+  { key: "messages", label: "Inbox", icon: <Inbox size={15} strokeWidth={1.75} /> },
 ];
 
 function roleLabel(role: string) {

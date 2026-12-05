@@ -1,9 +1,20 @@
 import crypto from "node:crypto";
 import { currentWorkspaceId, prisma } from "../lib/prisma";
 import { publishWorkspaceEvent } from "../lib/events";
-import { deliverMail } from "../lib/mailClient";
+import { deliverMail, type SendAttachment } from "../lib/mailClient";
+import { unsubscribeToken } from "../lib/deliverability";
 import { createActivity } from "./activity";
 import { audit } from "./recordWrite";
+import { recordFirstResponse } from "./mailboxRouting";
+import { readAttachmentBytes } from "./attachmentStore";
+import {
+  applySignature,
+  applySignatureHtml,
+  checkDlp,
+  findSuppressedRecipient,
+  mailboxRateLimit,
+  signatureText,
+} from "./mailboxPolicy";
 
 function rfcMessageId(mailboxEmail: string): string {
   const domain = mailboxEmail.split("@")[1] || "moonlight.local";
@@ -11,6 +22,17 @@ function rfcMessageId(mailboxEmail: string): string {
 }
 
 export const MAX_SEND_ATTEMPTS = 5;
+
+/** cc/bcc are stored as JSON so a message can carry several recipients. */
+function parseStoredAddresses(value: string | null | undefined): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) ? parsed.map((entry) => String(entry)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
 export const STALE_SEND_MS = 15 * 60_000;
 
 const RETRYABLE_CODES = new Set([
@@ -69,6 +91,52 @@ export async function recoverStaleOutboxSends(now = new Date()) {
   });
 }
 
+async function loadOutboundAttachments(outboxId: string): Promise<SendAttachment[]> {
+  const rows = await prisma.emailOutboxAttachment.findMany({ where: { outboxId } });
+  const attachments: SendAttachment[] = [];
+  for (const row of rows) {
+    if (row.scanStatus === "quarantined") {
+      throw new Error(`Attachment “${row.filename}” was quarantined and cannot be sent.`);
+    }
+    attachments.push({
+      filename: row.filename,
+      contentType: row.contentType,
+      content: await readAttachmentBytes(row),
+    });
+  }
+  return attachments;
+}
+
+function unsubscribeHeaders(workspaceId: string, email: string) {
+  const origin = process.env.APP_ORIGIN?.replace(/\/+$/, "");
+  if (!origin) return undefined;
+  const link = `${origin}/api/unsubscribe/${unsubscribeToken(workspaceId, email)}`;
+  return {
+    "List-Unsubscribe": `<${link}>`,
+    "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+  };
+}
+
+function blockedResult(
+  row: { id: string },
+  reason: string,
+  extra: { failureType?: string; nextAttemptAt?: Date | null; permanent?: boolean } = {},
+) {
+  const permanent = extra.permanent ?? true;
+  return prisma.emailOutbox.update({
+    where: { id: row.id },
+    data: {
+      status: "failed",
+      // Only a permanent block is sticky. A mailbox rate limit must stay
+      // eligible for the scheduler once the window reopens.
+      blockedReason: permanent ? reason : null,
+      error: reason,
+      failureType: extra.failureType ?? "permanent",
+      nextAttemptAt: extra.nextAttemptAt ?? null,
+    },
+  });
+}
+
 /** Delivers one queued email and mirrors the result into the conversation timeline. */
 export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverMail = deliverMail) {
   const email = await prisma.emailOutbox.findUnique({
@@ -77,6 +145,8 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
   });
   if (!email) return null;
   if (email.status === "sent" || email.status === "discarded") return email;
+  if (email.status === "blocked" || email.status === "draft") return email;
+  if (email.blockedReason) return email;
 
   if (email.status === "sending") {
     const stale = !email.lastAttemptAt || email.lastAttemptAt.getTime() < staleCutoff(new Date()).getTime();
@@ -101,6 +171,42 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
   }
   if (!mailbox) throw new Error("Configure an enabled mailbox before sending email.");
 
+  // Suppression and DLP are checked before claiming so a blocked address never
+  // consumes an attempt or advances a sequence.
+  const ccEmails = parseStoredAddresses(email.ccEmails);
+  const bccEmails = parseStoredAddresses(email.bccEmails);
+  const suppression = await findSuppressedRecipient(
+    email.workspaceId,
+    [email.toEmail, ...ccEmails, ...bccEmails],
+    email.kind === "sequence" ? "marketing" : "transactional",
+  );
+  if (suppression) {
+    return blockedResult(email, `Suppressed address (${suppression.reason}).`);
+  }
+  const dlp = await checkDlp(email.workspaceId, `${email.subject}\n${email.body}\n${email.htmlBody ?? ""}`);
+  if (dlp && dlp.rule.action === "block") {
+    return blockedResult(email, `Blocked by data-loss rule: ${dlp.rule.label}.`);
+  }
+  const quarantined = await prisma.emailOutboxAttachment.findFirst({
+    where: { outboxId: email.id, scanStatus: "quarantined" },
+    select: { filename: true },
+  });
+  if (quarantined) {
+    return blockedResult(email, `Attachment “${quarantined.filename}” was quarantined and cannot be sent.`);
+  }
+
+  const limit = await mailboxRateLimit(mailbox.id, {
+    maxPerHour: mailbox.maxPerHour,
+    maxPerDay: mailbox.maxPerDay,
+  });
+  if (limit.limited) {
+    return blockedResult(email, limit.reason ?? "Mailbox sending limit reached.", {
+      failureType: "retryable",
+      nextAttemptAt: limit.retryAt ?? new Date(Date.now() + 15 * 60_000),
+      permanent: false,
+    });
+  }
+
   const messageId = email.rfcMessageId ?? rfcMessageId(mailbox.email);
   const now = new Date();
   const claimed = await prisma.emailOutbox.updateMany({
@@ -118,19 +224,37 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
       failureType: null,
       nextAttemptAt: null,
       error: null,
+      blockedReason: null,
     },
   });
   if (!claimed.count) return prisma.emailOutbox.findUnique({ where: { id: email.id } });
   const attempt = email.attempts + 1;
 
   try {
+    const author = email.createdById
+      ? await prisma.user.findUnique({
+          where: { id: email.createdById },
+          select: { name: true, emailSignature: true },
+        })
+      : null;
+    const signature = signatureText(mailbox, author);
+    const body = applySignature(email.body, signature);
+    const html = applySignatureHtml(email.htmlBody ?? null, signature);
+    const attachments = await loadOutboundAttachments(email.id);
+
     await deliver(mailbox, {
       to: email.toEmail,
+      cc: ccEmails,
+      bcc: bccEmails,
       subject: email.subject,
-      text: email.body,
+      text: body,
       messageId,
       inReplyTo: email.inReplyTo,
       references: email.references,
+      html,
+      fromEmail: email.fromEmail,
+      attachments,
+      headers: email.kind === "sequence" ? unsubscribeHeaders(email.workspaceId, email.toEmail) : undefined,
     });
 
     const updated = await prisma.emailOutbox.update({
@@ -148,29 +272,30 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
           where: { conversationId: conversation.id, externalId: messageId },
         });
         if (!existing) {
-          const author = email.createdById
-            ? await prisma.user.findUnique({ where: { id: email.createdById }, select: { name: true } })
-            : null;
           await prisma.message.create({
             data: {
               conversationId: conversation.id,
               direction: "outbound",
               kind: "email",
-              body: email.body,
+              body,
+              htmlBody: html,
               authorName: author?.name ?? mailbox.fromName,
               authorId: email.createdById ?? null,
               subject: email.subject,
-              fromEmail: mailbox.email,
+              fromEmail: email.fromEmail ?? mailbox.email,
               toEmail: email.toEmail,
+              ccEmails: email.ccEmails,
+              bccEmails: email.bccEmails,
               externalId: messageId,
               status: "sent",
+              seenAt: now,
               createdAt: now,
             },
           });
           await createActivity({
             type: "email",
             title: `Email sent: ${email.subject}`,
-            body: email.body,
+            body,
             subject: email.subject,
             direction: "outbound",
             occurredAt: now,
@@ -189,10 +314,17 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
             ],
           });
         }
+        // Replying does not mark older unseen inbound mail as read.
+        const unseen = await prisma.message.count({
+          where: { conversationId: conversation.id, direction: "inbound", seenAt: null },
+        });
         await prisma.conversation.update({
           where: { id: conversation.id },
-          data: { lastMessageAt: now, unread: false, status: "open" },
+          data: { lastMessageAt: now, unread: unseen > 0, status: "open" },
         });
+        if (email.kind === "reply") {
+          await recordFirstResponse(conversation.id, now).catch(() => undefined);
+        }
         await publishWorkspaceEvent(
           mailbox.workspaceId,
           "inbox",

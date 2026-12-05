@@ -11,7 +11,7 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 - **Safer imports** — CSV import validation, row-level errors, create/update modes and an import history.
 - **Trash and restore** — deleting contacts, companies, deals or tickets soft-deletes them. Workspace users can restore them from Settings → Trash; admins can permanently remove them.
 - **Custom fields, tags and lead scoring** — workspace-defined contact fields, per-record tags and a recalculated 0–100 lead score.
-- **Mailboxes and email outbox** — a Super Admin can connect one or more shared IMAP/SMTP mailboxes with an app password and assign each mailbox to specific users. Inbound mail syncs into the inbox, replies and sequence steps send through the mailbox, and every message stays auditable in the outbox. Each workspace chooses approval or automatic sending; without a mailbox, email remains a logged simulation.
+- **Mailboxes and email outbox** — a Super Admin connects shared IMAP/SMTP mailboxes with an app password or Google/Microsoft OAuth, assigns each mailbox to users or teams (with optional expiry), and can route new mail round-robin or to a team with first/next response targets. Inbound, Sent and Drafts folders sync both ways, read state follows the mailbox, replies and sequence steps send through the mailbox with HTML, attachments, Cc/Bcc and signatures (reply-all fills the original Cc list), and every message stays auditable in the outbox. HTML mail is rendered in a sandboxed frame with scripts and remote images blocked. Bounces, complaints and unsubscribes feed a suppression list, sending limits and data-loss rules guard outbound mail, and retention plus legal hold govern how long mail is kept. Without a mailbox, email remains a logged simulation.
 - **Sequence scheduler** — due sequence steps advance on a five-minute in-process schedule. Runs are recorded with counts and failures; admins can also trigger a run from the API.
 - **Full-text search** — SQLite FTS5 for local development, or a PostgreSQL GIN index in production, with workspace filtering and the existing cross-object search.
 - **Realtime inbox events** — authenticated server-sent events notify connected workspace clients about new messages and reminders.
@@ -40,7 +40,11 @@ bun run dev
 
 ### Mailbox setup
 
-A Super Admin opens **Settings → Mailboxes**, adds an IMAP/SMTP mailbox with its login email and an app password, tests the connection, then chooses the workspace sending mode. Mailbox credentials are encrypted at rest and are never returned by the API. Without a mailbox, email remains logged in the outbox instead of being delivered.
+A Super Admin opens **Settings → Mailboxes**, adds an IMAP/SMTP mailbox with its login email and an app password, or registers a Google/Microsoft OAuth application and connects the mailbox with OAuth. Test the connection, then choose the workspace sending mode. Mailbox credentials and OAuth tokens are encrypted at rest (AES-256-GCM with a versioned key id) and are never returned by the API. Without a mailbox, email remains logged in the outbox instead of being delivered.
+
+Each mailbox can sync its inbox, Sent and Drafts folders. Mail sent from another client is imported and reconciled with outbox rows by `Message-ID` instead of being duplicated, and reading a conversation in the CRM sets the mailbox's `\Seen` flag (best effort; disable with **Sync read state**). Routing can leave new conversations unassigned, rotate them round-robin across users with reply access, or assign them to a team; first-response and next-response targets produce one SLA breach notification for the assignee and mailbox managers. A **Deliverability** check reports SPF and DMARC records and explains the DKIM selector limitation.
+
+Attachments are checked against an allow/deny policy and executable magic bytes; blocked files are quarantined and cannot be downloaded. Set `MAILBOX_ATTACHMENT_DIR` to keep attachment content on disk instead of in the database; downloads use a short-lived signed link. Suppressed addresses are checked before an outbox row is claimed: bounces and complaints block all mail, while unsubscribe links block marketing sequences only so support can still reply. Mailbox hourly/daily send limits defer rather than fail a send. Optional retention removes old messages, while legal hold keeps a conversation's mail.
 
 Each mailbox is assigned to specific active users from its **Access** action. Super Admins always have full access; Admins and Members see only mailboxes assigned to them. The levels are:
 
@@ -48,7 +52,7 @@ Each mailbox is assigned to specific active users from its **Access** action. Su
 - **Reply & send** — view plus reply, send from the mailbox, and use its outbox.
 - **Manage inbox** — reply plus assign mailbox conversations and retry failed outbox deliveries.
 
-Only a Super Admin can grant or revoke mailbox access. On upgrade, existing active users receive reply access to mailboxes that already exist so the rollout does not hide current inboxes; new mailboxes start assigned only to the Super Admin until access is granted. Conversation assignment, reply authorization and attachment downloads are enforced by the API, not only the UI. The Email outbox is a send surface: View only users do not see its queued or failed messages, and cannot queue, send or retry mail. Mailbox access takes precedence over assignee-based team scoping for conversations in that mailbox: a shared-mailbox conversation stays visible even when it is unassigned or assigned to another team. Team scoping still governs conversations without a mailbox and all other owner-scoped records. Inbox SSE events and mailbox-scoped notifications are filtered by current access, so revoking a mailbox also stops its identifiers from reaching the user's open session and inbox. The outbox uses caller-supplied dedupe keys and `Idempotency-Key` headers for duplicate protection, retries only known transient failures with backoff, and recovers interrupted sends for review rather than blindly resending them.
+Access can be granted per user or per team, optionally with an expiry date, and a workspace default can apply to newly created mailboxes. Suspending a user revokes their direct grants and returns their open conversations to the unassigned queue. Only a Super Admin can grant or revoke mailbox access. On upgrade, existing active users receive reply access to mailboxes that already exist so the rollout does not hide current inboxes; new mailboxes start assigned only to the Super Admin until access is granted. Conversation assignment, reply authorization and attachment downloads are enforced by the API, not only the UI. The Email outbox is a send surface: View only users do not see its queued or failed messages, and cannot queue, send or retry mail. Mailbox access takes precedence over assignee-based team scoping for conversations in that mailbox: a shared-mailbox conversation stays visible even when it is unassigned or assigned to another team. Team scoping still governs conversations without a mailbox and all other owner-scoped records. Inbox SSE events and mailbox-scoped notifications are filtered by current access, so revoking a mailbox also stops its identifiers from reaching the user's open session and inbox. The outbox uses caller-supplied dedupe keys and `Idempotency-Key` headers for duplicate protection, retries only known transient failures with backoff, and recovers interrupted sends for review rather than blindly resending them.
 
 ### Environment variables
 
@@ -64,6 +68,9 @@ Only a Super Admin can grant or revoke mailbox access. On upgrade, existing acti
 | `SIGNUP_ALLOWED_DOMAINS` | Optional comma-separated email domains allowed to self-register |
 | `SEQUENCE_SCHEDULER` | Set to `off` to disable the in-process scheduler |
 | `MAILBOX_ENCRYPTION_KEY` | Optional 32-byte base64/hex key for mailbox credentials; falls back to `BETTER_AUTH_SECRET` |
+| `MAILBOX_ENCRYPTION_KEY_PREVIOUS` | Optional previous key, kept only while running `mailbox:rotate-keys` |
+| `MAILBOX_ATTACHMENT_DIR` | Optional directory for attachment content; empty keeps it in the database |
+| `OUTBOX_SCHEDULER` | Set to `off` to disable the durable outbox worker (not recommended) |
 | `MAILBOX_SYNC` | Set to `off` to disable inbound IMAP polling |
 | `MAILBOX_SYNC_INTERVAL_MS` | Poll interval in milliseconds (default `900000`; minimum `60000`) |
 | `MAILBOX_ALLOW_PRIVATE_HOSTS` | Set to `true` only to allow a deliberate self-hosted mail server |
@@ -88,6 +95,7 @@ bun run db:validate    # validate both schemas and check PostgreSQL schema sync
 bun run db:generate:postgres  # regenerate the PostgreSQL Prisma client
 bun run db:deploy:postgres    # apply committed PostgreSQL migrations
 bun run db:smoke:postgres     # verify PostgreSQL tables, writes and search
+bun run mailbox:rotate-keys   # re-encrypt mailbox credentials after a key change (--dry-run first)
 bun run db:backup      # write a consistent SQLite backup to backups/
 bun run db:restore backups/<file>.db --force
 ```
@@ -170,10 +178,11 @@ PostgreSQL handles concurrent writers.
 - The sequence scheduler has no distributed lease yet. Enable
 `SEQUENCE_SCHEDULER` on **one** replica and set `SEQUENCE_SCHEDULER=off` on the
 others; otherwise two replicas can advance the same sequence twice.
-- Realtime inbox events use an in-memory subscriber set. With multiple replicas,
-a client receives only events published by the replica it is connected to
-unless the load balancer uses sticky sessions; cross-replica inbox delivery
-needs a shared pub/sub layer.
+- Realtime inbox events are delivered in-process and fanned out to other
+replicas through a short-lived `RealtimeEvent` table polled every two seconds.
+A client can therefore receive an event from any replica without sticky
+sessions; the trade-off is up to two seconds of latency for cross-replica
+delivery, and the table is pruned daily.
 - Auth and API rate limits are process-local. Effective limits multiply with
 the number of replicas; put a shared limiter at the edge if that matters.
 - Prisma opens a per-process connection pool (default roughly `2 × CPU + 1`).
@@ -216,8 +225,9 @@ Backup files are written owner-only (`0600`) because they contain account and CR
 - Auth rate limits are enabled in Better Auth.
 - Every tenant query is workspace-scoped by the Prisma extension; add the same assertion to any raw SQL you introduce.
 - Admin-issued password reset links are stored encrypted at rest, expire after one hour, are replaced when a newer link is issued, and are cleared after a successful reset. Tokens are never written to the audit log, and an Admin cannot reset a Super Admin.
-- Mailbox credentials are encrypted with AES-256-GCM. Use an app password and keep `MAILBOX_ENCRYPTION_KEY` stable; changing it requires re-entering each mailbox password. Without a configured mailbox, email is still written to Settings → Email outbox and never delivered.
-- Mailbox hosts must resolve to public addresses unless `MAILBOX_ALLOW_PRIVATE_HOSTS=true`; this blocks SMTP/IMAP SSRF. The first inbox sync imports the most recent 50 messages and never deletes or marks existing mail read.
+- Mailbox credentials and OAuth tokens are encrypted with AES-256-GCM under a versioned key id. To rotate `MAILBOX_ENCRYPTION_KEY`, set the new key plus `MAILBOX_ENCRYPTION_KEY_PREVIOUS` to the old one, run `bun run mailbox:rotate-keys --dry-run`, then run it for real and remove the previous key. Without a configured mailbox, email is still written to Settings → Email outbox and never delivered.
+- Mailbox hosts must resolve to public addresses unless `MAILBOX_ALLOW_PRIVATE_HOSTS=true`; this blocks SMTP/IMAP SSRF. The first sync imports the most recent 50 messages per folder, never deletes mail, and only marks messages read upstream when they were read in the CRM.
+- The attachment policy blocks executable extensions and magic bytes but is not a full antivirus engine. Put a real scanner in front of `scanAttachment` before accepting untrusted attachments at scale.
 
 ## Testing
 
@@ -245,5 +255,6 @@ scripts                   dev runner, E2E server, backup and restore
 ## Limitations
 
 - SQLite with in-process scheduling is intended for a single application instance. PostgreSQL removes the single-writer limit, but the scheduler still needs one designated replica (or an external queue) and realtime delivery needs shared pub/sub for multiple replicas.
-- Without a mailbox, email delivery is simulated through the outbox. With a mailbox, delivery uses the configured SMTP server; IMAP polling is in-process, so use one scheduler replica per workspace or run `MAILBOX_SYNC=off` and sync from one instance.
+- Without a mailbox, email delivery is simulated through the outbox. With a mailbox, delivery uses the configured SMTP server. Sync, outbox and SLA jobs take a database lease, so replicas do not double-run them; realtime events fan out through a database table that each replica polls every two seconds, which trades a little latency for working without a shared broker.
+- Google and Microsoft OAuth require your own OAuth application, the redirect URI shown in Settings → Mailboxes, and `APP_ORIGIN` set to the public origin.
 - Team record scoping is opt-in and applies to Members only (Admins and Super Admins always see everything). Records without an owner field, such as pipelines and workspace settings, remain workspace-wide. Email verification, MFA and a hosted queue for scheduled email are not included.

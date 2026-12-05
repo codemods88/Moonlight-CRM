@@ -23,6 +23,17 @@ export function emailAddress(value: unknown): string {
   return email;
 }
 
+/** Accepts an array or a comma/semicolon-separated string of addresses. */
+export function emailList(value: unknown, field: string, max = 20): string[] {
+  if (value === undefined || value === null || value === "") return [];
+  const entries = (Array.isArray(value) ? value : String(value).split(/[,;\n]/)).filter(
+    (entry) => String(entry).trim().length > 0,
+  );
+  const emails = [...new Set(entries.map((entry) => emailAddress(entry)))];
+  if (emails.length > max) throw new HttpError(400, `Add ${max} or fewer ${field} recipients.`);
+  return emails;
+}
+
 export function phoneNumber(value: unknown): string | null {
   const phone = optionalString(value, "Phone number", 40);
   if (!phone) return null;
