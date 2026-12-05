@@ -73,6 +73,8 @@ model Workspace {
   apiKeys        ApiKey[]
   serviceAccounts ServiceAccount[]
   recordShares   RecordShare[]
+  quotes         Quote[]
+  invoices       Invoice[]
 }
 
 model WorkspaceInvite {
@@ -442,6 +444,7 @@ model Deal {
   company        Company?        @relation("DealPrimaryCompany", fields: [companyId], references: [id])
   contacts       DealContact[]
   companies      DealCompany[]
+  quotes         Quote[]
 
   @@index([ownerId])
   @@index([stageId])
@@ -480,6 +483,105 @@ model DealCompany {
 
   @@unique([dealId, companyId])
   @@index([companyId])
+}
+
+// ────────────────────────────── Commercial documents ──────────────────────────────
+
+/// Money is always an integer in the document currency's minor unit (pence,
+/// cents). Quantities are integers in thousandths so fractional quantities and
+/// tax/discount rates never pass through floating point.
+model Quote {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  dealId           String?
+  deal             Deal?     @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  number           String
+  status           String    @default("draft")
+  currency         String
+  currencyDecimals Int       @default(2)
+  subtotalMinor    Int       @default(0)
+  discountMinor    Int       @default(0)
+  taxMinor         Int       @default(0)
+  totalMinor       Int       @default(0)
+  notes            String?
+  validUntil       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  lines    QuoteLine[]
+  invoices Invoice[]
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, status])
+  @@index([dealId])
+}
+
+model QuoteLine {
+  id                  String @id @default(cuid())
+  quoteId             String
+  quote               Quote  @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  description         String
+  quantityMilli       Int
+  unitPriceMinor      Int
+  discountBasisPoints Int    @default(0)
+  taxRateBasisPoints  Int    @default(0)
+  subtotalMinor       Int
+  discountMinor       Int
+  taxMinor            Int
+  totalMinor          Int
+  sortOrder           Int    @default(0)
+
+  @@index([quoteId, sortOrder])
+}
+
+model Invoice {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  dealId           String?
+  quoteId          String?
+  quote            Quote?    @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  number           String
+  status           String    @default("draft")
+  currency         String
+  currencyDecimals Int       @default(2)
+  subtotalMinor    Int       @default(0)
+  discountMinor    Int       @default(0)
+  taxMinor         Int       @default(0)
+  totalMinor       Int       @default(0)
+  amountPaidMinor  Int       @default(0)
+  notes            String?
+  issuedAt         DateTime  @default(now())
+  dueAt            DateTime?
+  paidAt           DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  lines InvoiceLine[]
+
+  @@unique([workspaceId, number])
+  @@index([workspaceId, status])
+  @@index([dealId])
+  @@index([quoteId])
+}
+
+model InvoiceLine {
+  id                  String @id @default(cuid())
+  invoiceId           String
+  invoice             Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  description         String
+  quantityMilli       Int
+  unitPriceMinor      Int
+  discountBasisPoints Int    @default(0)
+  taxRateBasisPoints  Int    @default(0)
+  subtotalMinor       Int
+  discountMinor       Int
+  taxMinor            Int
+  totalMinor          Int
+  sortOrder           Int    @default(0)
+
+  @@index([invoiceId, sortOrder])
 }
 
 model Ticket {

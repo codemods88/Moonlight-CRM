@@ -27,6 +27,10 @@ const REQUIRED_TABLES = [
   "ContactCompany",
   "DealContact",
   "DealCompany",
+  "Quote",
+  "QuoteLine",
+  "Invoice",
+  "InvoiceLine",
   "TicketContact",
   "TicketCompany",
   "Activity",
@@ -88,11 +92,17 @@ describe.skipIf(isPostgres)("database migrations", () => {
     db.close();
   });
 
-  it("stores money as integer dollars and timestamps in UTC", () => {
+  it("stores deal money in major units, document money in minor units, and timestamps in UTC", () => {
     const db = new Database(dbPath, { readonly: true });
     const dealColumns = db.query("PRAGMA table_info('Deal')").all() as { name: string; type: string }[];
     const amount = dealColumns.find((column) => column.name === "amount");
     expect(amount?.type).toBe("INTEGER");
+    for (const table of ["Quote", "QuoteLine", "Invoice", "InvoiceLine"]) {
+      const columns = db.query(`PRAGMA table_info('${table}')`).all() as { name: string; type: string }[];
+      for (const name of ["subtotalMinor", "discountMinor", "taxMinor", "totalMinor"]) {
+        expect(columns.find((column) => column.name === name)?.type).toBe("INTEGER");
+      }
+    }
     const contactColumns = db.query("PRAGMA table_info('Contact')").all() as { name: string; type: string }[];
     expect(contactColumns.some((column) => column.name === "createdAt" && column.type === "DATETIME")).toBe(true);
     db.close();

@@ -170,3 +170,11 @@ The first full-suite run failed `quarantineReview.test.ts`: adding a central `ma
 - **Docs:** deployment and test-report guidance now covers `SMTP_URL`, `SMTP_FROM`, `EMAIL_OUTBOX_DIR` and `SESSION_MAX_ACTIVE`.
 
 Verification: SQLite 292 passed / 1 skipped / 0 failed; PostgreSQL 285 passed / 8 skipped / 0 failed; typecheck, lint, schema validation and production build pass. Browser verification and onboarding were compiled but not viewed in a real browser.
+
+## Commercial money foundation
+
+- Added `Quote`/`QuoteLine` and `Invoice`/`InvoiceLine` tables. Amounts are integer minor units with an explicit currency and decimal snapshot; quantities are thousandths and tax/discount rates are basis points.
+- Added integer-only half-away-from-zero calculations in `backend/src/lib/money.ts`, plus persistence helpers that store calculated line snapshots in one transaction.
+- Added the commercial tables to tenant scoping and migration coverage, with property-based rounding tests and SQLite/PostgreSQL persistence tests.
+
+Existing `Deal.amount` values remain in major units and are not migrated.

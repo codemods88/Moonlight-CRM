@@ -14,17 +14,17 @@ No confirmed P0 (authentication bypass, cross-tenant read, data-loss bug) was fo
 - **SEC-03:** strict `X-Moonlight-CSRF` header for cookie-authenticated mutations.
 - **SEC-04:** database-backed rate-limit buckets shared across replicas.
 - **TEST-03:** expanded cross-workspace adversarial tests for records, settings and search.
+- **DATA-01:** quote and invoice tables store amounts in integer minor units with explicit currency and per-line tax/discount snapshots; rounding is integer-only and property-tested.
 
 ## P1 — before selling as a SaaS
 
 | Order | Item | ID | Acceptance criteria |
 | --- | --- | --- | --- |
 | 1 | API-key network and rotation controls | SEC-06 | CIDR allowlist, per-key quota, last-used IP, expiry warning, dual-key rotation window |
-| 2 | Money model for commercial documents | DATA-01 | Quote/invoice line totals stored in integer minor units; property-based tests for tax/discount rounding |
-| 3 | Quotes and invoices | FEAT-01 | Products, quotes, revisions, approvals, invoices, partial payments, credit notes, PDFs, numbering, tests |
-| 4 | Customer portal | FEAT-02 | Separate identity, invite/accept, scoped reads, quote approval, invoice/payment view, uploads, tickets |
-| 5 | Workflow automation | FEAT-03 | Durable leased worker, triggers/conditions/delays, retries, idempotency, execution history, builder UI |
-| 6 | Independent penetration test | — | External test, remediation of P1 findings, summary published |
+| 2 | Quotes and invoices | FEAT-01 | Products, quotes, revisions, approvals, invoices, partial payments, credit notes, PDFs, numbering, tests |
+| 3 | Customer portal | FEAT-02 | Separate identity, invite/accept, scoped reads, quote approval, invoice/payment view, uploads, tickets |
+| 4 | Workflow automation | FEAT-03 | Durable leased worker, triggers/conditions/delays, retries, idempotency, execution history, builder UI |
+| 5 | Independent penetration test | — | External test, remediation of P1 findings, summary published |
 
 ## P2 — commercial depth and assurance
 

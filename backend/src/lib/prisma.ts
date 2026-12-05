@@ -73,6 +73,8 @@ const TENANT_MODELS = new Set([
   "ApiKey",
   "ServiceAccount",
   "RecordShare",
+  "Quote",
+  "Invoice",
 ]);
 
 const READ_OPERATIONS = new Set([
