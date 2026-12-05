@@ -41,7 +41,7 @@ bun run dev
 
 `bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`. Open the app, choose **Create an account**, enter a company name, and the first account becomes the workspace Super Admin. There are no built-in credentials.
 
-A fresh install has no mail sender, so email verification is not required by default and the first workspace can be created immediately. Set `SMTP_URL` (and optionally `SMTP_FROM`) to require verification, or set `REQUIRE_EMAIL_VERIFICATION=true` to enforce it explicitly. The onboarding screen reports when delivery is not configured instead of claiming an email was sent.
+A fresh install has no mail sender, so email verification is not required by default and the first workspace can be created immediately. Set `SMTP_URL` (and optionally `SMTP_FROM`) to require verification, or set `REQUIRE_EMAIL_VERIFICATION=true` to enforce it explicitly. The onboarding screen reports when delivery is not configured instead of claiming an email was sent. The API logs a startup warning, and admins see a Settings warning, while verification is auto-disabled for lack of a sender.
 
 ### Mailbox setup
 

@@ -16,6 +16,7 @@ import { audit } from "../services/recordWrite";
 import { verifyAuditChain } from "../services/auditChain";
 import { optionalString, requiredString } from "../lib/validate";
 import { csvResponse, toCsv } from "../lib/csv";
+import { emailVerificationSetupWarning } from "../lib/emailVerification";
 import { canManageInstanceBackups } from "../services/instanceBackups";
 import {
   getWorkspaceSettings,
@@ -117,6 +118,7 @@ settings.get("/settings", async (c) => {
     const canAudit = hasPermission(viewer, "audit.read");
     const canManageApiKeys = hasPermission(viewer, "api_keys.manage");
     const canManageBackups = await canManageInstanceBackups(viewer.role, viewer.email);
+    const emailVerificationWarning = emailVerificationSetupWarning();
     const auditLogs = canAudit
       ? await prisma.auditLog.findMany({
           orderBy: { createdAt: "desc" },
@@ -150,6 +152,8 @@ settings.get("/settings", async (c) => {
       canAudit,
       canManageApiKeys,
       canManageBackups,
+      setupWarnings:
+        isAdminRole(viewer.role) && emailVerificationWarning ? [emailVerificationWarning] : undefined,
       permissionCatalog: PERMISSIONS,
       workspace,
     });

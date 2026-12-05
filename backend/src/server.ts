@@ -12,6 +12,7 @@ import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
 import { logger } from "./lib/logger";
 import { rateLimit } from "./lib/rateLimit";
+import { emailVerificationSetupWarning } from "./lib/emailVerification";
 
 async function ensureSchema() {
   try {
@@ -30,6 +31,15 @@ async function ensureSchema() {
 
 export async function startServer() {
   await ensureSchema();
+
+  const emailVerificationWarning = emailVerificationSetupWarning();
+  if (emailVerificationWarning) {
+    logger.warn("setup.email_verification_disabled", {
+      code: emailVerificationWarning.code,
+      detail: emailVerificationWarning.message,
+      action: emailVerificationWarning.action,
+    });
+  }
 
   const app = new Hono();
 

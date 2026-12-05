@@ -64,6 +64,13 @@ type SettingsUser = {
 
 type SettingsTeam = { id: string; name: string; description: string | null; lead: { id: string; name: string } | null };
 
+type SetupWarning = {
+  code: string;
+  title: string;
+  message: string;
+  action: string;
+};
+
 type SettingsData = {
   users: SettingsUser[];
   teams: SettingsTeam[];
@@ -75,6 +82,7 @@ type SettingsData = {
   canAudit?: boolean;
   canManageApiKeys?: boolean;
   canManageBackups?: boolean;
+  setupWarnings?: SetupWarning[];
   permissionCatalog?: { key: string; label: string }[];
   workspace:
     | (WorkspacePreferences & { id: string; name: string; slug: string; teamScoping: boolean; requireMfaForAdmins?: boolean })
@@ -490,6 +498,18 @@ export default function SettingsPage() {
           </Badge>
         ) : null}
       </div>
+
+      {isAdmin && data.setupWarnings?.length ? (
+        <div className="warning-box" role="status" style={{ marginBottom: 16 }}>
+          {data.setupWarnings.map((warning) => (
+            <div key={warning.code}>
+              <div className="strong">{warning.title}</div>
+              <div className="small" style={{ marginTop: 4 }}>{warning.message}</div>
+              <div className="tiny" style={{ marginTop: 6 }}>{warning.action}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       <div className="settings-grid">
         <nav className="settings-nav" aria-label="Settings sections">
