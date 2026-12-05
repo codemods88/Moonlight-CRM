@@ -78,10 +78,26 @@ export default function SignupPage() {
     try {
       const created = await signup(name.trim(), email.trim(), password);
       if (created && !created.emailVerified) {
+        const query = new URLSearchParams();
+        if (inviteToken) {
+          query.set("invite", inviteToken);
+          try {
+            sessionStorage.setItem("moonlight:onboarding-invite-token", inviteToken);
+            sessionStorage.removeItem("moonlight:onboarding-workspace-name");
+          } catch {
+            /* storage unavailable; the query still carries the invite */
+          }
+        } else if (workspaceName.trim()) {
+          query.set("name", workspaceName.trim());
+          try {
+            sessionStorage.setItem("moonlight:onboarding-workspace-name", workspaceName.trim());
+          } catch {
+            /* storage unavailable; the query still carries the name */
+          }
+        }
+        const suffix = query.toString() ? `?${query.toString()}` : "";
         toast.success("Account created. Check your email to verify it before continuing.");
-        navigate(inviteToken ? `/onboarding?invite=${encodeURIComponent(inviteToken)}` : "/onboarding", {
-          replace: true,
-        });
+        navigate(`/onboarding${suffix}`, { replace: true });
         return;
       }
       if (inviteToken) {

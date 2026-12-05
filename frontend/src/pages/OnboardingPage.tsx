@@ -5,15 +5,33 @@ import { SprocketLogo } from "../components/Logo";
 import { Button, Field } from "../components/ui";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { useTitle } from "../lib/hooks";
 import { useToast } from "../lib/toast";
 
 export default function OnboardingPage() {
   const { user, loading, refresh, logout } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
+  useTitle("Set up your workspace");
   const [params] = useSearchParams();
-  const [name, setName] = useState("");
-  const [invite, setInvite] = useState(params.get("invite") ?? "");
+  const [name, setName] = useState(() => {
+    const fromQuery = params.get("name");
+    if (fromQuery) return fromQuery;
+    try {
+      return sessionStorage.getItem("moonlight:onboarding-workspace-name") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [invite, setInvite] = useState(() => {
+    const fromQuery = params.get("invite");
+    if (fromQuery) return fromQuery;
+    try {
+      return sessionStorage.getItem("moonlight:onboarding-invite-token") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [busy, setBusy] = useState(false);
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +50,12 @@ export default function OnboardingPage() {
     setBusy(true);
     try {
       await api.post("/workspaces", { name: name.trim() });
+      try {
+        sessionStorage.removeItem("moonlight:onboarding-workspace-name");
+        sessionStorage.removeItem("moonlight:onboarding-invite-token");
+      } catch {
+        /* storage unavailable */
+      }
       await refresh();
       toast.success("Workspace created.");
       navigate("/contacts", { replace: true });
@@ -65,6 +89,12 @@ export default function OnboardingPage() {
     setBusy(true);
     try {
       await api.post("/workspaces/accept", { token: invite.trim() });
+      try {
+        sessionStorage.removeItem("moonlight:onboarding-workspace-name");
+        sessionStorage.removeItem("moonlight:onboarding-invite-token");
+      } catch {
+        /* storage unavailable */
+      }
       await refresh();
       toast.success("You joined the workspace.");
       navigate("/contacts", { replace: true });
