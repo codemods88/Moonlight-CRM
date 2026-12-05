@@ -16,7 +16,8 @@ import { audit } from "../services/recordWrite";
 import { verifyAuditChain } from "../services/auditChain";
 import { optionalString, requiredString } from "../lib/validate";
 import { csvResponse, toCsv } from "../lib/csv";
-import { emailVerificationWarnings } from "../lib/emailVerification";
+import { emailVerificationPolicy, emailVerificationWarnings } from "../lib/emailVerification";
+import { sendSystemEmail } from "../services/systemEmail";
 import { canManageInstanceBackups } from "../services/instanceBackups";
 import {
   getWorkspaceSettings,
@@ -283,6 +284,36 @@ settings.get("/settings/audit/export.json", async (c) => {
       count: rows.length,
       rows: rows.map(serialiseAudit),
     });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.post("/settings/test-email", async (c) => {
+  try {
+    const { user } = await requireWorkspace(c);
+    if (!isAdminRole(user.role)) {
+      return jsonError(c, 403, "Only an administrator can test email delivery.");
+    }
+    const policy = emailVerificationPolicy();
+    if (!policy.deliveryConfigured) {
+      return c.json(
+        {
+          error: "Email delivery is not configured. Set SMTP_URL or EMAIL_OUTBOX_DIR.",
+          code: "EMAIL_DELIVERY_NOT_CONFIGURED",
+        },
+        400,
+      );
+    }
+    await sendSystemEmail({
+      to: user.email,
+      subject: "Moonlight CRM email delivery test",
+      text: "This message confirms that Moonlight CRM can deliver transactional email.",
+    });
+    await audit(user.id, "settings.test_email", "workspace", user.workspaceId, "Sent an email delivery test", {
+      mode: policy.deliveryMode,
+    });
+    return c.json({ ok: true, mode: policy.deliveryMode, delivered: policy.deliveryMode === "smtp" });
   } catch (error) {
     return handleRouteError(c, error);
   }

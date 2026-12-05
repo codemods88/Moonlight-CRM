@@ -29,6 +29,10 @@
     "db:deploy:postgres": "bun scripts/sync-postgres-schema.ts && bun scripts/prisma-cli.ts migrate deploy --schema backend/prisma/postgresql/schema.prisma",
     "db:smoke:postgres": "bun scripts/postgres-smoke.ts",
     "audit:verify-anchors": "bun scripts/verify-audit-anchors.ts",
+    "bootstrap:status": "bun scripts/bootstrap-admin.ts status",
+    "bootstrap:reset-claim": "bun scripts/bootstrap-admin.ts reset-claim",
+    "bootstrap:repair": "bun scripts/bootstrap-admin.ts repair",
+    "bootstrap:provision": "bun scripts/bootstrap-admin.ts provision",
     "db:restore": "bun scripts/restore-db.ts",
     "mailbox:rotate-keys": "bun scripts/rotate-mailbox-keys.ts"
   },

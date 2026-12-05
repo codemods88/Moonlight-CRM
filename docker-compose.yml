@@ -8,6 +8,8 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8787}
       BETTER_AUTH_URL: ${APP_ORIGIN:-http://localhost:8787}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET in .env}
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      ALLOW_OPEN_BOOTSTRAP: ${ALLOW_OPEN_BOOTSTRAP:-}
       DATABASE_PROVIDER: sqlite
       DATABASE_URL: file:/data/moonlight.db
       BACKUP_DIR: /data/backups

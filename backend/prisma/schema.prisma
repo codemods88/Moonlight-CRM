@@ -1500,6 +1500,22 @@ model JobLease {
   @@index([expiresAt])
 }
 
+// One-shot instance bootstrap state. The fixed id makes the row a singleton;
+// the claim token fences a slow request after its lease has expired.
+model InstanceBootstrap {
+  id             String    @id
+  status         String    @default("claiming")
+  claimToken     String?
+  claimedAt      DateTime?
+  claimExpiresAt DateTime?
+  workspaceId    String?   @unique
+  completedAt    DateTime?
+  lastError      String?
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, claimExpiresAt])
+}
+
 // Instance-wide backup policy and history. These are deliberately not
 // workspace-scoped: a database backup contains every workspace.
 model BackupPolicy {

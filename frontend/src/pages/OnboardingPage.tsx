@@ -18,6 +18,8 @@ export default function OnboardingPage() {
     emailVerificationPolicy,
     setupTokenRequired,
     emailDeliveryConfigured,
+    emailDeliveryMode,
+    bootstrapInProgress,
   } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
@@ -46,6 +48,7 @@ export default function OnboardingPage() {
   const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const unverified = user?.emailVerified === false && emailVerificationRequired;
+  const waitingForBootstrap = Boolean(bootstrapInProgress && !user?.workspace);
 
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
@@ -78,6 +81,9 @@ export default function OnboardingPage() {
       navigate("/contacts", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the workspace.");
+      // The winning request may have completed while this one waited. Refresh
+      // so the Create button closes and the user sees verify/join next steps.
+      await refresh();
     } finally {
       setBusy(false);
     }
@@ -117,6 +123,7 @@ export default function OnboardingPage() {
       navigate("/contacts", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not accept the invitation.");
+      await refresh();
     } finally {
       setBusy(false);
     }
@@ -133,13 +140,26 @@ export default function OnboardingPage() {
           Signed in as {user.email}. Create a new company workspace or join your team with an invitation.
         </p>
 
-        {unverified ? (
+        {waitingForBootstrap ? (
+          <div className="info-box" style={{ marginBottom: 14 }} role="status">
+            <div className="strong">Another account is setting up the first workspace</div>
+            <div className="small" style={{ marginTop: 4 }}>
+              Wait for that setup to finish, then refresh this page. If it completed, you can verify your
+              email or join with an invitation.
+            </div>
+            <Button variant="outline" onClick={() => void refresh()} style={{ marginTop: 10 }}>
+              Refresh status
+            </Button>
+          </div>
+        ) : unverified ? (
           <div className="info-box" style={{ marginBottom: 14 }} role="status">
             <div className="strong">Verify your email address</div>
             <div className="small" style={{ marginTop: 4 }}>
-              {emailDeliveryConfigured
+              {emailDeliveryMode === "smtp"
                 ? `We sent a link to ${user.email}. Open it before creating or joining a workspace.`
-                : "Email delivery is not configured on this instance. An administrator must configure SMTP before you can verify this address."}
+                : emailDeliveryConfigured
+                  ? `Verification for ${user.email} is written to this instance's outbox instead of being delivered. Ask the operator for the link before creating or joining a workspace.`
+                  : "Email delivery is not configured on this instance. An administrator must configure SMTP before you can verify this address."}
             </div>
             {emailDeliveryConfigured ? (
               <Button
@@ -194,7 +214,7 @@ export default function OnboardingPage() {
           <Button
             variant="primary"
             loading={busy}
-            disabled={unverified}
+            disabled={unverified || waitingForBootstrap}
             onClick={() => void createWorkspace()}
             className="btn-block"
           >

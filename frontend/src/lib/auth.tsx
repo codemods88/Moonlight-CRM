@@ -38,6 +38,7 @@ function clearOnboardingDrafts(): void {
 type LoginResult = { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
 type SessionPolicy = { idleTimeoutSeconds: number; warningSeconds: number };
 type EmailVerificationPolicy = "bootstrap" | "required" | "disabled";
+type EmailDeliveryMode = "smtp" | "outbox" | "none";
 
 type MeResponse = {
   user: AuthUser;
@@ -46,6 +47,9 @@ type MeResponse = {
   emailVerificationPolicy?: EmailVerificationPolicy;
   setupTokenRequired?: boolean;
   emailDeliveryConfigured?: boolean;
+  emailDeliveryMode?: EmailDeliveryMode;
+  firstWorkspace?: boolean;
+  bootstrapInProgress?: boolean;
 };
 
 type AuthContextValue = {
@@ -55,6 +59,9 @@ type AuthContextValue = {
   emailVerificationPolicy: EmailVerificationPolicy;
   setupTokenRequired: boolean;
   emailDeliveryConfigured: boolean;
+  emailDeliveryMode: EmailDeliveryMode;
+  firstWorkspace: boolean;
+  bootstrapInProgress: boolean;
   loading: boolean;
   login: (email: string, password: string, rememberMe: boolean) => Promise<LoginResult>;
   signup: (name: string, email: string, password: string) => Promise<AuthUser | null>;
@@ -72,6 +79,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     useState<EmailVerificationPolicy>("bootstrap");
   const [setupTokenRequired, setSetupTokenRequired] = useState(false);
   const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState(false);
+  const [emailDeliveryMode, setEmailDeliveryMode] = useState<EmailDeliveryMode>("none");
+  const [firstWorkspace, setFirstWorkspace] = useState(false);
+  const [bootstrapInProgress, setBootstrapInProgress] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -83,6 +93,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailVerificationPolicy(data.emailVerificationPolicy ?? "bootstrap");
       setSetupTokenRequired(Boolean(data.setupTokenRequired));
       setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
+      setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
+      setFirstWorkspace(Boolean(data.firstWorkspace));
+      setBootstrapInProgress(Boolean(data.bootstrapInProgress));
     } catch {
       setUser(null);
       setSessionPolicy(null);
@@ -90,6 +103,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailVerificationPolicy("bootstrap");
       setSetupTokenRequired(false);
       setEmailDeliveryConfigured(false);
+      setEmailDeliveryMode("none");
+      setFirstWorkspace(false);
+      setBootstrapInProgress(false);
     } finally {
       setLoading(false);
     }
@@ -123,6 +139,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailVerificationPolicy(data.emailVerificationPolicy ?? "bootstrap");
       setSetupTokenRequired(Boolean(data.setupTokenRequired));
       setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
+      setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
+      setFirstWorkspace(Boolean(data.firstWorkspace));
+      setBootstrapInProgress(Boolean(data.bootstrapInProgress));
       return result ?? {};
     },
     [],
@@ -138,6 +157,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailVerificationPolicy(data.emailVerificationPolicy ?? "bootstrap");
       setSetupTokenRequired(Boolean(data.setupTokenRequired));
       setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
+      setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
+      setFirstWorkspace(Boolean(data.firstWorkspace));
+      setBootstrapInProgress(Boolean(data.bootstrapInProgress));
       return data.user;
     },
     [],
@@ -161,6 +183,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       emailVerificationPolicy,
       setupTokenRequired,
       emailDeliveryConfigured,
+      emailDeliveryMode,
+      firstWorkspace,
+      bootstrapInProgress,
       loading,
       login,
       signup,
@@ -174,6 +199,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       emailVerificationPolicy,
       setupTokenRequired,
       emailDeliveryConfigured,
+      emailDeliveryMode,
+      firstWorkspace,
+      bootstrapInProgress,
       loading,
       login,
       signup,

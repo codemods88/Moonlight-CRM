@@ -41,7 +41,18 @@ bun run dev
 
 `bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`. Open the app, choose **Create an account**, enter a company name, and the first account becomes the workspace Super Admin. There are no built-in credentials.
 
-A fresh install has no mail sender, but only its first workspace can be created without email verification. Once that workspace exists, later unverified signups are blocked until `SMTP_URL` is configured. Set `SETUP_TOKEN` to require a setup secret for that first workspace before exposing the instance publicly. `REQUIRE_EMAIL_VERIFICATION=false` is the explicit unsafe opt-out for open, unverified signups. The API logs startup warnings, and admins see Settings warnings, for an open bootstrap, missing mail delivery, or disabled verification.
+A fresh install has no mail sender, but only its first workspace can be created without email verification. The first workspace is protected by a one-shot, database-backed claim, so concurrent verified or unverified requests cannot create two bootstrap workspaces. Once that workspace exists, later unverified signups are blocked until `SMTP_URL` is configured. Set `SETUP_TOKEN` (at least 16 random characters) to require a setup secret for the first workspace, including when the creator's email is already verified. `REQUIRE_EMAIL_VERIFICATION=false` is the explicit unsafe opt-out for open, unverified signups. In production a fresh instance with no workspace and no `SETUP_TOKEN` refuses to start; set `ALLOW_OPEN_BOOTSTRAP=true` only when the first public signup becoming Super Admin is intentional. The API logs startup warnings, and admins see Settings warnings, for an open bootstrap, a weak setup token, an outbox-only sender, missing mail delivery, or disabled verification. After the workspace exists, an administrator can use **Settings → Send test email** to confirm delivery to their own inbox or the configured outbox.
+
+Use the bootstrap inspection and recovery commands before exposing a fresh instance or after an interrupted deployment:
+
+```bash
+bun run bootstrap:status
+bun run bootstrap:reset-claim
+bun run bootstrap:repair --workspace <id> --email <owner@example.com>
+bun run bootstrap:provision --name "Acme Ltd" --email <owner@example.com>
+```
+
+`reset-claim` is only for an empty instance with a stuck claim. `repair` links an owner to an existing workspace that has no members, creates the default sales pipeline if needed, and marks the bootstrap complete. `provision` creates the first workspace for an existing account without opening browser onboarding.
 
 ### Mailbox setup
 
@@ -86,7 +97,8 @@ Open **Settings → API access** to create a service account and issue a key. Th
 | `TRUSTED_ORIGINS` | Optional comma-separated extra allowed origins |
 | `SIGNUP_ALLOWED_DOMAINS` | Optional comma-separated email domains allowed to self-register |
 | `REQUIRE_EMAIL_VERIFICATION` | `bootstrap` (default) requires verification after the first workspace; an unverified account may create only the first workspace while none exists. `true`/`1` always requires verification; `false`/`0` disables it and allows open unverified signups. |
-| `SETUP_TOKEN` | Optional setup secret required for the first workspace while `REQUIRE_EMAIL_VERIFICATION=bootstrap` and no workspace exists. |
+| `SETUP_TOKEN` | Optional setup secret (at least 16 random characters recommended) required for the first workspace while no workspace exists, for verified and unverified accounts. |
+| `ALLOW_OPEN_BOOTSTRAP` | Set to `true` only to let a production instance with no workspace and no `SETUP_TOKEN` start with the first public signup open. |
 | `SEQUENCE_SCHEDULER` | Set to `off` to disable the in-process scheduler |
 | `MAILBOX_ENCRYPTION_KEY` | Optional 32-byte base64/hex key for mailbox credentials; falls back to `BETTER_AUTH_SECRET` |
 | `MAILBOX_IDLE` | Set to `off` to disable IMAP IDLE watchers; polling still runs |
@@ -127,6 +139,10 @@ bun run db:deploy:postgres    # apply committed PostgreSQL migrations
 bun run db:smoke:postgres     # verify PostgreSQL tables, writes and search
 bun run mailbox:rotate-keys   # re-encrypt mailbox credentials after a key change (--dry-run first)
 bun run db:backup      # write a consistent database backup to backups/
+bun run bootstrap:status     # inspect workspaces, claim state and orphan workspaces
+bun run bootstrap:reset-claim # clear a stuck claim on an empty instance
+bun run bootstrap:repair --workspace <id> --email <email> # link an orphan's owner
+bun run bootstrap:provision --name <name> --email <email> # pre-create the first workspace
 bun run db:restore backups/<file>.db --force
 ```
 
@@ -136,13 +152,13 @@ A SQLite database created before the migration history was rewritten is upgraded
 
 ## Production
 
-Set `APP_ORIGIN`, `BETTER_AUTH_URL` and a random `BETTER_AUTH_SECRET` of at least 32 characters. The server refuses to start in production without the auth URL and secret, so a restart cannot silently generate a new signing key and sign everyone out.
+Set `APP_ORIGIN`, `BETTER_AUTH_URL` and a random `BETTER_AUTH_SECRET` of at least 32 characters. The server refuses to start in production without the auth URL and secret, so a restart cannot silently generate a new signing key and sign everyone out. On a fresh production database it also refuses to start without `SETUP_TOKEN`, unless `ALLOW_OPEN_BOOTSTRAP=true` is set deliberately.
 
 ### Docker
 
 ```bash
 cp .env.example .env
-# set BETTER_AUTH_SECRET and APP_ORIGIN
+# set BETTER_AUTH_SECRET, APP_ORIGIN and a long random SETUP_TOKEN
 docker compose up --build
 ```
 
@@ -177,6 +193,7 @@ Prisma client and starts a health-checked database:
 ```bash
 POSTGRES_PASSWORD='replace-with-a-strong-password' \
 BETTER_AUTH_SECRET='replace-with-a-32-character-secret' \
+SETUP_TOKEN='replace-with-a-long-random-setup-token' \
 docker compose -f docker-compose.postgres.yml up --build
 ```
 

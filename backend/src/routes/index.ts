@@ -293,6 +293,9 @@ api.get("/me", async (c) => {
     emailVerificationPolicy: workspaceAccess.policy,
     setupTokenRequired: workspaceAccess.setupTokenRequired,
     emailDeliveryConfigured: workspaceAccess.deliveryConfigured,
+    emailDeliveryMode: workspaceAccess.deliveryMode,
+    firstWorkspace: workspaceAccess.firstWorkspace,
+    bootstrapInProgress: workspaceAccess.bootstrapInProgress,
   });
 });
 

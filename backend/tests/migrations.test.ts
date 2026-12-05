@@ -54,6 +54,7 @@ const REQUIRED_TABLES = [
   "Mailbox",
   "MailboxAccess",
   "MailboxAttachment",
+  "InstanceBootstrap",
 ];
 
 const isPostgres = process.env.DATABASE_PROVIDER === "postgresql";

@@ -186,6 +186,7 @@ export default function SettingsPage() {
   const [resetLink, setResetLink] = useState<{ name: string; email: string; url: string } | null>(null);
   const [resetLinkOpener, setResetLinkOpener] = useState<HTMLElement | null>(null);
   const [resetLinkLoading, setResetLinkLoading] = useState<string | null>(null);
+  const [testEmailBusy, setTestEmailBusy] = useState(false);
 
   useEffect(() => {
     const applyHash = () => {
@@ -200,6 +201,25 @@ export default function SettingsPage() {
   const changeSection = (key: string) => {
     setSection(key);
     window.history.replaceState(null, "", `#${key}`);
+  };
+
+  const sendTestEmail = async () => {
+    setTestEmailBusy(true);
+    try {
+      const result = await api.post<{ mode: "smtp" | "outbox"; delivered: boolean }>(
+        "/settings/test-email",
+        {},
+      );
+      toast.success(
+        result.delivered
+          ? "Test email sent. Check the administrator inbox."
+          : "Test email written to the configured email outbox.",
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not send the test email.");
+    } finally {
+      setTestEmailBusy(false);
+    }
   };
 
   const updateUser = async (userId: string, payload: { role?: string; teamId?: string | null }) => {
@@ -508,6 +528,27 @@ export default function SettingsPage() {
               <div className="tiny" style={{ marginTop: 6 }}>{warning.action}</div>
             </div>
           ))}
+          <Button
+            variant="outline"
+            loading={testEmailBusy}
+            onClick={() => void sendTestEmail()}
+            style={{ marginTop: 12 }}
+          >
+            Send test email
+          </Button>
+        </div>
+      ) : null}
+
+      {isAdmin && !data.setupWarnings?.length ? (
+        <div className="row-between" style={{ marginBottom: 16 }}>
+          <span className="small muted">Check transactional email delivery</span>
+          <Button
+            variant="outline"
+            loading={testEmailBusy}
+            onClick={() => void sendTestEmail()}
+          >
+            Send test email
+          </Button>
         </div>
       ) : null}
 

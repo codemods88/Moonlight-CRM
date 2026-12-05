@@ -17,8 +17,18 @@ export async function collectMetrics(now = new Date(), workspaceId?: string): Pr
   // Bearer-token scrapes are deployment-wide; a signed-in Super Admin sees
   // only their own workspace so metrics cannot leak another tenant's volume.
   const scope = workspaceId ? { workspaceId } : {};
-  const [outboxCounts, oldestQueued, syncMailboxes, slaTotal, slaActive, realtimeBacklog, backupPolicy, backupCounts] =
-    await Promise.all([
+  const [
+    outboxCounts,
+    oldestQueued,
+    syncMailboxes,
+    slaTotal,
+    slaActive,
+    realtimeBacklog,
+    backupPolicy,
+    backupCounts,
+    bootstrap,
+    workspaceCount,
+  ] = await Promise.all([
       prismaUnscoped.emailOutbox.groupBy({
         by: ["status"],
         where: scope,
@@ -53,6 +63,8 @@ export async function collectMetrics(now = new Date(), workspaceId?: string): Pr
       }),
       prismaUnscoped.backupPolicy.findUnique({ where: { id: "instance" } }),
       prismaUnscoped.backupRun.groupBy({ by: ["status"], _count: { _all: true } }),
+      prismaUnscoped.instanceBootstrap.findUnique({ where: { id: "instance" } }),
+      prismaUnscoped.workspace.count(),
     ]);
 
   const counts = new Map(outboxCounts.map((row) => [row.status, row._count._all]));
@@ -133,6 +145,39 @@ export async function collectMetrics(now = new Date(), workspaceId?: string): Pr
         (status) => `moonlight_backup_runs_total{status="${status}"} ${backupCountsByStatus.get(status) ?? 0}`,
       ),
     ),
+    ...(workspaceId
+      ? []
+      : [
+          metric(
+            "moonlight_workspaces_total",
+            "Total workspaces on the instance.",
+            "gauge",
+            [`moonlight_workspaces_total ${workspaceCount}`],
+          ),
+          metric(
+            "moonlight_bootstrap_state",
+            "Singleton first-workspace bootstrap state (idle when no row exists).",
+            "gauge",
+            ["idle", "claiming", "completed", "failed"].map(
+              (status) =>
+                `moonlight_bootstrap_state{status="${status}"} ${
+                  (bootstrap?.status ?? "idle") === status ? 1 : 0
+                }`,
+            ),
+          ),
+          metric(
+            "moonlight_bootstrap_claim_expires_in_seconds",
+            "Seconds until the active bootstrap claim expires; -1 when no claim is active.",
+            "gauge",
+            [
+              `moonlight_bootstrap_claim_expires_in_seconds ${
+                bootstrap?.claimExpiresAt
+                  ? Math.max(0, Math.floor((bootstrap.claimExpiresAt.getTime() - now.getTime()) / 1000))
+                  : -1
+              }`,
+            ],
+          ),
+        ]),
   ];
 
   return `${lines.join("\n\n")}\n`;

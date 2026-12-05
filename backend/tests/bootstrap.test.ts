@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { getTestServer, ORIGIN, request, type Session } from "./helpers";
 
-const TOKEN = `setup-${Date.now().toString(36)}`;
+const TOKEN = "setup-token-for-bootstrap-tests-2026";
 
 beforeAll(async () => {
   delete process.env.SMTP_URL;

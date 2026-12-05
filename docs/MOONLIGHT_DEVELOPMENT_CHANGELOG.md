@@ -7,11 +7,14 @@ All notable changes made during the audit/development programme. This file recor
 ### Changed
 
 1. **Verification default** — `REQUIRE_EMAIL_VERIFICATION=bootstrap` now permits unverified workspace creation only while the instance has no workspace. Later unverified signups are blocked until verification is available.
-2. **Setup token** — optional `SETUP_TOKEN` gates the first workspace; it is compared before the workspace is created and is not logged.
+2. **Setup token** — optional `SETUP_TOKEN` gates every first-workspace creation, including for already-verified accounts; it is compared before the workspace is created and is not logged. Failed attempts are rate-limited and logged without the token.
 3. **Unsafe opt-out** — `REQUIRE_EMAIL_VERIFICATION=false` remains the explicit way to allow open, unverified workspace creation.
-4. **Atomic bootstrap** — a database-backed `JobLease` claim serializes the first-workspace path across requests and replicas. A failed request releases only its own claim; an expired claim can be reclaimed.
-5. **Warnings** — startup and admin Settings warnings now distinguish an open bootstrap, missing mail delivery, and explicitly disabled verification.
-6. **Tests** — `bootstrap.test.ts` covers an empty instance, setup token enforcement, closing the bypass after the first workspace, and the explicit opt-out; `bootstrapConcurrency.test.ts` covers atomic claim and concurrent unverified requests; `firstRun.test.ts` covers warning policy and admin visibility.
+4. **Atomic bootstrap** — a singleton `InstanceBootstrap` row serializes verified and unverified first-workspace requests. The workspace, default pipeline, creator link, and claim completion happen in one transaction; a stale claim cannot finalize, and a repeated request cannot move an existing member and strand a workspace.
+5. **Production fail-closed** — a production instance with no workspace and no `SETUP_TOKEN` refuses to start unless `ALLOW_OPEN_BOOTSTRAP=true` is explicitly set. A fresh deployment can therefore not silently expose the first-signup Super Admin window.
+6. **Recovery and readiness** — `bootstrap:status`, `bootstrap:reset-claim`, `bootstrap:repair`, and `bootstrap:provision` inspect claim state, clear a stuck empty-instance claim, link an owner to an orphaned workspace, or pre-create the first workspace for an existing account. Administrators can send a test email from Settings, and startup/Settings warnings cover weak setup tokens and production outbox-only delivery.
+7. **Onboarding** — the page refreshes after a conflict, disables creation while another bootstrap is in progress, explains outbox-only verification, and requires the setup token for verified first-workspace creators.
+8. **Observability** — bootstrap claim conflicts, token rejection, completion and failure are structured log events; deployment-wide metrics expose workspace count and bootstrap state. Unknown verification policy values and weak setup tokens no longer pass silently.
+9. **Tests** — `bootstrap.test.ts` covers setup token enforcement and closing the bypass; `bootstrapVerified.test.ts` covers a verified first-workspace creator; `bootstrapConcurrency.test.ts` covers atomic claims plus verified and unverified requests; `bootstrapFinalization.test.ts` covers stale-claim fencing and duplicate-request rollback; `bootstrapRateLimit.test.ts` covers repeated token failures; `bootstrapProcesses.test.ts` covers two operating-system processes; `setupEmail.test.ts` covers the administrator test email; `firstRun.test.ts` covers warnings, strict policy parsing, and production fail-closed selection.
 
 ## 2026-12-05 — Increment 1f: signed external audit anchors
 

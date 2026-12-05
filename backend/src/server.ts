@@ -12,7 +12,7 @@ import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
 import { logger } from "./lib/logger";
 import { rateLimit } from "./lib/rateLimit";
-import { emailVerificationWarnings } from "./lib/emailVerification";
+import { emailVerificationWarnings, productionBootstrapError } from "./lib/emailVerification";
 
 async function ensureSchema() {
   try {
@@ -32,7 +32,11 @@ async function ensureSchema() {
 export async function startServer() {
   await ensureSchema();
 
-  const setupWarnings = emailVerificationWarnings(await prismaUnscoped.workspace.count());
+  const workspaceCount = await prismaUnscoped.workspace.count();
+  const bootstrapError = productionBootstrapError(workspaceCount);
+  if (bootstrapError) throw new Error(bootstrapError);
+
+  const setupWarnings = emailVerificationWarnings(workspaceCount);
   for (const warning of setupWarnings) {
     logger.warn("setup.warning", {
       code: warning.code,
@@ -147,6 +151,7 @@ export async function startServer() {
   app.use("/api/account/sessions", rateLimit("session-admin", 60, 60_000));
   app.use("/api/account/sessions/*", rateLimit("session-admin", 60, 60_000));
   app.use("/api/workspaces", rateLimit("workspace-create", 10, 60_000));
+  app.use("/api/settings/test-email", rateLimit("settings-test-email", 5, 15 * 60_000));
   app.use("/api/workspaces/accept", rateLimit("invite-accept", 20, 60_000));
   app.use("/api/workspaces/invite", rateLimit("invite-preview", 60, 60_000));
   app.use("/api/workspaces/invite/*", rateLimit("invite-preview", 60, 60_000));

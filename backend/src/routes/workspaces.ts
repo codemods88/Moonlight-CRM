@@ -5,9 +5,13 @@ import { handleRouteError, isAdminRole, jsonError, requireUser, requireWorkspace
 import { audit } from "../services/recordWrite";
 import { requiredString, optionalString } from "../lib/validate";
 import { emailVerificationRequired } from "../lib/emailVerification";
+import { consumeRateLimit } from "../lib/rateLimit";
+import { errorFields, logger } from "../lib/logger";
 import {
+  BootstrapClaimLostError,
   claimWorkspaceBootstrap,
-  releaseWorkspaceBootstrap,
+  failWorkspaceBootstrap,
+  finalizeWorkspaceBootstrap,
   setupTokenMatches,
   workspaceCreationAccess,
 } from "../lib/workspaceBootstrap";
@@ -19,8 +23,26 @@ import {
   serializePermissions,
   type Permission,
 } from "../lib/permissions";
+import { createDefaultPipeline, NEW_WORKSPACE_DEFAULTS } from "../lib/workspaceDefaults";
 
 const workspaces = new Hono();
+
+class WorkspaceAlreadyJoinedError extends Error {
+  constructor() {
+    super("You already belong to a workspace.");
+    this.name = "WorkspaceAlreadyJoinedError";
+  }
+}
+
+function setupTokenClientKey(c: { req: { header: (name: string) => string | undefined } }): string {
+  const forwarded = c.req.header("x-forwarded-for");
+  return (
+    forwarded?.split(",")[0]?.trim() ||
+    c.req.header("x-real-ip") ||
+    c.req.header("cf-connecting-ip") ||
+    "unknown"
+  );
+}
 
 function inviteTokenHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -35,30 +57,6 @@ function parseStringList(value: string | null | undefined): string[] {
     return [];
   }
 }
-
-/**
- * Defaults for a newly created workspace. The product is UK-first, but these
- * are written explicitly at creation time rather than as database defaults so
- * upgrading the application never rewrites an existing workspace's settings.
- */
-export const NEW_WORKSPACE_DEFAULTS = {
-  currency: "GBP",
-  timezone: "Europe/London",
-  currencyDecimals: 2,
-  dateFormat: "dd/MM/yyyy",
-  timeFormat: "24h",
-  weekStartsOn: 1,
-  fiscalYearStartMonth: 4,
-} as const;
-
-const DEFAULT_STAGES = [
-  { name: "New", probability: 10, order: 1 },
-  { name: "Qualified", probability: 30, order: 2 },
-  { name: "Proposal", probability: 60, order: 3 },
-  { name: "Negotiation", probability: 80, order: 4 },
-  { name: "Closed won", probability: 100, order: 5, isClosedWon: true },
-  { name: "Closed lost", probability: 0, order: 6, isClosedLost: true },
-];
 
 function slugify(name: string) {
   const base = name
@@ -116,19 +114,50 @@ workspaces.post("/workspaces", async (c) => {
         403,
       );
     }
-    if (access.setupTokenRequired && !setupTokenMatches(body.setupToken)) {
-      return c.json(
-        {
-          error: "Enter the setup token configured on this server to create the first workspace.",
-          code: "SETUP_TOKEN_REQUIRED",
-        },
-        403,
+    if (access.setupTokenRequired) {
+      const attempt = await consumeRateLimit(
+        `setup-token:${setupTokenClientKey(c)}`,
+        5,
+        15 * 60_000,
       );
+      if (!attempt.ok) {
+        logger.warn("bootstrap.setup_token_rate_limited", { userId: user.id });
+        await audit(
+          user.id,
+          "bootstrap.setup_token_rate_limited",
+          "instance",
+          null,
+          "Rate-limited a first-workspace setup-token attempt",
+        ).catch(() => undefined);
+        c.header("Retry-After", String(attempt.retryAfter));
+        return c.json(
+          { error: "Too many setup-token attempts. Try again later.", code: "SETUP_TOKEN_RATE_LIMITED" },
+          429,
+        );
+      }
+      if (!setupTokenMatches(body.setupToken)) {
+        logger.warn("bootstrap.setup_token_rejected", { userId: user.id });
+        await audit(
+          user.id,
+          "bootstrap.setup_token_rejected",
+          "instance",
+          null,
+          "Rejected a first-workspace setup token",
+        ).catch(() => undefined);
+        return c.json(
+          {
+            error: "Enter the setup token configured on this server to create the first workspace.",
+            code: "SETUP_TOKEN_REQUIRED",
+          },
+          403,
+        );
+      }
     }
     const name = requiredString(body.name, "Workspace name", 80);
     if (access.bootstrapAllowed) {
       bootstrapClaim = await claimWorkspaceBootstrap();
       if (!bootstrapClaim) {
+        logger.warn("bootstrap.claim_conflict", { userId: user.id });
         return c.json(
           {
             error: "Another account is already setting up the first workspace. Try again shortly.",
@@ -139,24 +168,62 @@ workspaces.post("/workspaces", async (c) => {
       }
     }
     const slug = await uniqueSlug(name);
-    const workspace = await prismaUnscoped.workspace.create({
-      data: { name, slug, ...NEW_WORKSPACE_DEFAULTS },
-    });
-    await runWithWorkspace(workspace.id, async () => {
-      await prisma.pipeline.create({
-        data: {
-          name: "Sales pipeline",
-          objectType: "deal",
-          isDefault: true,
-          stages: { create: DEFAULT_STAGES },
-        },
+    const workspace = await prismaUnscoped.$transaction(async (tx) => {
+      const created = await tx.workspace.create({
+        data: { name, slug, ...NEW_WORKSPACE_DEFAULTS },
       });
-      await audit(user.id, "workspace.created", "workspace", workspace.id, `Created workspace ${workspace.name}`);
+      await createDefaultPipeline(tx, created.id);
+      // A second tab or a repeated request must not move an already-linked
+      // user to a new workspace and strand the first one without members.
+      const linked = await tx.user.updateMany({
+        where: { id: user.id, workspaceId: null },
+        data: { workspaceId: created.id, role: "super_admin" },
+      });
+      if (linked.count !== 1) throw new WorkspaceAlreadyJoinedError();
+      if (bootstrapClaim) await finalizeWorkspaceBootstrap(tx, bootstrapClaim, created.id);
+      return created;
     });
-    await prismaUnscoped.user.update({ where: { id: user.id }, data: { workspaceId: workspace.id, role: "super_admin" } });
+    try {
+      await runWithWorkspace(workspace.id, async () => {
+        await audit(
+          user.id,
+          "workspace.created",
+          "workspace",
+          workspace.id,
+          `Created workspace ${workspace.name}`,
+        );
+      });
+    } catch (error) {
+      // The workspace and its Super Admin are already durable. Do not turn a
+      // failed audit append into an onboarding failure or an orphaned tenant.
+      logger.error("bootstrap.audit_failed", {
+        workspaceId: workspace.id,
+        userId: user.id,
+        ...errorFields(error),
+      });
+    }
+    logger.info("bootstrap.workspace_created", {
+      workspaceId: workspace.id,
+      userId: user.id,
+      claimed: Boolean(bootstrapClaim),
+    });
     return c.json({ workspace }, 201);
   } catch (error) {
-    if (bootstrapClaim) await releaseWorkspaceBootstrap(bootstrapClaim);
+    if (bootstrapClaim) await failWorkspaceBootstrap(bootstrapClaim, error);
+    if (error instanceof BootstrapClaimLostError) {
+      logger.warn("bootstrap.claim_lost", { ...errorFields(error) });
+      return c.json(
+        {
+          error: "The first-workspace setup took too long and its claim expired. Try again.",
+          code: "WORKSPACE_BOOTSTRAP_CLAIM_LOST",
+        },
+        409,
+      );
+    }
+    if (error instanceof WorkspaceAlreadyJoinedError) {
+      return jsonError(c, 409, "You already belong to a workspace.");
+    }
+    if (bootstrapClaim) logger.error("bootstrap.failed", { ...errorFields(error) });
     return handleRouteError(c, error);
   }
 });

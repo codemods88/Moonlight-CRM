@@ -1,5 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { emailVerificationPolicy, emailVerificationWarnings } from "../src/lib/emailVerification";
+import {
+  emailVerificationPolicy,
+  emailVerificationWarnings,
+  productionBootstrapError,
+} from "../src/lib/emailVerification";
 import { apiJson, getTestServer, login, ORIGIN, request, type Session } from "./helpers";
 
 const run = Date.now().toString(36);
@@ -51,7 +55,12 @@ describe("email verification policy", () => {
       "BOOTSTRAP_WORKSPACE_OPEN",
     ]);
 
-    process.env.SETUP_TOKEN = "setup-secret";
+    process.env.SETUP_TOKEN = "short-token";
+    expect(emailVerificationWarnings(0).map((warning) => warning.code)).toEqual([
+      "SETUP_TOKEN_WEAK",
+    ]);
+
+    process.env.SETUP_TOKEN = "long-enough-setup-token-for-tests-1234";
     expect(emailVerificationWarnings(0)).toEqual([]);
     delete process.env.SETUP_TOKEN;
 
@@ -72,6 +81,49 @@ describe("email verification policy", () => {
     process.env.REQUIRE_EMAIL_VERIFICATION = "bootstrap";
     process.env.SMTP_URL = "smtps://user:pass@smtp.example.test:465";
     expect(emailVerificationWarnings(1)).toEqual([]);
+  });
+
+  it("rejects an unknown verification policy instead of silently weakening it", () => {
+    process.env.REQUIRE_EMAIL_VERIFICATION = "required-ish";
+    expect(() => emailVerificationPolicy()).toThrow("REQUIRE_EMAIL_VERIFICATION");
+  });
+
+  it("warns when production verification mail is only written to an outbox", () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    delete process.env.SMTP_URL;
+    process.env.EMAIL_OUTBOX_DIR = "/tmp/moonlight-verification-outbox";
+    try {
+      expect(emailVerificationWarnings(1).map((warning) => warning.code)).toContain(
+        "EMAIL_DELIVERY_OUTBOX_ONLY",
+      );
+    } finally {
+      delete process.env.EMAIL_OUTBOX_DIR;
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+    }
+  });
+
+  it("fails closed for a fresh production instance unless explicitly allowed", () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    delete process.env.SETUP_TOKEN;
+    delete process.env.ALLOW_OPEN_BOOTSTRAP;
+    try {
+      expect(productionBootstrapError(0)).toContain("SETUP_TOKEN");
+      expect(productionBootstrapError(1)).toBeNull();
+      process.env.SETUP_TOKEN = "short";
+      expect(productionBootstrapError(0)).toContain("at least");
+      process.env.SETUP_TOKEN = "long-enough-setup-token-for-tests-1234";
+      expect(productionBootstrapError(0)).toBeNull();
+      delete process.env.SETUP_TOKEN;
+      process.env.ALLOW_OPEN_BOOTSTRAP = "true";
+      expect(productionBootstrapError(0)).toBeNull();
+    } finally {
+      delete process.env.ALLOW_OPEN_BOOTSTRAP;
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+    }
   });
 
   it("shows the setup warning to admins but not members", async () => {

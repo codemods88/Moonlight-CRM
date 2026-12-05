@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
-import { claimWorkspaceBootstrap, releaseWorkspaceBootstrap } from "../src/lib/workspaceBootstrap";
-import { getTestServer, ORIGIN, request, type Session } from "./helpers";
+import { claimWorkspaceBootstrap, failWorkspaceBootstrap } from "../src/lib/workspaceBootstrap";
+import { getTestServer, markEmailVerified, ORIGIN, request, type Session } from "./helpers";
 
 const run = Date.now().toString(36);
 
@@ -38,11 +38,31 @@ async function signup(label: string): Promise<Session> {
 }
 
 describe("first-workspace concurrency", () => {
-  it("claims the bootstrap lease atomically", async () => {
+  it("claims the bootstrap state atomically", async () => {
     const claims = await Promise.all([claimWorkspaceBootstrap(), claimWorkspaceBootstrap()]);
     expect(claims.filter(Boolean)).toHaveLength(1);
     const token = claims.find((claim): claim is string => Boolean(claim));
-    if (token) await releaseWorkspaceBootstrap(token);
+    if (token) await failWorkspaceBootstrap(token, new Error("test release"));
+  });
+
+  it("makes a verified first-workspace request take the claim too", async () => {
+    const verified = await signup("verified");
+    await markEmailVerified(`bootstrap.verified.${run}@example.test`);
+    const held = await claimWorkspaceBootstrap();
+    expect(held).toBeTruthy();
+    const me = (await (await request(verified, "/api/me")).json()) as {
+      bootstrapInProgress: boolean;
+    };
+    expect(me.bootstrapInProgress).toBe(true);
+    const blocked = await request(verified, "/api/workspaces", {
+      method: "POST",
+      json: { name: "Verified First" },
+    });
+    expect(blocked.status).toBe(409);
+    expect(((await blocked.json()) as { code?: string }).code).toBe(
+      "WORKSPACE_BOOTSTRAP_IN_PROGRESS",
+    );
+    if (held) await failWorkspaceBootstrap(held, new Error("test release"));
   });
 
   it("lets only one unverified request create the first workspace", async () => {
