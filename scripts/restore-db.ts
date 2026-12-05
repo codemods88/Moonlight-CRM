@@ -23,6 +23,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { libpqTarget } from "./pg-url";
 import {
   attachmentsArchiveFor,
   discardPreparedRestore,
@@ -228,6 +229,7 @@ async function validatePostgresBackup(source: string): Promise<void> {
 async function restorePostgres(source: string, database: string): Promise<void> {
   const pgDump = binary("PG_DUMP", "pg_dump");
   const pgRestore = binary("PG_RESTORE", "pg_restore");
+  const target = libpqTarget(database);
   await validatePostgresBackup(source);
 
   // Snapshot the current database before pg_restore --clean removes objects.
@@ -235,16 +237,18 @@ async function restorePostgres(source: string, database: string): Promise<void> 
     dirname(source),
     `${basename(source, ".dump")}.pre-restore-${stamp()}.dump`,
   );
+  const snapshotArgs = [
+    pgDump,
+    "--format=custom",
+    "--no-owner",
+    "--no-privileges",
+    "--no-password",
+    `--file=${safety}`,
+  ];
+  if (target.schema) snapshotArgs.push(`--schema=${target.schema}`);
+  snapshotArgs.push(target.url);
   const snapshot = Bun.spawn({
-    cmd: [
-      pgDump,
-      "--format=custom",
-      "--no-owner",
-      "--no-privileges",
-      "--no-password",
-      `--file=${safety}`,
-      database,
-    ],
+    cmd: snapshotArgs,
     stdout: "inherit",
     stderr: "inherit",
   });
@@ -259,17 +263,18 @@ async function restorePostgres(source: string, database: string): Promise<void> 
     /* non-POSIX filesystems may not support chmod */
   }
 
+  const restoreArgs = [
+    pgRestore,
+    "--clean",
+    "--if-exists",
+    "--no-owner",
+    "--no-privileges",
+    "--no-password",
+  ];
+  if (target.schema) restoreArgs.push(`--schema=${target.schema}`);
+  restoreArgs.push(`--dbname=${target.url}`, source);
   const restore = Bun.spawn({
-    cmd: [
-      pgRestore,
-      "--clean",
-      "--if-exists",
-      "--no-owner",
-      "--no-privileges",
-      "--no-password",
-      `--dbname=${database}`,
-      source,
-    ],
+    cmd: restoreArgs,
     stdout: "inherit",
     stderr: "inherit",
   });

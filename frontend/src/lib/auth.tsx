@@ -27,12 +27,15 @@ function applyWorkspacePreferences(user: AuthUser | null): void {
 }
 
 type LoginResult = { twoFactorRedirect?: boolean; twoFactorMethods?: string[] };
+type SessionPolicy = { idleTimeoutSeconds: number; warningSeconds: number };
+type MeResponse = { user: AuthUser; sessionPolicy?: SessionPolicy };
 
 type AuthContextValue = {
   user: AuthUser | null;
+  sessionPolicy: SessionPolicy | null;
   loading: boolean;
   login: (email: string, password: string, rememberMe: boolean) => Promise<LoginResult>;
-  signup: (name: string, email: string, password: string) => Promise<void>;
+  signup: (name: string, email: string, password: string) => Promise<AuthUser | null>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 };
@@ -41,14 +44,17 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [sessionPolicy, setSessionPolicy] = useState<SessionPolicy | null>(null);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
     try {
-      const data = await api.get<{ user: AuthUser }>("/me");
+      const data = await api.get<MeResponse>("/me");
       setUser(data.user);
+      setSessionPolicy(data.sessionPolicy ?? null);
     } catch {
       setUser(null);
+      setSessionPolicy(null);
     } finally {
       setLoading(false);
     }
@@ -63,7 +69,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user]);
 
   useEffect(() => {
-    const handler = () => setUser(null);
+    const handler = () => {
+      setUser(null);
+      setSessionPolicy(null);
+    };
     window.addEventListener("auth:expired", handler);
     return () => window.removeEventListener("auth:expired", handler);
   }, []);
@@ -72,8 +81,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (email: string, password: string, rememberMe: boolean): Promise<LoginResult> => {
       const result = await api.post<LoginResult>("/auth/sign-in/email", { email, password, rememberMe });
       if (result?.twoFactorRedirect) return result;
-      const data = await api.get<{ user: AuthUser }>("/me");
+      const data = await api.get<MeResponse>("/me");
       setUser(data.user);
+      setSessionPolicy(data.sessionPolicy ?? null);
       return result ?? {};
     },
     [],
@@ -82,8 +92,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signup = useCallback(
     async (name: string, email: string, password: string) => {
       await api.post("/auth/sign-up/email", { name, email, password });
-      const data = await api.get<{ user: AuthUser }>("/me");
+      const data = await api.get<MeResponse>("/me");
       setUser(data.user);
+      setSessionPolicy(data.sessionPolicy ?? null);
+      return data.user;
     },
     [],
   );
@@ -93,12 +105,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.post("/auth/sign-out", {});
     } finally {
       setUser(null);
+      setSessionPolicy(null);
     }
   }, []);
 
   const value = useMemo(
-    () => ({ user, loading, login, signup, logout, refresh }),
-    [user, loading, login, signup, logout, refresh],
+    () => ({ user, sessionPolicy, loading, login, signup, logout, refresh }),
+    [user, sessionPolicy, loading, login, signup, logout, refresh],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

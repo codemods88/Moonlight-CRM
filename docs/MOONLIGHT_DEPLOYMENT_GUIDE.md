@@ -17,6 +17,15 @@ This guide describes the repository as it exists after the 5 December 2026 incre
 | `APP_ORIGIN` | Public browser origin, e.g. `https://crm.example.com` |
 | `BETTER_AUTH_URL` | Auth base URL, normally the same as `APP_ORIGIN` |
 | `BETTER_AUTH_SECRET` | Random 32+ character session signing secret |
+| `AUDIT_ANCHOR_DIR` | Append-only or offsite directory for daily signed audit-chain anchors |
+| `AUDIT_ANCHOR_KEY` | Random 32+ character HMAC key for audit anchors; independent of the auth secret |
+| `AUDIT_ANCHOR_HOUR_UTC` | Daily anchor hour, 0–23; default 2 |
+| `SESSION_IDLE_MINUTES` | Idle timeout in minutes; default 30, bounded to 5–1440 |
+| `SESSION_IDLE_WARNING_MINUTES` | Warning lead time in minutes; default 2, bounded below the idle timeout |
+| `SESSION_MAX_ACTIVE` | Concurrent sessions per member; default 10, bounded to 1–100 |
+| `SMTP_URL` | SMTP connection URL for verification mail, for example `smtps://user:pass@smtp.example.com:465` |
+| `SMTP_FROM` | From address for verification mail; defaults to `Moonlight CRM <no-reply@localhost>` |
+| `EMAIL_OUTBOX_DIR` | Optional local/test JSON capture instead of SMTP; never use as production delivery |
 | `DATABASE_URL` | `file:./dev.db` or a PostgreSQL URL |
 | `DATABASE_PROVIDER` | `sqlite` or `postgresql`; inferred when omitted |
 | `TRUSTED_ORIGINS` | Optional comma-separated extra origins |
@@ -96,7 +105,7 @@ The container applies migrations, serves the built frontend and exposes `8787`. 
 1. Run PostgreSQL and set `connection_limit` or use PgBouncer.
 2. Run migrations once as a deploy step, before additional replicas start.
 3. Designate one replica for the sequence scheduler; set `SEQUENCE_SCHEDULER=off` elsewhere.
-4. Add shared rate limits, body-size limits and TLS at the proxy; the app’s limits are process-local.
+4. Add body-size limits and TLS at the proxy; application rate limits are shared in the database.
 5. Set a strong `BETTER_AUTH_SECRET`; production refuses to start without the auth URL and secret.
 6. Configure an attachment scanner and treat failures as quarantined.
 7. Send logs, audit exports and backups to append-only/offsite storage.
@@ -115,7 +124,19 @@ Backups are written owner-only and optionally encrypted. Restore validates the f
 
 ## 8. Audit chain verification
 
-After deployment, `GET /api/settings/audit/verify` (requires `audit.read`) recomputes the workspace chain. It returns `ok`, `checked`, `legacy` (pre-chain rows) and the first broken entry, if any. Run it after restoring a backup and on a schedule. The chain detects edits and truncation inside the database; copy audit exports to append-only storage for an independent anchor.
+After deployment, `GET /api/settings/audit/verify` (requires `audit.read`) recomputes the workspace chain. It returns `ok`, `checked`, `legacy` (pre-chain rows), the first broken entry if any, and `truncated`/`nextSequence` when a run was capped. The check reads entries in bounded batches, so it never loads the whole log into memory. Omit the query parameters to verify the whole chain; pass `?limit=N` (1–10,000) to cap one run and `?after=<nextSequence>&limit=N` to resume it. Run it after restoring a backup and on a schedule.
+
+### Daily signed anchors
+
+Set `AUDIT_ANCHOR_DIR` to an append-only mount or offsite replica and `AUDIT_ANCHOR_KEY` to a random 32+ character secret kept separately from `BETTER_AUTH_SECRET`. Once per UTC day after `AUDIT_ANCHOR_HOUR_UTC` (default 02:00), the server writes one HMAC-signed file containing every workspace's chain sequence and head hash. Existing files are never overwritten.
+
+Verify the anchor files from cron or incident response:
+
+```bash
+bun run audit:verify-anchors -- --json
+```
+
+The command exits non-zero if a signature is invalid, an anchored chain entry no longer matches, or the store contains no anchor files. Keep `AUDIT_ANCHOR_KEY` stable and backed up: losing it means historical anchors can no longer be verified. Do not enable `AUDIT_RETENTION_DAYS` while anchors are in use; pruning old chain entries makes their anchors unverifiable, and deletion would otherwise look like tampering.
 
 ## 9. Verification after deployment
 

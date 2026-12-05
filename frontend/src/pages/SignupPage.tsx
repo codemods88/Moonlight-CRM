@@ -76,7 +76,14 @@ export default function SignupPage() {
 
     setLoading(true);
     try {
-      await signup(name.trim(), email.trim(), password);
+      const created = await signup(name.trim(), email.trim(), password);
+      if (created && !created.emailVerified) {
+        toast.success("Account created. Check your email to verify it before continuing.");
+        navigate(inviteToken ? `/onboarding?invite=${encodeURIComponent(inviteToken)}` : "/onboarding", {
+          replace: true,
+        });
+        return;
+      }
       if (inviteToken) {
         await api.post("/workspaces/accept", { token: inviteToken });
       } else {

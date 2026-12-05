@@ -7,20 +7,24 @@ Ordered by value: security and data integrity first, then commercial capability,
 
 No confirmed P0 (authentication bypass, cross-tenant read, data-loss bug) was found. This is not a guarantee; the items below remain serious.
 
+## Completed in the current security tranche
+
+- **SEC-01:** email verification with one-hour links, resend, workspace/invite gate and a migration grace path for existing accounts.
+- **SEC-02b:** concurrent-session cap and `lastActiveAt` on the session list.
+- **SEC-03:** strict `X-Moonlight-CSRF` header for cookie-authenticated mutations.
+- **SEC-04:** database-backed rate-limit buckets shared across replicas.
+- **TEST-03:** expanded cross-workspace adversarial tests for records, settings and search.
+
 ## P1 — before selling as a SaaS
 
 | Order | Item | ID | Acceptance criteria |
 | --- | --- | --- | --- |
-| 1 | External audit anchoring | SEC-05b | Daily signed digest in retention-locked storage, SIEM export and an independent verification command; the in-database chain and `GET /settings/audit/verify` are already implemented |
-| 2 | Email verification | SEC-01 | Token flow, resend, expiry, verified gate for workspace creation/invite acceptance, existing-account grace path |
-| 3 | Session hardening | SEC-02, SEC-03 | Idle timeout with warning, concurrent-session cap, CSRF token on cookie mutations, tests for expiry and token rejection |
-| 4 | Shared rate limiting | SEC-04 | Auth/sensitive limits enforced across replicas; documented proxy limits |
-| 5 | API-key network and rotation controls | SEC-06 | CIDR allowlist, per-key quota, last-used IP, expiry warning, dual-key rotation window |
-| 6 | Money model for commercial documents | DATA-01 | Quote/invoice line totals stored in integer minor units; property-based tests for tax/discount rounding |
-| 7 | Quotes and invoices | FEAT-01 | Products, quotes, revisions, approvals, invoices, partial payments, credit notes, PDFs, numbering, tests |
-| 8 | Customer portal | FEAT-02 | Separate identity, invite/accept, scoped reads, quote approval, invoice/payment view, uploads, tickets |
-| 9 | Workflow automation | FEAT-03 | Durable leased worker, triggers/conditions/delays, retries, idempotency, execution history, builder UI |
-| 10 | Independent penetration test | — | External test, remediation of P1 findings, summary published |
+| 1 | API-key network and rotation controls | SEC-06 | CIDR allowlist, per-key quota, last-used IP, expiry warning, dual-key rotation window |
+| 2 | Money model for commercial documents | DATA-01 | Quote/invoice line totals stored in integer minor units; property-based tests for tax/discount rounding |
+| 3 | Quotes and invoices | FEAT-01 | Products, quotes, revisions, approvals, invoices, partial payments, credit notes, PDFs, numbering, tests |
+| 4 | Customer portal | FEAT-02 | Separate identity, invite/accept, scoped reads, quote approval, invoice/payment view, uploads, tickets |
+| 5 | Workflow automation | FEAT-03 | Durable leased worker, triggers/conditions/delays, retries, idempotency, execution history, builder UI |
+| 6 | Independent penetration test | — | External test, remediation of P1 findings, summary published |
 
 ## P2 — commercial depth and assurance
 

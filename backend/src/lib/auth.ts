@@ -7,6 +7,7 @@ import "./env";
 import { prismaUnscoped } from "./prisma";
 import { databaseProvider } from "./database";
 import { audit } from "../services/recordWrite";
+import { sendSystemEmail } from "../services/systemEmail";
 
 const allowedSignupDomains = (process.env.SIGNUP_ALLOWED_DOMAINS ?? "")
   .split(",")
@@ -159,9 +160,23 @@ export const auth = betterAuth({
   database: prismaAdapter(prismaUnscoped, { provider: databaseProvider() }),
   emailAndPassword: {
     enabled: true,
+    // Sign-in remains possible so an unverified member can resend the link;
+    // workspace creation and invite acceptance enforce verification.
     requireEmailVerification: false,
     minPasswordLength: 12,
     autoSignIn: true,
+  },
+  emailVerification: {
+    sendOnSignUp: true,
+    expiresIn: 60 * 60,
+    autoSignInAfterVerification: true,
+    sendVerificationEmail: async ({ user, url }) => {
+      await sendSystemEmail({
+        to: user.email,
+        subject: "Verify your Moonlight CRM email address",
+        text: `Hello ${user.name},\n\nVerify your email address to create or join a Moonlight workspace:\n\n${url}\n\nThis link expires in one hour. If you did not create this account, ignore this message.`,
+      });
+    },
   },
   rateLimit: {
     enabled: true,
@@ -241,6 +256,34 @@ export const auth = betterAuth({
             throw new APIError("FORBIDDEN", {
               message: "This account has been suspended. Contact an administrator.",
             });
+          }
+          // Cap concurrent sessions per member before creating the new one.
+          // Oldest sessions are revoked first, so a forgotten device cannot
+          // keep an account unlocked.
+          const configured = Number(process.env.SESSION_MAX_ACTIVE ?? 10);
+          const max = Number.isFinite(configured)
+            ? Math.min(100, Math.max(1, Math.floor(configured)))
+            : 10;
+          const existing = await prismaUnscoped.session.findMany({
+            where: { userId: String(session.userId) },
+            orderBy: { createdAt: "asc" },
+            select: { id: true },
+          });
+          const excess = existing.length - (max - 1);
+          if (excess > 0) {
+            const revoked = await prismaUnscoped.session.deleteMany({
+              where: { id: { in: existing.slice(0, excess).map((row) => row.id) } },
+            });
+            if (revoked.count) {
+              await audit(
+                String(session.userId),
+                "auth.sessions_pruned",
+                "user",
+                String(session.userId),
+                `Revoked ${revoked.count} older session(s) above the concurrent-session cap`,
+                { revoked: revoked.count, limit: max },
+              ).catch(() => undefined);
+            }
           }
           // Privacy: never persist visitor IP addresses or user agents.
           return {

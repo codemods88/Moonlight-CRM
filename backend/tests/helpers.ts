@@ -78,6 +78,12 @@ export async function getTestServer(): Promise<TestServer> {
 
 export const ORIGIN = "http://localhost:3000";
 
+/** Test setup only: creates/joins workspace flows use verified accounts. */
+export async function markEmailVerified(email: string): Promise<void> {
+  const { prismaUnscoped } = await import("../src/lib/prisma");
+  await prismaUnscoped.user.updateMany({ where: { email }, data: { emailVerified: true } });
+}
+
 export type Session = { cookie: string; userId: string; role: string; name: string };
 
 export async function login(email: string, password = "hubspot-demo"): Promise<Session> {
@@ -105,6 +111,9 @@ export async function request(
   const { url } = await getTestServer();
   const headers = new Headers(init.headers);
   headers.set("Origin", ORIGIN);
+  if (!["GET", "HEAD", "OPTIONS"].includes((init.method ?? "GET").toUpperCase())) {
+    headers.set("X-Moonlight-CSRF", "1");
+  }
   if (session) headers.set("Cookie", session.cookie);
   let body = init.body;
   if (init.json !== undefined) {

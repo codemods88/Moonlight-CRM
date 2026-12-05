@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
-import { getTestServer, login, ORIGIN, type Session } from "./helpers";
+import { getTestServer, login, markEmailVerified, ORIGIN, type Session } from "./helpers";
 
 const unique = Date.now().toString(36);
 const email = `localisation.${unique}@example.com`;
@@ -15,6 +15,7 @@ async function signup(name: string, address: string, secret: string): Promise<Se
     body: JSON.stringify({ name, email: address, password: secret }),
   });
   expect(response.status).toBe(200);
+  await markEmailVerified(address);
   return login(address, secret);
 }
 
@@ -24,7 +25,12 @@ describe("UK-first workspace defaults", () => {
     const { url } = await getTestServer();
     const response = await fetch(`${url}/api/workspaces`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Origin: ORIGIN, Cookie: session.cookie },
+      headers: {
+        "Content-Type": "application/json",
+        Origin: ORIGIN,
+        Cookie: session.cookie,
+        "X-Moonlight-CSRF": "1",
+      },
       body: JSON.stringify({ name: `Localisation ${unique}` }),
     });
     expect(response.status).toBe(201);

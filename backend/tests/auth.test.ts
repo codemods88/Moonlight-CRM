@@ -136,7 +136,12 @@ describe("authentication", () => {
 
     const reset = await fetch(`${url}/api/settings/reset-demo`, {
       method: "POST",
-      headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/json" },
+      headers: {
+        Cookie: cookie,
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-Moonlight-CSRF": "1",
+      },
       body: "{}",
     });
     expect(reset.status).toBe(403);

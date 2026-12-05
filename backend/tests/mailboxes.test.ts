@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { prismaUnscoped, runWithWorkspace } from "../src/lib/prisma";
 import { decryptMailboxPassword } from "../src/lib/mailboxCrypto";
 import { mailboxAuth } from "../src/lib/mailboxOAuth";
-import { apiJson, getTestServer, login, request, type Session } from "./helpers";
+import { apiJson, getTestServer, login, markEmailVerified, request, type Session } from "./helpers";
 
 const SUPER_ADMIN = "dana.whitfield@brightwavesolar.example";
 const run = Date.now().toString(36);
@@ -59,6 +59,7 @@ beforeAll(async () => {
       body: JSON.stringify({ name: "Mailbox Admin", email: adminEmail, password: adminPassword }),
     });
     if (!signup.ok) throw new Error(`Signup failed: ${signup.status} ${await signup.text()}`);
+    await markEmailVerified(adminEmail);
     return login(adminEmail, adminPassword);
   });
   await apiJson(admin, "/api/workspaces/accept", { method: "POST", json: { token: invite.token } });

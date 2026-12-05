@@ -1,0 +1,86 @@
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { prismaUnscoped } from "../src/lib/prisma";
+import { consumeRateLimit, resetRateLimits } from "../src/lib/rateLimit";
+import { getTestServer, login, ORIGIN, request } from "./helpers";
+
+const previousCap = process.env.SESSION_MAX_ACTIVE;
+
+afterEach(async () => {
+  if (previousCap === undefined) delete process.env.SESSION_MAX_ACTIVE;
+  else process.env.SESSION_MAX_ACTIVE = previousCap;
+  await resetRateLimits();
+});
+
+afterAll(async () => {
+  if (previousCap === undefined) delete process.env.SESSION_MAX_ACTIVE;
+  else process.env.SESSION_MAX_ACTIVE = previousCap;
+});
+
+describe("cookie mutation protection", () => {
+  it("rejects a cookie-authenticated mutation without the CSRF header", async () => {
+    const session = await login("dana.whitfield@brightwavesolar.example");
+    const { url } = await getTestServer();
+    const response = await fetch(`${url}/api/contacts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: ORIGIN,
+        Cookie: session.cookie,
+      },
+      body: JSON.stringify({ firstName: "No", lastName: "Header" }),
+    });
+    expect(response.status).toBe(403);
+    expect(((await response.json()) as { code?: string }).code).toBe("CSRF_REQUIRED");
+
+    const allowed = await request(session, "/api/contacts", {
+      method: "POST",
+      json: {
+        firstName: "With",
+        lastName: "Header",
+        email: `csrf.${Date.now()}@example.test`,
+      },
+    });
+    expect(allowed.status).toBe(201);
+    const body = (await allowed.json()) as { record: { id: string } };
+    await request(session, `/api/contacts/${body.record.id}`, { method: "DELETE" });
+  });
+});
+
+describe("shared abuse limits", () => {
+  it("counts a bucket in the database across consumers", async () => {
+    const key = `test:${crypto.randomUUID()}`;
+    expect((await consumeRateLimit(key, 2, 60_000)).ok).toBe(true);
+    expect((await consumeRateLimit(key, 2, 60_000)).ok).toBe(true);
+    const blocked = await consumeRateLimit(key, 2, 60_000);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.retryAfter).toBeGreaterThan(0);
+    const row = await prismaUnscoped.rateLimitBucket.findUnique({ where: { key } });
+    expect(row?.count).toBe(3);
+  });
+});
+
+describe("concurrent session cap", () => {
+  it("revokes the oldest sessions above the cap and reports last use", async () => {
+    process.env.SESSION_MAX_ACTIVE = "2";
+    const email = "dana.whitfield@brightwavesolar.example";
+    await login(email);
+    await login(email);
+    const third = await login(email);
+
+    const sessions = await prismaUnscoped.session.findMany({
+      where: { userId: third.userId },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+    expect(sessions.length).toBeLessThanOrEqual(2);
+
+    const listed = await request(third, "/api/account/sessions");
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as {
+      sessions: { id: string; lastActiveAt: string; current: boolean }[];
+    };
+    expect(body.sessions.length).toBeLessThanOrEqual(2);
+    expect(body.sessions.some((row) => row.current)).toBe(true);
+    expect(body.sessions.every((row) => typeof row.lastActiveAt === "string")).toBe(true);
+  });
+});

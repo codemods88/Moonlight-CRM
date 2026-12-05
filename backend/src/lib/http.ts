@@ -3,6 +3,10 @@ import type { User as DbUser } from "@prisma/client";
 import { auth } from "./auth";
 import { prismaUnscoped } from "./prisma";
 import { errorFields, logger } from "./logger";
+import { sessionIdlePolicy } from "./sessionPolicy";
+
+/** Avoid a write on every request while keeping idle detection responsive. */
+const SESSION_TOUCH_INTERVAL_MS = 60_000;
 
 export type SafeUser = {
   id: string;
@@ -16,6 +20,7 @@ export type SafeUser = {
   permissions: string | null;
   dataScope: string;
   twoFactorEnabled: boolean;
+  emailVerified: boolean;
 };
 
 export type SessionUser = { user: DbUser; sessionId: string };
@@ -42,6 +47,7 @@ export function toSafeUser(user: DbUser): SafeUser {
     permissions: user.permissions,
     dataScope: user.dataScope,
     twoFactorEnabled: user.twoFactorEnabled,
+    emailVerified: user.emailVerified,
   };
 }
 
@@ -57,13 +63,40 @@ export function jsonError(c: Context, status: number, message: string) {
   return c.json({ error: message }, status as 400);
 }
 
-/** Resolves the Better Auth session and loads the app user row. */
+/**
+ * Resolves the Better Auth session and loads the app user row. Sessions idle for
+ * longer than the configured window are revoked before the request continues.
+ */
 export async function getSessionUser(c: Context): Promise<SessionUser | null> {
   const session = await auth.api.getSession({ headers: c.req.raw.headers });
-  if (!session?.user?.id) return null;
-  const user = await prismaUnscoped.user.findUnique({ where: { id: session.user.id } });
-  if (!user || user.disabledAt) return null;
-  return { user, sessionId: session.session?.id ?? "" };
+  const sessionId = session?.session?.id;
+  if (!session?.user?.id || !sessionId) return null;
+
+  const [user, sessionRow] = await Promise.all([
+    prismaUnscoped.user.findUnique({ where: { id: session.user.id } }),
+    prismaUnscoped.session.findUnique({
+      where: { id: sessionId },
+      select: { id: true, lastActiveAt: true },
+    }),
+  ]);
+  if (!user || user.disabledAt || !sessionRow) return null;
+
+  const now = Date.now();
+  const idleMs = sessionIdlePolicy().idleTimeoutSeconds * 1000;
+  const inactiveFor = now - sessionRow.lastActiveAt.getTime();
+  if (inactiveFor >= idleMs) {
+    await prismaUnscoped.session.deleteMany({
+      where: { id: sessionRow.id, lastActiveAt: { lte: new Date(now - idleMs) } },
+    });
+    return null;
+  }
+  if (inactiveFor >= SESSION_TOUCH_INTERVAL_MS) {
+    await prismaUnscoped.session.updateMany({
+      where: { id: sessionRow.id, lastActiveAt: { lte: new Date(now - SESSION_TOUCH_INTERVAL_MS) } },
+      data: { lastActiveAt: new Date(now) },
+    });
+  }
+  return { user, sessionId };
 }
 
 export function cachedSession(c: Context): SessionUser | null | undefined {

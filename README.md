@@ -7,7 +7,7 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 - **Workspace isolation** — every business table carries a `workspaceId`. A Prisma client extension injects the current workspace on writes and constrains reads, updates and deletes through `AsyncLocalStorage`, so route code cannot accidentally query another tenant.
 - **Onboarding** — create an account and a company workspace, or join with an invitation link. The first member of a workspace becomes its Super Admin. New workspaces start with UK defaults (GBP, Europe/London, two decimal places, `dd/MM/yyyy`, Monday week starts and an April fiscal year); existing workspaces keep their settings and can change them in Settings → Workspace preferences.
 - **Roles and access control** — Super Admin, Admin and Member roles plus per-user permission overrides, record scope (`workspace`, `team` or `own`), team membership and record-level shares. Members with `users.manage` can change access, suspend accounts, revoke sessions and issue one-time reset links; members with `users.invite` can invite teammates. Only an administrator can change another administrator, and only a Super Admin can change another Super Admin. An optional workspace policy requires MFA for administrators.
-- **MFA and session security** — TOTP authenticator apps with one-time backup codes, a per-account second-factor challenge, a forced-MFA policy for administrators, self-service session listing/revocation, and automatic session/key revocation when an account is suspended or deleted.
+- **MFA and session security** — TOTP authenticator apps with one-time backup codes, a per-account second-factor challenge, a forced-MFA policy for administrators, self-service session listing/revocation, automatic session/key revocation when an account is suspended or deleted, and a configurable idle timeout (30 minutes by default) with an in-app warning before the session is revoked.
 - **Scoped API access** — service accounts and API keys with hashed secrets, public key prefixes, per-key scopes, expiry, rotation, revocation, last-used timestamps and audit entries. API keys are limited by both their scopes and their owner's permissions. The OpenAPI contract is served at `/api/openapi.json`.
 - **Daily CRM** — contacts, companies, deals with pipelines and stages, tickets, tasks, notes and activity timelines, an inbox, email templates, sequences and reports with CSV export.
 - **Safer imports** — CSV import validation, row-level errors, create/update modes and an import history.
@@ -209,8 +209,9 @@ replicas through a short-lived `RealtimeEvent` table polled every two seconds.
 A client can therefore receive an event from any replica without sticky
 sessions; the trade-off is up to two seconds of latency for cross-replica
 delivery, and the table is pruned daily.
-- Auth and API rate limits are process-local. Effective limits multiply with
-the number of replicas; put a shared limiter at the edge if that matters.
+- Auth and API rate limits are stored in the shared `RateLimitBucket` table,
+so every replica counts against the same fixed window. Put a coarse limiter
+at the edge as well for traffic that should not reach the origin.
 - Prisma opens a per-process connection pool (default roughly `2 × CPU + 1`).
 For many replicas, set `connection_limit` in `DATABASE_URL` or put PgBouncer in
 transaction mode in front of PostgreSQL so the database is not overloaded.
@@ -260,7 +261,7 @@ The web app never replaces its own live database. **Restore** in the history sho
 - Security headers are set on every response, including HSTS when TLS is detected. A strict CSP is enabled when `NODE_ENV=production`.
 - Sensitive routes have in-process burst limits (password reset, invite acceptance, API keys, service accounts, session management, metrics). With more than one replica, enforce the same limits at the proxy as well.
 - Request logs are structured JSON with a request ID, status, duration and, once authenticated, the user, workspace and API key ids. Credential-shaped fields are redacted; audit rows never store passwords, session tokens or invite/reset secrets.
-- Audit entries cover business writes, exports, attachment downloads, authentication and MFA events, session creation/revocation, permission denials and API-key lifecycle. New entries are SHA-256 hash-chained per workspace (`sequence`, `prevHash`, `hash`) and can be recomputed with `GET /api/settings/audit/verify`. They are readable with `audit.read`, exportable as CSV or JSON, and pruned only when `AUDIT_RETENTION_DAYS` is set. The chain detects edits and truncation but is stored in the same database; export to immutable storage or a SIEM for an independent anchor.
+- Audit entries cover business writes, exports, attachment downloads, authentication and MFA events, session creation/revocation, permission denials and API-key lifecycle. New entries are SHA-256 hash-chained per workspace (`sequence`, `prevHash`, `hash`) and can be recomputed with `GET /api/settings/audit/verify`; verification reads in bounded batches and supports `?limit`/`?after` for resumable checks. They are readable with `audit.read`, exportable as CSV or JSON, and pruned only when `AUDIT_RETENTION_DAYS` is set. A daily HMAC-signed digest of every chain head is written to the configured `AUDIT_ANCHOR_DIR` (append-only or offsite), and `bun run audit:verify-anchors` checks those signatures and anchored chain prefixes. Do not combine audit retention with anchors.
 - New passwords must be at least 12 characters. Public reset endpoints are disabled; resets are issued by an admin from Settings → Users. The reset-link copy is encrypted at rest and survives an API restart.
 - Auth rate limits are enabled in Better Auth, including a dedicated two-factor rate limit and account lockout after repeated failed challenges.
 - Every tenant query is workspace-scoped by the Prisma extension; add the same assertion to any raw SQL you introduce.

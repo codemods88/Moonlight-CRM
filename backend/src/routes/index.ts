@@ -46,6 +46,7 @@ import { logger } from "../lib/logger";
 import { consumeRateLimit } from "../lib/rateLimit";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
+import { sessionIdlePolicy } from "../lib/sessionPolicy";
 
 const api = new Hono<AppEnv>();
 
@@ -60,7 +61,7 @@ api.use("*", async (c, next) => {
     logger.warn("auth.api_key_rejected", { route: path, method: c.req.method });
   }
   if (apiKey) {
-    const keyLimit = consumeRateLimit(`api-key:${apiKey.keyId}`, 600, 60_000);
+    const keyLimit = await consumeRateLimit(`api-key:${apiKey.keyId}`, 600, 60_000);
     if (!keyLimit.ok) {
       c.header("Retry-After", String(keyLimit.retryAfter));
       return c.json({ error: "This API key is sending requests too quickly." }, 429);
@@ -284,6 +285,7 @@ api.get("/me", async (c) => {
           !session.user.twoFactorEnabled,
       ),
     },
+    sessionPolicy: sessionIdlePolicy(),
   });
 });
 

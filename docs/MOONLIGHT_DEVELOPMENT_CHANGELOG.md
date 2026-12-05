@@ -2,6 +2,85 @@
 
 All notable changes made during the audit/development programme. This file records what actually changed, not what is planned.
 
+## 2026-12-05 — Increment 1f: signed external audit anchors
+
+**Branch:** `freebuff/da907e523b5117cda96fc559`
+
+### Changed
+
+1. **Daily signed digest** — after `AUDIT_ANCHOR_HOUR_UTC` (default 02:00 UTC), a leased scheduler writes one HMAC-SHA256-signed file per UTC day to `AUDIT_ANCHOR_DIR`, containing every audit chain's `chainId`, `sequence` and `headHash`. Files use exclusive create and are never overwritten.
+2. **Verification** — `bun run audit:verify-anchors [-- --json]` verifies each batch and entry signature, then checks each newest anchor against the current chain prefix. A later append is accepted; an edited or missing anchored entry, or a shortened chain, fails with a non-zero exit.
+3. **Operations** — added `AUDIT_ANCHOR_DIR`, `AUDIT_ANCHOR_KEY`, `AUDIT_ANCHOR_HOUR_UTC` and `AUDIT_ANCHOR_SCHEDULER` configuration and documented append-only/offsite storage, key custody and the retention conflict.
+4. **Tests** — `backend/tests/auditAnchors.test.ts` covers a clean anchor, later appends, an edited anchored entry and a rewritten anchor file.
+
+### Verified
+
+- `bun test` (SQLite) — 288 passed, 1 skipped, 0 failed (289 tests, 46 files).
+- `bun run test:postgres` — 281 passed, 8 SQLite-only skips, 0 failed (289 tests, 46 files).
+- `bun run typecheck` and `bun run lint` — passed.
+- Clean signed stores are covered by `auditAnchors.test.ts`; the CLI exits 1 for malformed or empty anchor stores.
+
+## 2026-12-05 — Increment 1e: idle session expiry
+
+**Branch:** `freebuff/da907e523b5117cda96fc559`
+
+### Changed
+
+1. **Idle deadline** — `Session.lastActiveAt` is touched at most once a minute by authenticated requests. A request older than the configured idle window deletes that session and returns 401, without affecting the user's other sessions.
+2. **Policy** — `SESSION_IDLE_MINUTES` (default 30, bounded 5–1440) and `SESSION_IDLE_WARNING_MINUTES` (default 2) are returned by `GET /api/me` as `sessionPolicy`.
+3. **Browser warning** — a fixed app-shell notice counts down the final warning window, offers “Stay signed in” (which refreshes the session) and asks the server to validate at the deadline. An inactive tab therefore cannot sign out a session another tab is actively using.
+4. **Migrations** — added `lastActiveAt` to both SQLite and PostgreSQL migrations; existing sessions receive the migration timestamp.
+
+### Verified
+
+- `bun test` (SQLite) — 285 passed, 1 skipped, 0 failed (286 tests, 45 files).
+- `bun run test:postgres` — 278 passed, 8 SQLite-only skips, 0 failed (286 tests).
+- New `backend/tests/sessionIdle.test.ts` covers the policy response, activity touch and per-session revocation.
+- `bun run typecheck`, `bun run lint` (0 errors) and `bun run build` — passed.
+- The browser warning was not exercised in a real browser in this environment.
+
+## 2026-12-05 — Increment 1d: bounded audit-chain verification
+
+**Branch:** `freebuff/da907e523b5117cda96fc559`
+
+### Changed
+
+1. **Bounded verification** — `verifyAuditChain` now reads hashed entries in keyset batches of 500 ordered by `sequence`, so a large workspace is never loaded into memory. Existing full-chain behaviour is unchanged.
+2. **Resumable cap** — the service accepts `limit` and `afterSequence`; the route accepts `?limit=` (1–10,000) and `?after=`. A capped response returns `truncated: true` and `nextSequence`, which the caller passes back as `after` to continue.
+3. **Tests** — added a service test that caps at two entries, resumes twice and completes the chain, plus an endpoint test asserting the cursor response.
+
+### Verified
+
+- `bun test` (SQLite) — 282 passed, 1 skipped, 0 failed (283 tests).
+- `bun run test:postgres` — 275 passed, 8 SQLite-only skips, 0 failed (283 tests).
+- `bun run typecheck`, `bun run lint` (0 errors) — passed.
+
+## 2026-12-05 — Increment 1c: PostgreSQL verification and fixes
+
+**Branch:** `freebuff/da907e523b5117cda96fc559`
+
+### Changed
+
+1. **PostgreSQL verification** — started an unprivileged PostgreSQL 16.2 server, applied all 15 PostgreSQL migrations (including `20261206150000_audit_hash_chain`), confirmed the `AuditChain` table, `sequence`/`prevHash`/`hash` columns and unique index, ran the smoke test and the full PostgreSQL backend suite.
+2. **TOTP table mapping** — removed `@@map("twoFactor")` from `TwoFactor`. SQLite resolved the lowercase name case-insensitively; PostgreSQL did not, so `/api/auth/two-factor/enable` returned 500. The table created by both migration histories is `"TwoFactor"`.
+3. **PostgreSQL backup URLs** — added `scripts/pg-url.ts` and used it in `backup-db.ts` and `restore-db.ts` so Prisma-only query parameters (`schema`, `connection_limit`, `pool_timeout`, `socket_timeout`, `pgbouncer`) are stripped before calling libpq, with non-public schemas passed as `--schema`.
+4. **Reports** — audit, security, changelog and test reports updated with the PostgreSQL evidence.
+
+### Verified
+
+- `bun run test:postgres` — 273 passed, 8 SQLite-only skips, 0 failed (281 tests, 44 files, 1,144 expectations, 187.93s).
+- `bun run db:smoke:postgres` — passed.
+- `bun run test` (SQLite) — 280 passed, 1 skipped, 0 failed.
+- `bun run typecheck`, `bun run lint` (0 errors) and `bun run build` — passed.
+
+### Environment note
+
+The initial PostgreSQL run exhausted the default 100-connection limit because 44 isolated test processes each open a pool; the server was restarted with `max_connections=400`. This is test-environment capacity, not an application defect. PostgreSQL client binaries were extracted unprivileged so the backup round-trip could run instead of being skipped.
+
+### Migration note
+
+No new migration was needed for the `TwoFactor` mapping change: both SQLite and PostgreSQL migrations already create `"TwoFactor"`. The fix aligns Prisma with the existing table.
+
 ## 2026-12-05 — Increment 1b: tamper-evident audit chain
 
 **Branch:** `freebuff/da907e523b5117cda96fc559`
@@ -80,3 +159,14 @@ The first full-suite run failed `quarantineReview.test.ts`: adding a central `ma
 
 - Email verification, idle session expiry, CSRF tokens, shared rate limits, tamper-evident audit, per-key network controls, quotes/invoices, portal, workflow automation and AI remain open.
 - The UI was not exercised in a browser in this increment.
+
+## Security tranche: verification, sessions, CSRF and shared limits
+
+- **Email verification:** Better Auth one-hour links are sent through SMTP (`SMTP_URL`) or captured in `EMAIL_OUTBOX_DIR`. Workspace creation and invite acceptance return `EMAIL_VERIFICATION_REQUIRED` until the address is verified. Existing accounts are grandfathered by a data migration; unverified users can still sign in and resend the link. The signup flow routes to onboarding, which explains the block and offers resend.
+- **Session hardening:** `SESSION_MAX_ACTIVE` (default 10) revokes the oldest sessions before creating a new one. The session list includes `lastActiveAt`; IP addresses and user agents remain unpersisted.
+- **CSRF:** cookie-authenticated non-GET API requests require `X-Moonlight-CSRF: 1`; bearer API keys are exempt. The browser client and test helper send it.
+- **Shared rate limits:** fixed-window counters moved from process memory to the `RateLimitBucket` table so replicas share limits. Expired buckets are cleaned opportunistically.
+- **Tenant tests:** cross-workspace reads, writes and deletes now cover contacts, companies, tasks, tickets, saved views, custom fields, settings users and search.
+- **Docs:** deployment and test-report guidance now covers `SMTP_URL`, `SMTP_FROM`, `EMAIL_OUTBOX_DIR` and `SESSION_MAX_ACTIVE`.
+
+Verification: SQLite 292 passed / 1 skipped / 0 failed; PostgreSQL 285 passed / 8 skipped / 0 failed; typecheck, lint, schema validation and production build pass. Browser verification and onboarding were compiled but not viewed in a real browser.

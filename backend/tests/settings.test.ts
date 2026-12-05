@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { apiJson, getTestServer, login, ORIGIN, request, type Session } from "./helpers";
+import { apiJson, getTestServer, login, markEmailVerified, ORIGIN, request, type Session } from "./helpers";
 
 const DANA = "dana.whitfield@brightwavesolar.example";
 const unique = Date.now().toString(36);
@@ -18,6 +18,7 @@ async function signup(name: string, email: string, password: string) {
     body: JSON.stringify({ name, email, password }),
   });
   expect(response.status).toBe(200);
+  await markEmailVerified(email);
   return login(email, password);
 }
 

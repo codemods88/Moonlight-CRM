@@ -6,6 +6,7 @@ import { MobileNav } from "./MobileNav";
 import { RouteErrorBoundary } from "../ErrorBoundary";
 import { LoadingState } from "../ui";
 import { useAuth } from "../../lib/auth";
+import { IdleSessionWarning } from "./IdleSessionWarning";
 
 export function AppLayout() {
   const location = useLocation();
@@ -13,6 +14,7 @@ export function AppLayout() {
   return (
     <div className="app-shell">
       <TopNav />
+      <IdleSessionWarning />
       <div className="app-body">
         <LeftRail />
         <main className="content" id="main-content">

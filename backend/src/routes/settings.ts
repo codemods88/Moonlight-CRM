@@ -182,7 +182,23 @@ settings.get("/settings/audit", async (c) => {
 settings.get("/settings/audit/verify", async (c) => {
   try {
     const { user } = await requireWorkspace(c);
-    const result = await verifyAuditChain(user.workspaceId);
+    const rawLimit = c.req.query("limit");
+    const rawAfter = c.req.query("after");
+    let limit: number | undefined;
+    if (rawLimit !== undefined) {
+      if (!/^\d+$/.test(rawLimit)) throw new HttpError(400, "limit must be a whole number.");
+      limit = Number(rawLimit);
+      if (limit < 1 || limit > 10000) {
+        throw new HttpError(400, "limit must be between 1 and 10000.");
+      }
+    }
+    let afterSequence: number | undefined;
+    if (rawAfter !== undefined) {
+      if (!/^\d+$/.test(rawAfter)) throw new HttpError(400, "after must be a whole number.");
+      afterSequence = Number(rawAfter);
+      if (!Number.isSafeInteger(afterSequence)) throw new HttpError(400, "after is too large.");
+    }
+    const result = await verifyAuditChain(user.workspaceId, { limit, afterSequence });
     return c.json(result);
   } catch (error) {
     return handleRouteError(c, error);

@@ -1,0 +1,2 @@
+-- Idle session expiry.
+ALTER TABLE "Session" ADD COLUMN "lastActiveAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;

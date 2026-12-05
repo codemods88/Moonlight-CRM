@@ -24,6 +24,9 @@ async function request<T>(method: string, path: string, body?: unknown, options:
     headers: {},
     signal: options.signal,
   };
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    (init.headers as Record<string, string>)["X-Moonlight-CSRF"] = "1";
+  }
   if (body !== undefined) {
     (init.headers as Record<string, string>)["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);

@@ -15,7 +15,9 @@ export default function OnboardingPage() {
   const [name, setName] = useState("");
   const [invite, setInvite] = useState(params.get("invite") ?? "");
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const unverified = user?.emailVerified === false;
 
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
@@ -37,6 +39,20 @@ export default function OnboardingPage() {
       setError(err instanceof Error ? err.message : "Could not create the workspace.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const resendVerification = async () => {
+    if (!user) return;
+    setResending(true);
+    setError(null);
+    try {
+      await api.post("/auth/send-verification-email", { email: user.email });
+      toast.success("Verification email sent. Check your inbox.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not resend the verification email.");
+    } finally {
+      setResending(false);
     }
   };
 
@@ -70,6 +86,23 @@ export default function OnboardingPage() {
           Signed in as {user.email}. Create a new company workspace or join your team with an invitation.
         </p>
 
+        {unverified ? (
+          <div className="info-box" style={{ marginBottom: 14 }} role="status">
+            <div className="strong">Verify your email address</div>
+            <div className="small" style={{ marginTop: 4 }}>
+              We sent a link to {user.email}. Open it before creating or joining a workspace.
+            </div>
+            <Button
+              variant="outline"
+              loading={resending}
+              onClick={() => void resendVerification()}
+              style={{ marginTop: 10 }}
+            >
+              Resend verification email
+            </Button>
+          </div>
+        ) : null}
+
         <div className="form-stack">
           <Field label="Company or workspace name" required>
             <div style={{ position: "relative" }}>
@@ -83,7 +116,13 @@ export default function OnboardingPage() {
               />
             </div>
           </Field>
-          <Button variant="primary" loading={busy} onClick={() => void createWorkspace()} className="btn-block">
+          <Button
+            variant="primary"
+            loading={busy}
+            disabled={unverified}
+            onClick={() => void createWorkspace()}
+            className="btn-block"
+          >
             Create workspace
           </Button>
 
@@ -103,7 +142,13 @@ export default function OnboardingPage() {
               />
             </div>
           </Field>
-          <Button variant="outline" loading={busy} onClick={() => void joinWorkspace()} className="btn-block">
+          <Button
+            variant="outline"
+            loading={busy}
+            disabled={unverified}
+            onClick={() => void joinWorkspace()}
+            className="btn-block"
+          >
             Join workspace
           </Button>
 

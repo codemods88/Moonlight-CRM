@@ -1,9 +1,5 @@
 import type { Context, Next } from "hono";
-
-type Bucket = { count: number; resetAt: number };
-
-const buckets = new Map<string, Bucket>();
-const MAX_BUCKETS = 10_000;
+import { prismaUnscoped } from "./prisma";
 
 function clientKey(c: Context): string {
   const forwarded = c.req.header("x-forwarded-for");
@@ -20,36 +16,59 @@ function clientKey(c: Context): string {
 }
 
 /**
- * Consumes one token from a fixed window. In-process state is per replica, so
- * a multi-replica deployment still needs an edge/proxy limit; this protects a
- * single instance from password-reset, invite and key-creation floods.
+ * Consumes one token from a fixed window. The bucket lives in the database so
+ * limits hold across API replicas. The increment is atomic; a reset is a
+ * compare-and-set, so a window cannot be reopened by a stale worker.
  */
-export function consumeRateLimit(
+export async function consumeRateLimit(
   key: string,
   limit: number,
   windowMs: number,
   now = Date.now(),
-): { ok: boolean; retryAfter: number } {
-  if (buckets.size > MAX_BUCKETS) {
-    for (const [bucketKey, bucket] of buckets) {
-      if (bucket.resetAt <= now) buckets.delete(bucketKey);
+): Promise<{ ok: boolean; retryAfter: number }> {
+  const date = new Date(now);
+  const resetAt = new Date(now + windowMs);
+  await prismaUnscoped.rateLimitBucket.updateMany({
+    where: { key, resetAt: { lte: date } },
+    data: { count: 1, resetAt },
+  });
+
+  let bucket;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      bucket = await prismaUnscoped.rateLimitBucket.upsert({
+        where: { key },
+        create: { key, count: 1, resetAt },
+        update: { count: { increment: 1 } },
+      });
+      break;
+    } catch {
+      // A concurrent create can win the unique key. Retry the atomic upsert.
+      if (attempt === 2) throw new Error("Could not update the rate-limit bucket.");
     }
   }
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.resetAt <= now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return { ok: true, retryAfter: 0 };
+  if (!bucket) throw new Error("Could not update the rate-limit bucket.");
+
+  // Opportunistic cleanup; deleting a handful of expired buckets keeps the
+  // table bounded without a dedicated scheduler.
+  if (Math.random() < 0.01) {
+    await prismaUnscoped.rateLimitBucket
+      .deleteMany({ where: { resetAt: { lt: new Date(now - 60 * 60_000) } } })
+      .catch(() => undefined);
   }
-  if (bucket.count >= limit) {
-    return { ok: false, retryAfter: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)) };
+
+  if (bucket.count > limit) {
+    return {
+      ok: false,
+      retryAfter: Math.max(1, Math.ceil((bucket.resetAt.getTime() - now) / 1000)),
+    };
   }
-  bucket.count += 1;
   return { ok: true, retryAfter: 0 };
 }
 
 export function rateLimit(name: string, limit: number, windowMs: number) {
   return async (c: Context, next: Next) => {
-    const result = consumeRateLimit(`${name}:${clientKey(c)}`, limit, windowMs);
+    const result = await consumeRateLimit(`${name}:${clientKey(c)}`, limit, windowMs);
     if (!result.ok) {
       c.header("Retry-After", String(result.retryAfter));
       c.header("Cache-Control", "no-store");
@@ -59,7 +78,7 @@ export function rateLimit(name: string, limit: number, windowMs: number) {
   };
 }
 
-/** Test helper: clears in-process buckets. */
-export function resetRateLimits(): void {
-  buckets.clear();
+/** Test helper: clears shared buckets. */
+export async function resetRateLimits(): Promise<void> {
+  await prismaUnscoped.rateLimitBucket.deleteMany({});
 }

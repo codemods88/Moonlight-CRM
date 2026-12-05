@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { apiJson, getTestServer, login, ORIGIN, request, type Session } from "./helpers";
+import { apiJson, getTestServer, login, markEmailVerified, ORIGIN, request, type Session } from "./helpers";
 
 const run = Date.now().toString(36);
 const ownerA = `tenant.a.${run}@example.test`;
@@ -14,9 +14,15 @@ async function signupWorkspace(name: string, email: string, workspace: string): 
   });
   expect(signup.status).toBe(200);
   const cookie = signup.headers.getSetCookie().map((item) => item.split(";")[0]).join("; ");
+  await markEmailVerified(email);
   const created = await fetch(`${url}/api/workspaces`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Origin: ORIGIN, Cookie: cookie },
+    headers: {
+      "Content-Type": "application/json",
+      Origin: ORIGIN,
+      Cookie: cookie,
+      "X-Moonlight-CSRF": "1",
+    },
     body: JSON.stringify({ name: workspace }),
   });
   expect(created.status).toBe(201);
@@ -82,5 +88,80 @@ describe("workspace isolation", () => {
       },
     });
     expect(foreignAssignee.status).toBe(400);
+
+    const company = await apiJson<{ record: { id: string } }>(b, "/api/companies", {
+      method: "POST",
+      json: { name: `Isolated Company ${run}` },
+    });
+    expect((await request(a, `/api/companies/${company.record.id}`)).status).toBe(404);
+    expect(
+      (
+        await request(a, `/api/companies/${company.record.id}`, {
+          method: "PATCH",
+          json: { name: "Hijacked" },
+        })
+      ).status,
+    ).toBe(404);
+    expect((await request(a, `/api/companies/${company.record.id}`, { method: "DELETE" })).status).toBe(404);
+
+    const task = await apiJson<{ record: { id: string } }>(b, "/api/tasks", {
+      method: "POST",
+      json: {
+        title: `Isolated Task ${run}`,
+        dueDate: new Date(Date.now() + 86400000).toISOString(),
+        assigneeId: b.userId,
+      },
+    });
+    expect((await request(a, `/api/tasks/${task.record.id}`)).status).toBe(404);
+    expect(
+      (await request(a, `/api/tasks/${task.record.id}/complete`, { method: "PATCH", json: {} })).status,
+    ).toBe(404);
+    expect((await request(a, `/api/tasks/${task.record.id}`, { method: "DELETE" })).status).toBe(404);
+
+    const ticket = await apiJson<{ record: { id: string } }>(b, "/api/tickets", {
+      method: "POST",
+      json: { name: `Isolated Ticket ${run}`, primaryContactId: created.record.id },
+    });
+    expect((await request(a, `/api/tickets/${ticket.record.id}`)).status).toBe(404);
+    expect((await request(a, `/api/tickets/${ticket.record.id}`, { method: "DELETE" })).status).toBe(404);
+
+    const view = await apiJson<{ view: { id: string } }>(b, "/api/saved-views", {
+      method: "POST",
+      json: { objectType: "contact", name: `Isolated View ${run}`, filters: [] },
+    });
+    expect(
+      (
+        await request(a, `/api/saved-views/${view.view.id}`, {
+          method: "PATCH",
+          json: { name: "Hijacked" },
+        })
+      ).status,
+    ).toBe(404);
+    expect((await request(a, `/api/saved-views/${view.view.id}`, { method: "DELETE" })).status).toBe(404);
+
+    const field = await apiJson<{ field: { id: string } }>(b, "/api/custom-fields", {
+      method: "POST",
+      json: { objectType: "contact", label: `Isolated Field ${run}`, type: "text" },
+    });
+    expect(
+      (
+        await request(a, `/api/custom-fields/${field.field.id}`, {
+          method: "PATCH",
+          json: { label: "Hijacked" },
+        })
+      ).status,
+    ).toBe(404);
+    expect((await request(a, `/api/custom-fields/${field.field.id}`, { method: "DELETE" })).status).toBe(404);
+
+    const aSettings = await apiJson<{ users: { id: string }[] }>(a, "/api/settings");
+    expect(aSettings.users.some((row) => row.id === b.userId)).toBe(false);
+    expect(
+      (
+        await request(a, `/api/settings/users/${b.userId}`, {
+          method: "PATCH",
+          json: { role: "admin" },
+        })
+      ).status,
+    ).toBe(404);
   });
 });

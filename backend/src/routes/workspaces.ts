@@ -95,6 +95,15 @@ workspaces.get("/workspaces/invite/:token", async (c) => {
 workspaces.post("/workspaces", async (c) => {
   try {
     const { user } = await requireUser(c);
+    if (!user.emailVerified) {
+      return c.json(
+        {
+          error: "Verify your email address before creating a workspace. Check your inbox for the verification link.",
+          code: "EMAIL_VERIFICATION_REQUIRED",
+        },
+        403,
+      );
+    }
     if (user.workspaceId) return jsonError(c, 409, "You already belong to a workspace.");
     const body = await c.req.json().catch(() => ({}));
     const name = requiredString(body.name, "Workspace name", 80);
@@ -123,6 +132,15 @@ workspaces.post("/workspaces", async (c) => {
 workspaces.post("/workspaces/accept", async (c) => {
   try {
     const { user } = await requireUser(c);
+    if (!user.emailVerified) {
+      return c.json(
+        {
+          error: "Verify your email address before accepting a workspace invitation. Check your inbox for the verification link.",
+          code: "EMAIL_VERIFICATION_REQUIRED",
+        },
+        403,
+      );
+    }
     if (user.workspaceId) return jsonError(c, 409, "You already belong to a workspace.");
     const body = await c.req.json().catch(() => ({}));
     const token = requiredString(body.token, "Invitation", 200);

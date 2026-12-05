@@ -29,6 +29,7 @@ export type AuthUser = {
   permissions?: string[];
   dataScope?: string;
   twoFactorEnabled?: boolean;
+  emailVerified?: boolean;
   mfaRequired?: boolean;
   team?: { id: string; name: string } | null;
   workspace?: ({ id: string; name: string; slug: string } & WorkspacePreferences) | null;

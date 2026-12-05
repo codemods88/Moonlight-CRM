@@ -8,7 +8,7 @@
 
 Moonlight CRM is a mature multi-tenant CRM, not a prototype. The repository contains a complete authentication and workspace layer, a tenant-scoped data access layer, email/mailbox infrastructure, reporting, imports, backups and an existing security programme. The main gaps are commercial depth (quotes, invoices, portal, workflow automation), durable cross-replica job execution, and third-party assurance evidence.
 
-This pass found **26 tracked issues**: **0 P0**, **12 P1**, **12 P2**, **2 P3**. Six were fixed in this increment (one authorisation gap, the in-database audit hash chain, UK-first creation defaults, and three test/audit evidence gaps). The remaining 20 are listed with status and recommended remediation.
+This pass found **29 tracked issues**: **0 P0**, **15 P1**, **12 P2**, **2 P3**. Fourteen are fixed: the authorisation map, the audit hash chain and external anchors, UK-first creation defaults, test/audit evidence gaps, two PostgreSQL-only production bugs, idle and concurrent session controls, CSRF headers, shared rate limiting, email verification, and tenant-boundary regression coverage. The remaining 15 are listed with status and recommended remediation.
 
 No confirmed authentication bypass or cross-tenant read was found in this pass. That is not a guarantee: the application has not had an independent penetration test, and several P1 risks below remain open.
 
@@ -29,7 +29,7 @@ No confirmed authentication bypass or cross-tenant read was found in this pass. 
 | Files | Attachment bytes in DB or `MAILBOX_ATTACHMENT_DIR`; signed downloads; policy/magic-byte checks; pluggable scanner | `backend/src/services/attachmentStore.ts`, `backend/src/routes/attachments.ts` |
 | Observability | Structured JSON logs, request IDs, redaction, `/api/health`, `/api/metrics`, optional alert webhook | `backend/src/lib/logger.ts`, `backend/src/services/observability.ts` |
 | Hosting | Docker (SQLite and PostgreSQL variants), Compose, CI for both databases, E2E and images | `Dockerfile`, `docker-compose*.yml`, `.github/workflows/ci.yml` |
-| Tests | 44 backend test files (281 tests), 6 Playwright specs | `backend/tests/`, `e2e/` |
+| Tests | 46 backend test files (289 tests), 6 Playwright specs | `backend/tests/`, `e2e/` |
 
 ### Data model
 
@@ -65,7 +65,15 @@ Severity: P0 critical, P1 commercial/security blocker, P2 material improvement, 
 | ID | Severity | File | Issue | Fix | Tests |
 | --- | --- | --- | --- | --- | --- |
 | AUTH-01 | P1 | `backend/src/lib/permissions.ts` | The central route map did not classify `/events` or `/attachments`, so those routes relied only on route-local checks. | `/events` now requires `records.read`; `/attachments` requires `mailboxes.read` or `mailboxes.reply`. Quarantine review remains self-enforcing because it is scoped per mailbox. | `backend/tests/routePermissions.test.ts` (45 cases) |
-| SEC-05a | P1 | `AuditLog` model, `backend/src/services/auditChain.ts` | Audit entries were ordinary mutable rows with no linkage, so edits and deletions were undetectable. | Added `sequence`/`prevHash`/`hash`, a per-workspace chain head, an optimistic append with retries, and `GET /api/settings/audit/verify`. Legacy rows without hashes are reported separately. External anchoring remains SEC-05b. | `backend/tests/auditChain.test.ts` |
+| SEC-05a | P1 | `AuditLog` model, `backend/src/services/auditChain.ts` | Audit entries were ordinary mutable rows with no linkage, so edits and deletions were undetectable. | Added `sequence`/`prevHash`/`hash`, a per-workspace chain head, an optimistic append with retries, and `GET /api/settings/audit/verify`. Legacy rows without hashes are reported separately. Daily external anchoring is implemented as SEC-05b; SIEM streaming remains open. | `backend/tests/auditChain.test.ts` |
+| SEC-05b | P1 | `backend/src/services/auditAnchors.ts`, `scripts/verify-audit-anchors.ts` | The audit chain lived only in the same database as the rows it protected, so a DB administrator could rewrite both. | Added a daily HMAC-signed digest of every chain head, written with exclusive-create semantics to `AUDIT_ANCHOR_DIR` for append-only or offsite storage, plus `bun run audit:verify-anchors` to verify signatures and each anchored chain prefix. | `backend/tests/auditAnchors.test.ts` |
+| SEC-02a | P1 | `Session` model, `backend/src/lib/http.ts`, `frontend/src/components/chrome/IdleSessionWarning.tsx` | Sessions had no inactivity expiry, so an unused stolen cookie stayed valid for up to 30 days. | Added per-session `lastActiveAt`, a 30-minute configurable idle deadline enforced on every authenticated request, per-session revocation at the deadline, and a browser warning with a keep-alive action. | `backend/tests/sessionIdle.test.ts` |
+| SEC-01 | P1 | `backend/src/lib/auth.ts`, `backend/src/services/systemEmail.ts` | `requireEmailVerification: false` and no verification sender. | Added one-hour Better Auth verification links via `SMTP_URL` or `EMAIL_OUTBOX_DIR`; workspace creation and invite acceptance require `emailVerified`; existing accounts were grandfathered by migration. | `backend/tests/emailVerification.test.ts` |
+| SEC-02b | P1 | `backend/src/lib/auth.ts`, `backend/src/routes/account.ts` | No concurrent-session cap or last-used detail. | Added `SESSION_MAX_ACTIVE` (default 10) with oldest-session revocation before creation, and `lastActiveAt` in the session list without storing IP/user agent. | `backend/tests/securityHardening.test.ts` |
+| SEC-03 | P1 | `backend/src/server.ts` | Cookie mutations relied only on origin checks. | Added a required `X-Moonlight-CSRF: 1` header for cookie-authenticated non-GET API requests; bearer API keys are exempt. | `backend/tests/securityHardening.test.ts` |
+| SEC-04 | P1 | `backend/src/lib/rateLimit.ts` | Limits were process-local. | Moved fixed windows to the shared `RateLimitBucket` table with compare-and-set resets and opportunistic cleanup. | `backend/tests/securityHardening.test.ts` |
+| PG-01 | P1 | `backend/prisma/schema.prisma` | `TwoFactor` was mapped to lowercase `twoFactor`; SQLite is case-insensitive but PostgreSQL is not, so TOTP enrolment returned “table public.twoFactor does not exist”. | Removed the `@@map`, which matches the `"TwoFactor"` table created by both migration histories. | `accessControl.test.ts` on PostgreSQL |
+| PG-02 | P1 | `scripts/backup-db.ts`, `scripts/restore-db.ts` | The Prisma `DATABASE_URL` was passed unchanged to `pg_dump`/`pg_restore`; libpq rejects Prisma-only parameters such as `schema` and `connection_limit`, so in-app PostgreSQL backups failed. | Added `scripts/pg-url.ts` to strip Prisma-only parameters and apply a non-public schema with `--schema`. | `backups.test.ts`, `backup.test.ts` on PostgreSQL |
 | LOC-01 | P2 | `backend/src/routes/workspaces.ts` | New workspaces inherited US defaults (USD, Los Angeles, 0 decimals, Sunday weeks). | `NEW_WORKSPACE_DEFAULTS` writes GBP, Europe/London, 2 decimals, `dd/MM/yyyy`, 24h, Monday weeks and April fiscal start at creation only. Existing workspaces are untouched. | `backend/tests/localisation.test.ts` |
 | OPS-01 | P2 | `docs/` | None of the required audit/report documents existed. | Added the seven documents in this directory. | Documentation review |
 | TEST-01 | P2 | `backend/tests/routePermissions.test.ts` | No regression coverage locked the route-to-permission map. | Added a 45-case table covering records, reports, imports, settings, API keys, backups, mail and deliberate session-only routes. | Same file |
@@ -75,11 +83,6 @@ Severity: P0 critical, P1 commercial/security blocker, P2 material improvement, 
 
 | ID | Severity | File / area | What is wrong | Why it matters | Recommended solution |
 | --- | --- | --- | --- | --- | --- |
-| SEC-01 | P1 | `backend/src/lib/auth.ts` | `requireEmailVerification: false`; `emailVerified` is never set by a verification flow. | Anyone can register an address they do not control; invites and notifications can target unverified mail. | Add a verification token flow and transactional sender; require verification before workspace creation or invitation acceptance, with a grace period for existing accounts. |
-| SEC-02 | P1 | `backend/src/lib/auth.ts` | Session lifetime is 30 days with a 12-hour sliding refresh; there is no inactivity timeout or concurrent-session cap. | A stolen cookie remains usable for up to 30 days of activity. | Track last-seen time, enforce 30–60 minute idle expiry, warn before logout, cap active sessions, and show device/last-used details. |
-| SEC-03 | P1 | `backend/src/server.ts` | Mutations rely on `Origin`/`Sec-Fetch-Site` checks and cookie SameSite; there is no CSRF token. | Origin checks cover normal browsers but not every proxy or legacy client. | Add a double-submit CSRF token for cookie-authenticated mutations, or a strict custom-header requirement. |
-| SEC-04 | P1 | `backend/src/lib/rateLimit.ts` | Limits are process-local fixed windows. | Effective limits multiply with replicas; credential attacks can spread across instances. | Move auth and sensitive-route limits to a shared store (PostgreSQL advisory/row leases or Redis), and enforce edge limits. |
-| SEC-05b | P1 | Audit storage / operations | The chain is stored in the same database as the audit rows; there is no daily signed digest, retention-locked copy or SIEM stream. | An attacker who can rewrite both the rows and `AuditChain` can forge a consistent chain; auditors still lack an independent anchor. | Write a daily signed digest to object storage with retention lock and stream entries to a SIEM. |
 | SEC-06 | P1 | `backend/src/lib/apiKeys.ts` | Keys have scopes and expiry but no network allowlist, per-key quota or rotation overlap. | A leaked key works from anywhere until revoked; rotation breaks live integrations instantly. | Add CIDR allowlists, per-key quotas, last-used IP, expiry warnings, and a dual-key grace window. |
 | DATA-01 | P1 | `Deal.amount` in `schema.prisma`; `frontend/src/lib/format.ts` | Money is stored as an integer in major units and `currencyDecimals` is display-only. | GBP at 2 decimals cannot store pence; invoices/quotes would inherit rounding errors. | Keep existing deals unchanged, but store new commercial documents as integer minor units with an explicit currency and tax snapshot. |
 | FEAT-01 | P1 | Product/commercial modules | No products, quotes, invoices, payments or credit notes. | Blocks the commercial CRM use case in the brief. | Add product, quote, invoice, payment and credit-note models with numbering, tax, PDFs, revisions and acceptance. |
@@ -109,7 +112,10 @@ Severity: P0 critical, P1 commercial/security blocker, P2 material improvement, 
 
 - `bun run typecheck` — passed (frontend + backend).
 - `bun run lint` — 0 errors, 39 pre-existing warnings.
-- `bun test --isolate --timeout 30000 backend/tests` — 280 passed, 1 skipped, 0 failed (281 tests, 44 files, 1,221 expectations).
+- `bun test --isolate --timeout 30000 backend/tests` — 288 passed, 1 skipped, 0 failed (289 tests, 46 files, 1,258 expectations).
+- `bun run db:deploy:postgres` — all 15 migrations applied to PostgreSQL 16.2, including the audit-chain migration; `AuditChain`, the three columns and the unique sequence index were confirmed.
+- `bun run test:postgres` — 281 passed, 8 SQLite-only skips, 0 failed (289 tests, 46 files, 1,181 expectations).
+- `bun run db:smoke:postgres` — placed in the sandbox and passed (tables, tenant writes, full-text search).
 - `bun run build` — passed.
 
-The PostgreSQL suite, Playwright E2E suite, Docker smoke tests and an external penetration test were **not** run in this increment. See `MOONLIGHT_TEST_REPORT.md`.
+Playwright E2E, Docker smoke tests and an external penetration test were **not** run. See `MOONLIGHT_TEST_REPORT.md`.

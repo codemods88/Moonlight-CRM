@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
 import { publishWorkspaceEvent, subscribeWorkspace } from "../src/lib/events";
-import { apiJson, getTestServer, login, ORIGIN, request, type Session } from "./helpers";
+import { apiJson, getTestServer, login, markEmailVerified, ORIGIN, request, type Session } from "./helpers";
 
 const SUPER_ADMIN = "dana.whitfield@brightwavesolar.example";
 const run = Date.now().toString(36);
@@ -28,6 +28,7 @@ async function signupAndJoin(label: string, role: "admin" | "member") {
     body: JSON.stringify({ name: `Access ${label}`, email, password }),
   });
   if (!signup.ok) throw new Error(`Signup failed: ${signup.status} ${await signup.text()}`);
+  await markEmailVerified(email);
   const session = await login(email, password);
   const invite = await apiJson<{ invite: { token: string } }>(superAdmin, "/api/workspaces/invites", {
     method: "POST",

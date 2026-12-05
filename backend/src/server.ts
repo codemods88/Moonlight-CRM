@@ -7,6 +7,7 @@ import { startSequenceScheduler } from "./services/sequenceScheduler";
 import { startMailboxScheduler } from "./services/mailboxSync";
 import { startOutboxScheduler } from "./services/outboxScheduler";
 import { startBackupScheduler } from "./services/instanceBackups";
+import { startAuditAnchorScheduler } from "./services/auditAnchors";
 import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
 import { logger } from "./lib/logger";
@@ -77,6 +78,15 @@ export async function startServer() {
       if (site === "cross-site" || (origin && !allowed.has(origin.replace(/\/+$/, "")))) {
         return c.json({ error: "Request origin is not allowed." }, 403);
       }
+      // Cookie-authenticated mutations also need a header a cross-site form
+      // cannot set. Bearer API keys are not ambient credentials and are exempt.
+      const bearer = c.req.header("authorization")?.trim() ?? "";
+      if (!bearer.startsWith("Bearer mk_") && c.req.header("x-moonlight-csrf") !== "1") {
+        return c.json(
+          { error: "This request is missing its CSRF protection header.", code: "CSRF_REQUIRED" },
+          403,
+        );
+      }
     }
     await next();
   });
@@ -133,6 +143,7 @@ export async function startServer() {
   app.use("/api/service-accounts", rateLimit("service-account-create", 30, 60_000));
   app.use("/api/service-accounts/*", rateLimit("service-account-admin", 60, 60_000));
   app.use("/api/metrics", rateLimit("metrics", 120, 60_000));
+  app.use("/api/auth/send-verification-email", rateLimit("verify-email", 5, 15 * 60_000));
 
   app.get("/api/health", async (c) => {
     try {
@@ -180,6 +191,7 @@ export async function startServer() {
   startMailboxScheduler();
   startOutboxScheduler();
   startBackupScheduler();
+  startAuditAnchorScheduler();
   startRealtimeFanout();
   console.log(`[api] Moonlight CRM API listening on http://0.0.0.0:${port}`);
   return server;

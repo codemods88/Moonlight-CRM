@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { apiJson, getTestServer, login, request } from "./helpers";
+import { apiJson, getTestServer, login, markEmailVerified, request } from "./helpers";
 
 const DEMO_EMAIL = "dana.whitfield@brightwavesolar.example";
 const ADMIN_EMAIL = "marcus.oyelaran@brightwavesolar.example";
@@ -23,6 +23,7 @@ async function signup(label: string, password = "demo-pass-123", joinWorkspace =
   created.push(email);
   const result = { email, password, cookie, id: me.user.id };
   if (joinWorkspace) {
+    await markEmailVerified(email);
     const admin = await login(DEMO_EMAIL);
     const invite = await apiJson<{ invite: { token: string } }>(admin, "/api/workspaces/invites", {
       method: "POST",
@@ -30,7 +31,12 @@ async function signup(label: string, password = "demo-pass-123", joinWorkspace =
     });
     const joined = await fetch(`${(await getTestServer()).url}/api/workspaces/accept`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000", Cookie: cookie },
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:3000",
+        Cookie: cookie,
+        "X-Moonlight-CSRF": "1",
+      },
       body: JSON.stringify({ token: invite.invite.token }),
     });
     if (!joined.ok) throw new Error(`Join failed: ${joined.status} ${await joined.text()}`);

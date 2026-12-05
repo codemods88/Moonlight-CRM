@@ -28,6 +28,7 @@
     "db:deploy": "bun scripts/deploy-sqlite.ts",
     "db:deploy:postgres": "bun scripts/sync-postgres-schema.ts && bun scripts/prisma-cli.ts migrate deploy --schema backend/prisma/postgresql/schema.prisma",
     "db:smoke:postgres": "bun scripts/postgres-smoke.ts",
+    "audit:verify-anchors": "bun scripts/verify-audit-anchors.ts",
     "db:restore": "bun scripts/restore-db.ts",
     "mailbox:rotate-keys": "bun scripts/rotate-mailbox-keys.ts"
   },

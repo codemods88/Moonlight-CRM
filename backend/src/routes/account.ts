@@ -45,7 +45,13 @@ account.get("/account/sessions", async (c) => {
     const rows = await prisma.session.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: "desc" },
-      select: { id: true, createdAt: true, updatedAt: true, expiresAt: true },
+      select: {
+        id: true,
+        createdAt: true,
+        updatedAt: true,
+        lastActiveAt: true,
+        expiresAt: true,
+      },
     });
     return c.json({
       sessions: rows.map((row) => ({ ...row, current: row.id === sessionId })),

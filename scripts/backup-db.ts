@@ -23,6 +23,7 @@ import { join, resolve } from "node:path";
 import { attachmentsArchiveFor, createAttachmentsArchive } from "./attachment-archive";
 import { encryptBackupFile, requireBackupEncryptionKey } from "./backup-crypto";
 import { loadBackendEnv } from "./load-env";
+import { libpqTarget } from "./pg-url";
 
 loadBackendEnv();
 
@@ -159,16 +160,19 @@ async function backupSqlite(database: string, target: string): Promise<void> {
 
 async function backupPostgres(database: string, target: string): Promise<void> {
   const pgDump = binary("PG_DUMP", "pg_dump");
+  const { url, schema } = libpqTarget(database);
+  const args = [
+    pgDump,
+    "--format=custom",
+    "--no-owner",
+    "--no-privileges",
+    "--no-password",
+    `--file=${target}`,
+  ];
+  if (schema) args.push(`--schema=${schema}`);
+  args.push(url);
   const proc = Bun.spawn({
-    cmd: [
-      pgDump,
-      "--format=custom",
-      "--no-owner",
-      "--no-privileges",
-      "--no-password",
-      `--file=${target}`,
-      database,
-    ],
+    cmd: args,
     stdout: "inherit",
     stderr: "inherit",
   });
