@@ -1033,6 +1033,14 @@ mailboxes.get("/mailboxes/attachments/:id", async (c) => {
       }
     }
     const bytes = await readAttachmentBytes(attachment);
+    await audit(
+      user.id,
+      "attachment.downloaded",
+      "attachment",
+      attachment.id,
+      `Downloaded attachment ${attachment.filename}`,
+      { mailboxId, size: attachment.size },
+    );
     const filename = attachment.filename.replace(/["\\\r\n]/g, "_");
     return new Response(bytes, {
       headers: {

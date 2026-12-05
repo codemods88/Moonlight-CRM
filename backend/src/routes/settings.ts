@@ -180,7 +180,7 @@ settings.get("/settings/audit", async (c) => {
 
 settings.get("/settings/audit/export", async (c) => {
   try {
-    await requireWorkspace(c);
+    const { user } = await requireWorkspace(c);
     const where = auditWhere(c);
     const rows = await prisma.auditLog.findMany({
       where,
@@ -208,7 +208,49 @@ settings.get("/settings/audit/export", async (c) => {
         metadata: row.metadata ?? "",
       })),
     );
+    await audit(user.id, "audit.exported", "audit_log", null, `Exported ${rows.length} audit entries (CSV)`, {
+      format: "csv",
+      filters: {
+        q: c.req.query("q") ?? null,
+        action: c.req.query("action") ?? null,
+        actorId: c.req.query("actorId") ?? null,
+        from: c.req.query("from") ?? null,
+        to: c.req.query("to") ?? null,
+      },
+    });
     return csvResponse(csv, "moonlight-audit-log.csv");
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+/** Machine-readable audit export for SIEM ingestion and retention tooling. */
+settings.get("/settings/audit/export.json", async (c) => {
+  try {
+    const { user } = await requireWorkspace(c);
+    const where = auditWhere(c);
+    const rows = await prisma.auditLog.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: 10000,
+      include: { actor: { select: { id: true, name: true } } },
+    });
+    await audit(user.id, "audit.exported", "audit_log", null, `Exported ${rows.length} audit entries (JSON)`, {
+      format: "json",
+      filters: {
+        q: c.req.query("q") ?? null,
+        action: c.req.query("action") ?? null,
+        actorId: c.req.query("actorId") ?? null,
+        from: c.req.query("from") ?? null,
+        to: c.req.query("to") ?? null,
+      },
+    });
+    c.header("Cache-Control", "private, no-store");
+    return c.json({
+      exportedAt: new Date().toISOString(),
+      count: rows.length,
+      rows: rows.map(serialiseAudit),
+    });
   } catch (error) {
     return handleRouteError(c, error);
   }

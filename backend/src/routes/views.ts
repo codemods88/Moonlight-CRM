@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
 import { HttpError, handleRouteError, jsonError, requireUser } from "../lib/http";
+import { audit } from "../services/recordWrite";
 
 const views = new Hono();
 
@@ -53,6 +54,9 @@ views.post("/saved-views", async (c) => {
     const objectType = validateObjectType(body.objectType);
     const data = viewPayload(body, objectType);
     const created = await prisma.savedView.create({ data: { ...data, ownerId: user.id } });
+    await audit(user.id, "saved_view.created", "saved_view", created.id, `Created saved view ${created.name}`, {
+      objectType,
+    });
     return c.json({ view: created }, 201);
   } catch (error) {
     return handleRouteError(c, error);
@@ -61,12 +65,15 @@ views.post("/saved-views", async (c) => {
 
 views.patch("/saved-views/:id", async (c) => {
   try {
-    await requireUser(c);
+    const { user } = await requireUser(c);
     const body = await c.req.json().catch(() => ({}));
     const existing = await prisma.savedView.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That saved view no longer exists.");
     const data = viewPayload(body, existing.objectType);
     const updated = await prisma.savedView.update({ where: { id: existing.id }, data });
+    await audit(user.id, "saved_view.updated", "saved_view", updated.id, `Updated saved view ${updated.name}`, {
+      objectType: updated.objectType,
+    });
     return c.json({ view: updated });
   } catch (error) {
     return handleRouteError(c, error);
@@ -90,6 +97,9 @@ views.post("/saved-views/:id/duplicate", async (c) => {
         ownerId: user.id,
       },
     });
+    await audit(user.id, "saved_view.duplicated", "saved_view", duplicate.id, `Duplicated saved view ${existing.name}`, {
+      objectType: duplicate.objectType,
+    });
     return c.json({ view: duplicate }, 201);
   } catch (error) {
     return handleRouteError(c, error);
@@ -98,11 +108,14 @@ views.post("/saved-views/:id/duplicate", async (c) => {
 
 views.delete("/saved-views/:id", async (c) => {
   try {
-    await requireUser(c);
+    const { user } = await requireUser(c);
     const existing = await prisma.savedView.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That saved view no longer exists.");
     if (existing.isDefault) return jsonError(c, 400, "The default view cannot be deleted.");
     await prisma.savedView.delete({ where: { id: existing.id } });
+    await audit(user.id, "saved_view.deleted", "saved_view", existing.id, `Deleted saved view ${existing.name}`, {
+      objectType: existing.objectType,
+    });
     return c.json({ ok: true });
   } catch (error) {
     return handleRouteError(c, error);

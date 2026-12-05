@@ -42,6 +42,8 @@ import {
 } from "../lib/permissions";
 import { audit } from "../services/recordWrite";
 import { collectMetrics } from "../services/observability";
+import { logger } from "../lib/logger";
+import { consumeRateLimit } from "../lib/rateLimit";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
 
@@ -49,9 +51,21 @@ const api = new Hono<AppEnv>();
 
 api.use("*", async (c, next) => {
   const path = c.req.path.replace(/^\/api/, "") || "/";
+  const authorization = c.req.header("authorization");
   const apiKey = path.startsWith("/auth") || path === "/health" || path === "/metrics"
     ? null
-    : await authenticateApiKey(c.req.header("authorization"));
+    : await authenticateApiKey(authorization);
+  if (!apiKey && authorization?.startsWith("Bearer mk_")) {
+    // The token itself is never logged; only that a key was presented and rejected.
+    logger.warn("auth.api_key_rejected", { route: path, method: c.req.method });
+  }
+  if (apiKey) {
+    const keyLimit = consumeRateLimit(`api-key:${apiKey.keyId}`, 600, 60_000);
+    if (!keyLimit.ok) {
+      c.header("Retry-After", String(keyLimit.retryAfter));
+      return c.json({ error: "This API key is sending requests too quickly." }, 429);
+    }
+  }
   const session = apiKey
     ? { user: apiKey.user, sessionId: "api-key" }
     : await getSessionUser(c);
@@ -189,7 +203,14 @@ api.use("*", async (c, next) => {
         }
         await next();
       },
-      { visibleOwnerIds, accessibleMailboxIds, sharedReadIds, sharedWriteIds },
+      {
+        visibleOwnerIds,
+        accessibleMailboxIds,
+        sharedReadIds,
+        sharedWriteIds,
+        apiKeyId: apiKey?.keyId,
+        actorType: apiKey ? (apiKey.serviceAccountId ? "service_account" : "api_key") : "user",
+      },
     );
   }
   return next();

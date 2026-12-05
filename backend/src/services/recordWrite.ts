@@ -8,12 +8,26 @@ export async function audit(
   entityId: string | null,
   summary: string,
   metadata?: Record<string, unknown>,
+  /** Used when the event has no actor yet, such as a failed sign-in. */
+  workspaceIdOverride?: string | null,
 ) {
-  let workspaceId = workspaceContext.getStore()?.workspaceId ?? null;
+  const store = workspaceContext.getStore();
+  let workspaceId = workspaceIdOverride ?? store?.workspaceId ?? null;
   if (!workspaceId && actorId) {
     const actor = await prismaUnscoped.user.findUnique({ where: { id: actorId }, select: { workspaceId: true } });
     workspaceId = actor?.workspaceId ?? null;
   }
+  // Requests authenticated with an API key are attributed to the key's owner,
+  // so the key id and actor kind are recorded alongside the business event.
+  const actorType = store?.actorType;
+  const enriched =
+    store?.apiKeyId || (actorType && actorType !== "user")
+      ? {
+          ...(metadata ?? {}),
+          ...(store?.apiKeyId ? { apiKeyId: store.apiKeyId } : {}),
+          ...(actorType && actorType !== "user" ? { actorType } : {}),
+        }
+      : metadata;
   await prisma.auditLog.create({
     data: {
       workspaceId,
@@ -22,7 +36,7 @@ export async function audit(
       entityType,
       entityId,
       summary,
-      metadata: metadata ? JSON.stringify(metadata) : null,
+      metadata: enriched ? JSON.stringify(enriched) : null,
     },
   });
 }

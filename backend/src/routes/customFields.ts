@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireUser, requireWorkspace } from "../lib/http";
 import { boolValue, enumValue, optionalString, requiredString } from "../lib/validate";
+import { audit } from "../services/recordWrite";
 
 const customFields = new Hono();
 const OBJECT_TYPES = ["contact", "company", "deal", "ticket"] as const;
@@ -44,7 +45,7 @@ customFields.get("/custom-fields", async (c) => {
 
 customFields.post("/custom-fields", async (c) => {
   try {
-    await requireWorkspace(c);
+    const { user } = await requireWorkspace(c);
     const body = await c.req.json().catch(() => ({}));
     const objectType = parseObject(body.objectType);
     const label = requiredString(body.label, "Field label", 80);
@@ -58,6 +59,11 @@ customFields.post("/custom-fields", async (c) => {
     const field = await prisma.customField.create({
       data: { objectType, key, label, type, options, required: boolValue(body.required, false) } as never,
     });
+    await audit(user.id, "custom_field.created", "custom_field", field.id, `Created custom field ${label}`, {
+      objectType,
+      key,
+      type,
+    });
     return c.json({ field: { ...field, options: options ? JSON.parse(options) : [] } }, 201);
   } catch (error) {
     return handleRouteError(c, error);
@@ -66,7 +72,7 @@ customFields.post("/custom-fields", async (c) => {
 
 customFields.patch("/custom-fields/:id", async (c) => {
   try {
-    await requireWorkspace(c);
+    const { user } = await requireWorkspace(c);
     const existing = await prisma.customField.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That custom field could not be found.");
     const body = await c.req.json().catch(() => ({}));
@@ -76,6 +82,11 @@ customFields.patch("/custom-fields/:id", async (c) => {
     if (body.required !== undefined) data.required = boolValue(body.required, false);
     if (body.options !== undefined) data.options = Array.isArray(body.options) ? JSON.stringify(body.options.map(String).slice(0, 50)) : null;
     const field = await prisma.customField.update({ where: { id: existing.id }, data });
+    await audit(user.id, "custom_field.updated", "custom_field", field.id, `Updated custom field ${field.label}`, {
+      objectType: field.objectType,
+      key: field.key,
+      fields: Object.keys(data),
+    });
     return c.json({ field: { ...field, options: field.options ? JSON.parse(field.options) : [] } });
   } catch (error) {
     return handleRouteError(c, error);
@@ -84,10 +95,14 @@ customFields.patch("/custom-fields/:id", async (c) => {
 
 customFields.delete("/custom-fields/:id", async (c) => {
   try {
-    await requireWorkspace(c);
+    const { user } = await requireWorkspace(c);
     const existing = await prisma.customField.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That custom field could not be found.");
     await prisma.customField.delete({ where: { id: existing.id } });
+    await audit(user.id, "custom_field.deleted", "custom_field", existing.id, `Deleted custom field ${existing.label}`, {
+      objectType: existing.objectType,
+      key: existing.key,
+    });
     return c.json({ ok: true });
   } catch (error) {
     return handleRouteError(c, error);

@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireAdmin, requireUser } from "../lib/http";
 import { enumValue } from "../lib/validate";
+import { audit } from "../services/recordWrite";
 
 const trash = new Hono();
 const TYPES = ["contact", "company", "deal", "ticket"] as const;
@@ -67,7 +68,7 @@ trash.get("/trash", async (c) => {
 
 trash.post("/trash/restore", async (c) => {
   try {
-    await requireUser(c);
+    const { user } = await requireUser(c);
     const body = await c.req.json().catch(() => ({}));
     const objectType = enumValue(body.objectType, TYPES, "Record type");
     const ids = idsFrom(body);
@@ -76,6 +77,14 @@ trash.post("/trash/restore", async (c) => {
     else if (objectType === "company") restored = (await prisma.company.updateMany({ where: { id: { in: ids }, deletedAt: { not: null } }, data: { deletedAt: null, userModified: true } })).count;
     else if (objectType === "deal") restored = (await prisma.deal.updateMany({ where: { id: { in: ids }, deletedAt: { not: null } }, data: { deletedAt: null, userModified: true } })).count;
     else restored = (await prisma.ticket.updateMany({ where: { id: { in: ids }, deletedAt: { not: null } }, data: { deletedAt: null, userModified: true } })).count;
+    await audit(
+      user.id,
+      "record.restored",
+      objectType,
+      null,
+      `Restored ${restored} ${objectType}(s) from trash`,
+      { objectType, count: restored, ids: ids.slice(0, 50) },
+    );
     return c.json({ restored });
   } catch (error) {
     return handleRouteError(c, error);

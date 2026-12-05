@@ -115,6 +115,10 @@ tasks.get("/tasks/export", async (c) => {
       orderBy: sortClause(context.sort, context.dir) as Prisma.TaskOrderByWithRelationInput[],
       take: 5000,
     });
+    await audit(context.userId, "task.exported", "task", null, `Exported ${rows.length} tasks`, {
+      format: "csv",
+      ids: Boolean(c.req.query("ids")),
+    });
     const csv = toCsv(
       ["Title", "Status", "Due date", "Type", "Priority", "Assignee", "Queue", "Contact", "Company"],
       rows.map((row) => [

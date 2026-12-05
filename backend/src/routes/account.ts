@@ -38,6 +38,54 @@ async function transferOwnedRecords(tx: Prisma.TransactionClient, fromId: string
   ]);
 }
 
+/** Lists the signed-in member's own sessions without exposing session tokens. */
+account.get("/account/sessions", async (c) => {
+  try {
+    const { user, sessionId } = await requireUser(c);
+    const rows = await prisma.session.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, createdAt: true, updatedAt: true, expiresAt: true },
+    });
+    return c.json({
+      sessions: rows.map((row) => ({ ...row, current: row.id === sessionId })),
+    });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+account.delete("/account/sessions/:id", async (c) => {
+  try {
+    const { user, sessionId } = await requireUser(c);
+    const target = c.req.param("id");
+    if (target === sessionId) return jsonError(c, 400, "Use sign out to end the current session.");
+    const result = await prisma.session.deleteMany({ where: { id: target, userId: user.id } });
+    if (!result.count) return jsonError(c, 404, "That session could not be found.");
+    await audit(user.id, "auth.session_revoked", "user", user.id, "Revoked a signed-in session", {
+      sessionId: target,
+    });
+    return c.json({ ok: true });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+account.post("/account/sessions/revoke-others", async (c) => {
+  try {
+    const { user, sessionId } = await requireUser(c);
+    const result = await prisma.session.deleteMany({
+      where: { userId: user.id, id: { not: sessionId } },
+    });
+    await audit(user.id, "auth.sessions_revoked", "user", user.id, "Revoked all other sessions", {
+      sessions: result.count,
+    });
+    return c.json({ ok: true, revoked: result.count });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 account.get("/account/profile", async (c) => {
   try {
     const { user } = await requireUser(c);

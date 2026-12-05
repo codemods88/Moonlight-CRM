@@ -4,6 +4,7 @@ import { recoverStaleOutboxSends, sendOutboxEmail } from "./mailboxSender";
 import { runSlaMonitor } from "./mailboxRouting";
 import { runMailboxHealthChecks } from "./mailboxHealth";
 import { pruneRealtimeEvents, runMailboxRetention } from "./mailboxRetention";
+import { pruneAuditLogs } from "./auditRetention";
 import { acquireLease, releaseLease, renewLease } from "../lib/lease";
 
 type Deliver = Parameters<typeof sendOutboxEmail>[1];
@@ -150,6 +151,9 @@ export function startOutboxScheduler() {
         await renew();
         await runMailboxRetention().catch((error) =>
           console.error("[mailbox-retention]", error instanceof Error ? error.message : error),
+        );
+        await pruneAuditLogs().catch((error) =>
+          console.error("[audit-retention]", error instanceof Error ? error.message : error),
         );
       }
     } catch (error) {

@@ -17,7 +17,8 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 - **Sequence scheduler** — due sequence steps advance on a five-minute in-process schedule. Runs are recorded with counts and failures; admins can also trigger a run from the API.
 - **Full-text search** — SQLite FTS5 for local development, or a PostgreSQL GIN index in production, with workspace filtering and the existing cross-object search.
 - **Realtime inbox events** — authenticated server-sent events notify connected workspace clients about new messages and reminders.
-- **Operational basics** — request IDs, structured request logs, health/readiness checks, security headers, origin checks for mutations, audit log export, SQLite backup/restore scripts, PostgreSQL dump guidance, CI, Docker and Playwright checks.
+- **Operational basics** — request IDs, structured JSON logs with user/workspace/API-key context and secret redaction, health/readiness checks, HSTS and security headers, origin checks for mutations, per-IP limits on reset/invite/API-key/session routes, audit log export (CSV and JSON), configurable audit retention, SQLite backup/restore scripts, PostgreSQL dump guidance, CI, Docker and Playwright checks.
+- **Auditable security events** — sign-in, failed sign-in (attributed to the attempted account's workspace), sign-out, new sessions, MFA enrollment/changes/challenges, session revocation, permission denials, API-key lifecycle and API-key-attributed writes, record and mailbox exports, attachment downloads, custom-field and saved-view changes, trash restores, and workspace/role/team/mailbox-access changes.
 
 ## Requirements
 
@@ -97,6 +98,9 @@ Open **Settings → API access** to create a service account and issue a key. Th
 | `BACKUP_REMOTE_DIR` | Optional mounted offsite/remote directory for a second copy |
 | `BACKUP_ENCRYPTION_KEY` | Optional AES-256-GCM key for encrypted backups (at least 16 characters) |
 | `INSTANCE_ADMIN_EMAILS` | Comma-separated Super Admin emails allowed to manage backups on a multi-workspace instance |
+| `AUDIT_RETENTION_DAYS` | Delete audit entries older than this many days; unset or `0` keeps them forever |
+| `LOG_LEVEL` | `debug`, `info`, `warn` or `error`; defaults to `info` in production and `debug` elsewhere |
+| `METRICS_TOKEN` | Optional bearer token for `/api/metrics`; without it a Super Admin session is required |
 
 ## Commands
 
@@ -252,8 +256,11 @@ The web app never replaces its own live database. **Restore** in the history sho
 
 ### Security notes
 
-- Sessions are cookie-based; mutating API requests from an unexpected `Origin` are rejected.
-- Security headers are set on every response. A strict CSP is enabled when `NODE_ENV=production`.
+- Sessions are cookie-based; mutating API requests from an unexpected `Origin` are rejected. Users can list and revoke their own sessions, and administrators can revoke another user's sessions.
+- Security headers are set on every response, including HSTS when TLS is detected. A strict CSP is enabled when `NODE_ENV=production`.
+- Sensitive routes have in-process burst limits (password reset, invite acceptance, API keys, service accounts, session management, metrics). With more than one replica, enforce the same limits at the proxy as well.
+- Request logs are structured JSON with a request ID, status, duration and, once authenticated, the user, workspace and API key ids. Credential-shaped fields are redacted; audit rows never store passwords, session tokens or invite/reset secrets.
+- Audit entries cover business writes, exports, attachment downloads, authentication and MFA events, session creation/revocation, permission denials and API-key lifecycle. They are readable with `audit.read`, exportable as CSV or JSON, and pruned only when `AUDIT_RETENTION_DAYS` is set. Export to immutable storage first if retention or tamper evidence is required.
 - New passwords must be at least 12 characters. Public reset endpoints are disabled; resets are issued by an admin from Settings → Users. The reset-link copy is encrypted at rest and survives an API restart.
 - Auth rate limits are enabled in Better Auth, including a dedicated two-factor rate limit and account lockout after repeated failed challenges.
 - Every tenant query is workspace-scoped by the Prisma extension; add the same assertion to any raw SQL you introduce.

@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, HttpError, jsonError, requireUser } from "../lib/http";
 import { queueEmail } from "../services/emailOutbox";
 import { sendOutboxEmail } from "../services/mailboxSender";
+import { audit } from "../services/recordWrite";
 import { mailboxIdsForLevel, requireMailboxAccess, resolveSendableMailbox } from "../lib/mailboxAccess";
 import { emailAddress, emailList, optionalString, requiredString } from "../lib/validate";
 import {
@@ -173,6 +174,20 @@ outbox.post("/outbox", async (c) => {
       attachmentIds: attachmentIds(body.attachmentIds),
       dedupeKey: idempotencyKey ? `manual-outbox:${user.id}:${idempotencyKey}` : null,
     });
+    await audit(
+      user.id,
+      email.status === "blocked"
+        ? "email.blocked"
+        : email.status === "draft"
+          ? "email.draft_saved"
+          : "email.queued",
+      "email",
+      email.id,
+      email.status === "blocked"
+        ? `Blocked an outbound email: ${email.blockedReason ?? "policy"}`
+        : `Queued email “${email.subject}”`,
+      { mailboxId: mailbox?.id ?? null, status: email.status },
+    );
     if (email.status === "blocked") {
       return jsonError(c, 400, email.blockedReason ?? "That message was blocked before sending.");
     }
@@ -295,6 +310,18 @@ outbox.patch("/outbox/:id", async (c) => {
       data,
       include: { attachments: { select: { id: true, filename: true, contentType: true, size: true } } },
     });
+    if (body.status !== undefined && body.status !== existing.status) {
+      await audit(user.id, "email.status_changed", "email", email.id, `Moved email to ${email.status}`, {
+        from: existing.status,
+        to: email.status,
+        mailboxId: email.mailboxId,
+      });
+    } else {
+      await audit(user.id, "email.updated", "email", email.id, `Updated email “${email.subject}”`, {
+        fields: Object.keys(data),
+        mailboxId: email.mailboxId,
+      });
+    }
     return c.json({ email });
   } catch (error) {
     return handleRouteError(c, error);

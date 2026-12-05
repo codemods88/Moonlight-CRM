@@ -214,6 +214,42 @@ apiKeys.post("/service-accounts", async (c) => {
   }
 });
 
+apiKeys.patch("/service-accounts/:id", async (c) => {
+  try {
+    const { user } = await requireWorkspace(c);
+    const existing = await prisma.serviceAccount.findUnique({ where: { id: c.req.param("id") } });
+    if (!existing) return jsonError(c, 404, "That service account could not be found.");
+    if (!isAdminRole(user.role) && existing.createdById !== user.id) {
+      return jsonError(c, 403, "You can only change your own service accounts.");
+    }
+    const body = await c.req.json().catch(() => ({}));
+    if (typeof body.disabled !== "boolean") {
+      return jsonError(c, 400, "Provide disabled: true or false.");
+    }
+    const updated = await prisma.serviceAccount.update({
+      where: { id: existing.id },
+      data: { disabledAt: body.disabled ? new Date() : null },
+    });
+    // A paused service account must stop authenticating immediately.
+    if (body.disabled) {
+      await prisma.apiKey.updateMany({
+        where: { serviceAccountId: existing.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+    await audit(
+      user.id,
+      body.disabled ? "service_account.disabled" : "service_account.enabled",
+      "service_account",
+      existing.id,
+      `${body.disabled ? "Paused" : "Re-enabled"} service account ${existing.name}`,
+    );
+    return c.json({ serviceAccount: updated });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 apiKeys.delete("/service-accounts/:id", async (c) => {
   try {
     const { user } = await requireWorkspace(c);

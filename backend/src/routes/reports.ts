@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, requireUser } from "../lib/http";
 import { csvResponse, toCsv } from "../lib/csv";
 import { fiscalYearStart, getWorkspaceBehavior } from "../lib/workspaceBehavior";
+import { audit } from "../services/recordWrite";
 
 const reports = new Hono();
 
@@ -307,6 +308,12 @@ reports.get("/reports/export", async (c) => {
         contact: `${row.primaryContact.firstName} ${row.primaryContact.lastName}`,
       })),
     );
+    await audit(user.id, "report.exported", "report", null, `Exported ${rows.length} deal report rows`, {
+      format: "csv",
+      range,
+      ownerId: ownerId ?? null,
+      pipelineId: pipelineId ?? null,
+    });
     return csvResponse(csv, `moonlight-report-deals-${stamp}.csv`);
   } catch (error) {
     return handleRouteError(c, error);

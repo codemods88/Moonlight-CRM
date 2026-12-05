@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
 import { handleRouteError, jsonError, requireWorkspace } from "../lib/http";
+import { hasPermission } from "../lib/permissions";
 import { audit } from "../services/recordWrite";
 
 const recordShares = new Hono();
@@ -54,7 +55,7 @@ recordShares.get("/records/:type/:id/shares", async (c) => {
         user: share.userId ? userMap.get(share.userId) ?? null : null,
         team: share.teamId ? teamMap.get(share.teamId) ?? null : null,
       })),
-      canShare: true,
+      canShare: hasPermission(user, "records.share"),
       currentUserId: user.id,
     });
   } catch (error) {

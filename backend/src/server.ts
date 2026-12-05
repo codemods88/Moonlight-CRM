@@ -9,6 +9,8 @@ import { startOutboxScheduler } from "./services/outboxScheduler";
 import { startBackupScheduler } from "./services/instanceBackups";
 import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
+import { logger } from "./lib/logger";
+import { rateLimit } from "./lib/rateLimit";
 
 async function ensureSchema() {
   try {
@@ -37,6 +39,12 @@ export async function startServer() {
     c.header("Referrer-Policy", "strict-origin-when-cross-origin");
     c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     c.header("Cross-Origin-Opener-Policy", "same-origin");
+    if (
+      process.env.NODE_ENV === "production" ||
+      c.req.header("x-forwarded-proto") === "https"
+    ) {
+      c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
     if (process.env.NODE_ENV === "production") {
       c.header(
         "Content-Security-Policy",
@@ -77,6 +85,11 @@ export async function startServer() {
     const supplied = c.req.header("x-request-id");
     const requestId =
       supplied && /^[A-Za-z0-9._:-]{1,128}$/.test(supplied) ? supplied : crypto.randomUUID();
+    const vars = c as unknown as {
+      set: (key: string, value: unknown) => void;
+      get: (key: string) => unknown;
+    };
+    vars.set("requestId", requestId);
     const started = performance.now();
     let status = 500;
     try {
@@ -85,18 +98,41 @@ export async function startServer() {
     } finally {
       const durationMs = Math.round(performance.now() - started);
       c.header("X-Request-Id", requestId);
-      console.log(
-        JSON.stringify({
-          level: status >= 500 ? "error" : "info",
-          requestId,
-          method: c.req.method,
-          path: c.req.path,
-          status,
-          durationMs,
-        }),
-      );
+      const sessionUser = vars.get("sessionUser") as
+        | { user?: { id?: string; workspaceId?: string | null; role?: string } }
+        | null;
+      const apiKey = vars.get("apiKey") as { id?: string } | null;
+      const fields = {
+        requestId,
+        method: c.req.method,
+        path: c.req.path,
+        status,
+        durationMs,
+        userId: sessionUser?.user?.id,
+        workspaceId: sessionUser?.user?.workspaceId ?? undefined,
+        role: sessionUser?.user?.role,
+        apiKeyId: apiKey?.id,
+      };
+      if (status >= 500) logger.error("http.request", fields);
+      else if (status >= 400) logger.warn("http.request", fields);
+      else logger.info("http.request", fields);
     }
   });
+
+  // Sensitive unauthenticated or credential-handling routes get a local burst
+  // limit in addition to Better Auth's own limits. Deployments behind more than
+  // one replica should also enforce a limit at the proxy.
+  app.use("/api/account/reset-password", rateLimit("reset-password", 10, 60_000));
+  app.use("/api/account/sessions", rateLimit("session-admin", 60, 60_000));
+  app.use("/api/account/sessions/*", rateLimit("session-admin", 60, 60_000));
+  app.use("/api/workspaces/accept", rateLimit("invite-accept", 20, 60_000));
+  app.use("/api/workspaces/invite", rateLimit("invite-preview", 60, 60_000));
+  app.use("/api/workspaces/invite/*", rateLimit("invite-preview", 60, 60_000));
+  app.use("/api/api-keys", rateLimit("api-key-create", 30, 60_000));
+  app.use("/api/api-keys/*", rateLimit("api-key-admin", 60, 60_000));
+  app.use("/api/service-accounts", rateLimit("service-account-create", 30, 60_000));
+  app.use("/api/service-accounts/*", rateLimit("service-account-admin", 60, 60_000));
+  app.use("/api/metrics", rateLimit("metrics", 120, 60_000));
 
   app.get("/api/health", async (c) => {
     try {

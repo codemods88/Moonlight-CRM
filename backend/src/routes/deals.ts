@@ -174,6 +174,10 @@ deals.get("/deals/export", async (c) => {
       orderBy: sortClause(context.sort, context.dir) as Prisma.DealOrderByWithRelationInput[],
       take: 10000,
     });
+    await audit(context.userId, "deal.exported", "deal", null, `Exported ${rows.length} deals`, {
+      format: "csv",
+      ids: Boolean(c.req.query("ids")),
+    });
     const stamp = new Date().toISOString().slice(0, 10);
     const csv = toCsv(
       [

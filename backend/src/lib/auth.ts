@@ -251,6 +251,17 @@ export const auth = betterAuth({
             },
           };
         },
+        after: async (session) => {
+          // A durable security trail for every new sign-in, including MFA
+          // completions. No IP or user agent is stored (see the before hook).
+          await audit(
+            String(session.userId),
+            "auth.session_created",
+            "user",
+            String(session.userId),
+            "New sign-in session created",
+          ).catch(() => undefined);
+        },
       },
     },
   },

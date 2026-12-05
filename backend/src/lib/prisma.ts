@@ -12,6 +12,9 @@ type WorkspaceStore = {
   accessibleMailboxIds?: string[];
   sharedReadIds?: Record<string, string[]>;
   sharedWriteIds?: Record<string, string[]>;
+  /** Set when the request authenticated with an API key, so audits name it. */
+  apiKeyId?: string;
+  actorType?: "user" | "api_key" | "service_account" | "system";
 };
 
 export const workspaceContext = new AsyncLocalStorage<WorkspaceStore>();
@@ -25,6 +28,8 @@ export function runWithWorkspace<T>(
     accessibleMailboxIds?: string[];
     sharedReadIds?: Record<string, string[]>;
     sharedWriteIds?: Record<string, string[]>;
+    apiKeyId?: string;
+    actorType?: "user" | "api_key" | "service_account" | "system";
   },
 ): T {
   return workspaceContext.run({ workspaceId, ...scope }, callback);

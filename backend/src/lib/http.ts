@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import type { User as DbUser } from "@prisma/client";
 import { auth } from "./auth";
 import { prismaUnscoped } from "./prisma";
+import { errorFields, logger } from "./logger";
 
 export type SafeUser = {
   id: string;
@@ -133,6 +134,14 @@ export function handleRouteError(c: Context, error: unknown) {
   if (/Unique constraint/i.test(message)) {
     return jsonError(c, 409, "That value is already in use.");
   }
-  console.error("[api]", message);
+  const requestId = (c as unknown as { get: (key: string) => unknown }).get("requestId") as
+    | string
+    | undefined;
+  logger.error("http.error", {
+    requestId,
+    method: c.req.method,
+    path: c.req.path,
+    ...errorFields(error),
+  });
   return jsonError(c, 500, "Something went wrong on our end. Please try again.");
 }

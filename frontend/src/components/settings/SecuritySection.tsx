@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Copy, KeyRound, ShieldCheck, ShieldOff } from "lucide-react";
 import { Badge, Button, Field, TextInput } from "../ui";
 import { api } from "../../lib/api";
@@ -6,6 +6,14 @@ import { useAuth } from "../../lib/auth";
 import { useToast } from "../../lib/toast";
 
 type Setup = { totpURI: string; backupCodes: string[] };
+
+type SessionRow = {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  current: boolean;
+};
 
 function secretFromUri(uri: string): string {
   try {
@@ -24,8 +32,52 @@ export function SecuritySection() {
   const [busy, setBusy] = useState(false);
   const [disabling, setDisabling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
 
   const enabled = Boolean(user?.twoFactorEnabled);
+
+  const loadSessions = async () => {
+    try {
+      const data = await api.get<{ sessions: SessionRow[] }>("/account/sessions");
+      setSessions(data.sessions);
+      setSessionsError(null);
+    } catch (err) {
+      setSessionsError(err instanceof Error ? err.message : "Could not load your sessions.");
+    }
+  };
+
+  useEffect(() => {
+    void loadSessions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const revokeSession = async (id: string) => {
+    setSessionsBusy(true);
+    try {
+      await api.del(`/account/sessions/${id}`);
+      toast.success("Session revoked.");
+      await loadSessions();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not revoke that session.");
+    } finally {
+      setSessionsBusy(false);
+    }
+  };
+
+  const revokeOtherSessions = async () => {
+    setSessionsBusy(true);
+    try {
+      const result = await api.post<{ revoked: number }>("/account/sessions/revoke-others");
+      toast.success(`${result.revoked} other session${result.revoked === 1 ? "" : "s"} revoked.`);
+      await loadSessions();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not revoke the other sessions.");
+    } finally {
+      setSessionsBusy(false);
+    }
+  };
 
   const beginEnrollment = async () => {
     setError(null);
@@ -268,11 +320,62 @@ export function SecuritySection() {
       </div>
 
       <div className="settings-card">
-        <h2 className="section-title">Session security</h2>
-        <p className="small muted">
-          Review and revoke signed-in devices from your profile. Password changes and MFA changes revoke other active
-          sessions through Better Auth.
-        </p>
+        <div className="row-between" style={{ gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h2 className="section-title">Active sessions</h2>
+            <p className="small muted">
+              Sessions are created when you sign in. Revoke one you no longer recognize. No IP address or device
+              fingerprint is stored.
+            </p>
+          </div>
+          {sessions.some((session) => !session.current) ? (
+            <Button
+              size="sm"
+              variant="outline"
+              loading={sessionsBusy}
+              onClick={() => void revokeOtherSessions()}
+            >
+              Sign out other sessions
+            </Button>
+          ) : null}
+        </div>
+        {sessionsError ? (
+          <div className="danger-box" style={{ marginTop: 12 }} role="alert">
+            {sessionsError}
+          </div>
+        ) : null}
+        <div className="stack gap-8" style={{ marginTop: 14 }}>
+          {sessions.map((session) => (
+            <div
+              key={session.id}
+              className="row-between"
+              style={{ gap: 12, padding: "10px 0", borderTop: "1px solid #e5e7eb" }}
+            >
+              <div>
+                <div className="strong">{session.current ? "This session" : "Signed-in session"}</div>
+                <div className="small muted">
+                  Started {new Date(session.createdAt).toLocaleString()} · expires{" "}
+                  {new Date(session.expiresAt).toLocaleDateString()}
+                </div>
+              </div>
+              {session.current ? (
+                <Badge tone="success">Current</Badge>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={sessionsBusy}
+                  onClick={() => void revokeSession(session.id)}
+                >
+                  Revoke
+                </Button>
+              )}
+            </div>
+          ))}
+          {!sessions.length && !sessionsError ? (
+            <p className="small muted">No active sessions were returned.</p>
+          ) : null}
+        </div>
       </div>
     </div>
   );

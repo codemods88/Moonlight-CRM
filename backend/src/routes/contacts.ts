@@ -138,6 +138,10 @@ contacts.get("/contacts/export", async (c) => {
       orderBy: sortClause(context.sort, context.dir) as Prisma.ContactOrderByWithRelationInput[],
       take: 10000,
     });
+    await audit(context.userId, "contact.exported", "contact", null, `Exported ${rows.length} contacts`, {
+      format: "csv",
+      ids: Boolean(c.req.query("ids")),
+    });
     const stamp = new Date().toISOString().slice(0, 10);
     const csv = toCsv(
       [
