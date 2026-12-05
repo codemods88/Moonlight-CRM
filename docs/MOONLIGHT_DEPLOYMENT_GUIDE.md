@@ -113,7 +113,11 @@ bun run db:restore backups/<file>.dump --force        # PostgreSQL
 
 Backups are written owner-only and optionally encrypted. Restore validates the file, writes a pre-restore safety copy and refuses to overwrite without `--force`. PostgreSQL restore needs `pg_restore`.
 
-## 8. Verification after deployment
+## 8. Audit chain verification
+
+After deployment, `GET /api/settings/audit/verify` (requires `audit.read`) recomputes the workspace chain. It returns `ok`, `checked`, `legacy` (pre-chain rows) and the first broken entry, if any. Run it after restoring a backup and on a schedule. The chain detects edits and truncation inside the database; copy audit exports to append-only storage for an independent anchor.
+
+## 9. Verification after deployment
 
 ```bash
 curl -fsS https://crm.example.com/api/health
@@ -122,8 +126,9 @@ curl -fsS https://crm.example.com/ | grep 'id="root"'
 
 Then sign in, create a workspace, add a contact and confirm the audit log records it. Do not publish publicly without explicit owner approval.
 
-## 9. Rollback
+## 10. Rollback
 
-- Application: redeploy the previous image/tag; migrations are additive and no schema change was made in this increment.
+- Application: redeploy the previous image/tag. The audit-chain migration is additive (nullable columns plus a new table), so an older application version continues to work.
 - Data: stop the API, restore the pre-deploy backup, restart. Never restore over a live database.
 - The UK-default change affects only newly created workspaces; rolling back the application does not require touching existing data.
+- The audit chain starts at sequence 1 for new entries; pre-chain rows remain readable as legacy entries.

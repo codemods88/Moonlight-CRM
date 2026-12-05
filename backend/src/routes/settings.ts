@@ -13,6 +13,7 @@ import {
   type Permission,
 } from "../lib/permissions";
 import { audit } from "../services/recordWrite";
+import { verifyAuditChain } from "../services/auditChain";
 import { optionalString, requiredString } from "../lib/validate";
 import { csvResponse, toCsv } from "../lib/csv";
 import { canManageInstanceBackups } from "../services/instanceBackups";
@@ -173,6 +174,16 @@ settings.get("/settings/audit", async (c) => {
       }),
     ]);
     return c.json({ rows: rows.map(serialiseAudit), total, page, pageSize });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+settings.get("/settings/audit/verify", async (c) => {
+  try {
+    const { user } = await requireWorkspace(c);
+    const result = await verifyAuditChain(user.workspaceId);
+    return c.json(result);
   } catch (error) {
     return handleRouteError(c, error);
   }

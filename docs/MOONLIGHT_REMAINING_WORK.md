@@ -11,7 +11,7 @@ No confirmed P0 (authentication bypass, cross-tenant read, data-loss bug) was fo
 
 | Order | Item | ID | Acceptance criteria |
 | --- | --- | --- | --- |
-| 1 | Tamper-evident audit trail | SEC-05 | Per-workspace hash chain, sequence, daily signed digest in retention-locked storage, verification command and test |
+| 1 | External audit anchoring | SEC-05b | Daily signed digest in retention-locked storage, SIEM export and an independent verification command; the in-database chain and `GET /settings/audit/verify` are already implemented |
 | 2 | Email verification | SEC-01 | Token flow, resend, expiry, verified gate for workspace creation/invite acceptance, existing-account grace path |
 | 3 | Session hardening | SEC-02, SEC-03 | Idle timeout with warning, concurrent-session cap, CSRF token on cookie mutations, tests for expiry and token rejection |
 | 4 | Shared rate limiting | SEC-04 | Auth/sensitive limits enforced across replicas; documented proxy limits |

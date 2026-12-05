@@ -2,6 +2,35 @@
 
 All notable changes made during the audit/development programme. This file records what actually changed, not what is planned.
 
+## 2026-12-05 — Increment 1b: tamper-evident audit chain
+
+**Branch:** `freebuff/da907e523b5117cda96fc559`
+
+### Changed
+
+1. **Schema and migrations** — added nullable `sequence`, `prevHash` and `hash` columns to `AuditLog`, a `@@unique([workspaceId, sequence])` index, and an `AuditChain` head table. Added matching SQLite and PostgreSQL migrations; the PostgreSQL schema copy was regenerated.
+2. **Chain writer** — `backend/src/services/auditChain.ts` appends every entry inside a transaction, computes a SHA-256 hash over the entry plus the previous hash, and advances the head with an optimistic compare-and-swap. Conflicts retry, and appends are serialised per chain in-process to avoid SQLite transaction timeouts. `recordWrite.audit()` and mailbox retention both use it.
+3. **Verification** — `GET /api/settings/audit/verify` recomputes the chain and reports edits, sequence gaps, missing heads, truncation and legacy (pre-chain) entries. It requires `audit.read` through the existing permission map.
+4. **Tests** — `backend/tests/auditChain.test.ts` covers concurrent linkage, tamper detection, truncation detection and the authenticated endpoint.
+5. **Docs** — audit, security, remaining-work, test and deployment reports updated; README documents the chain and its limits.
+
+### Verified
+
+- `bun run typecheck` — exit 0.
+- `bun run lint` — 0 errors, 39 pre-existing warnings.
+- `bun test --isolate --timeout 30000 backend/tests` — 280 passed, 1 skipped, 0 failed (281 tests, 44 files, 1,221 expectations).
+- `bun run build` — exit 0.
+
+### Failure found and corrected during verification
+
+Five concurrent audit appends exhausted SQLite’s interactive-transaction timeout. Appends are now queued per chain in-process while the database compare-and-swap still protects cross-process writers.
+
+### Not changed
+
+- Legacy audit rows keep null hashes and are reported as legacy; they are not backfilled.
+- No external anchor, WORM copy or SIEM export yet (SEC-05b).
+- No UI changes, deployment, commit or push at the time of writing.
+
 ## 2026-12-05 — Increment 1a: authorisation coverage, UK-first defaults, audit evidence
 
 **Branch:** `freebuff/da907e523b5117cda96fc559`  

@@ -950,13 +950,31 @@ model AuditLog {
   metadata   String?
   createdAt  DateTime @default(now())
 
+  // Hash-chain fields. Legacy rows created before the chain was introduced keep
+  // nulls and are reported as unverified legacy entries rather than treated as
+  // a broken chain.
+  sequence   Int?
+  prevHash   String?
+  hash       String?
+
   actor User? @relation(fields: [actorId], references: [id])
 
+  @@unique([workspaceId, sequence])
   @@index([createdAt])
   @@index([action])
 
   @@index([workspaceId])
 
+}
+
+/// Per-workspace head of the audit hash chain. The sentinel workspace id
+/// "__global__" covers entries with no workspace, such as unknown-account
+/// sign-in failures.
+model AuditChain {
+  workspaceId  String   @id
+  lastSequence Int      @default(0)
+  lastHash     String?
+  updatedAt    DateTime @updatedAt
 }
 
 model AppSetting {

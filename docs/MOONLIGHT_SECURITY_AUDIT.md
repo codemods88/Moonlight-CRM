@@ -31,7 +31,7 @@ It is **not** yet appropriate to describe Moonlight as “enterprise-grade secur
 | Password policy | 12-character minimum; public reset endpoints disabled; admin-issued, encrypted, one-hour reset links | `backend/src/lib/auth.ts`, `backend/src/routes/account.ts`; `account.test.ts` |
 | API keys | SHA-256 digest storage, prefix lookup, timing-safe compare, scopes bounded by owner permissions, expiry/revocation | `backend/src/lib/apiKeys.ts`; `accessControl.test.ts` |
 | API key blast radius | Keys blocked from `/account` and most `/settings` and `/workspaces` administration | `backend/src/routes/index.ts` |
-| Audit | Authentication, MFA, sessions, permission denials, exports, downloads, record writes, mailbox and API-key events | `backend/src/services/recordWrite.ts`, `backend/src/lib/authHandler.ts` |
+| Audit | Authentication, MFA, sessions, permission denials, exports, downloads, record writes, mailbox and API-key events; SHA-256 hash chain with a verification endpoint | `backend/src/services/auditChain.ts`, `backend/src/services/recordWrite.ts`, `backend/src/lib/authHandler.ts` |
 | Logging | JSON logs, request IDs, user/workspace/API-key context, deep redaction | `backend/src/lib/logger.ts`, `backend/src/server.ts` |
 | CSRF | `Origin`/`Sec-Fetch-Site` rejection for non-GET `/api` requests plus SameSite cookies | `backend/src/server.ts` |
 | Headers | `nosniff`, `DENY` framing, referrer policy, permissions policy, COOP, HSTS over TLS, production CSP | `backend/src/server.ts` |
@@ -61,6 +61,7 @@ The full register is in `MOONLIGHT_FULL_TECHNICAL_AUDIT.md`. Security-relevant i
 ### Fixed in this increment
 
 - **AUTH-01 (P1):** the central permission map did not classify `/events` or `/attachments`. `/events` now requires `records.read`; `/attachments` requires `mailboxes.read`/`mailboxes.reply`. Quarantine review stays per-mailbox because a delegated mailbox manager may not hold the workspace-wide `mailboxes.manage` permission.
+- **SEC-05a (P1):** audit entries are now hash-chained per workspace, with an optimistic append that retries on cross-replica conflicts. `GET /api/settings/audit/verify` recomputes the chain and reports edits, gaps and head mismatches. External anchoring/SIEM remains open as SEC-05b.
 - **TEST-01/TEST-02 (P2):** added regression coverage so the permission map and localisation defaults cannot silently regress.
 
 ### Open
@@ -71,7 +72,7 @@ The full register is in `MOONLIGHT_FULL_TECHNICAL_AUDIT.md`. Security-relevant i
 | SEC-02 | P1 | Stolen sessions remain valid for up to 30 days of activity; no idle timeout or session cap. |
 | SEC-03 | P1 | CSRF protection is origin-based, with no token. |
 | SEC-04 | P1 | Rate limits are per process and multiply with replicas. |
-| SEC-05 | P1 | Audit rows are mutable and not tamper-evident. |
+| SEC-05b | P1 | The chain is not anchored outside the database, so a DB administrator who rewrites rows and the chain head can forge it. |
 | SEC-06 | P1 | API keys have no network allowlist or per-key quota. |
 | SEC-07 | P2 | Sequence scheduler has no distributed lease. |
 | SEC-08 | P2 | No field-level permissions. |
@@ -92,13 +93,13 @@ The full register is in `MOONLIGHT_FULL_TECHNICAL_AUDIT.md`. Security-relevant i
 | XSS in inbound HTML email | Rendered in a sandboxed frame with scripts and remote images blocked. |
 | CSRF from another origin | Rejected by Origin/Sec-Fetch-Site checks; token still recommended. |
 | Stolen session cookie | Valid until expiry or admin/user revocation; idle timeout missing. |
-| DB administrator edits audit rows | Undetectable; hash chain/WORM missing. |
+| DB administrator edits audit rows | Detectable by the verifier unless the chain head is also rewritten; external anchoring/WORM still missing. |
 
 ## 6. What cannot be claimed yet
 
 - No independent penetration test or bug-bounty programme.
 - No SOC 2, ISO 27001, DPA, subprocessor list or trust page.
-- No WORM or hash-chained audit trail.
+- No external anchor, WORM copy or SIEM stream for the audit chain.
 - No bundled antivirus.
 - No SSO/SCIM or field-level ACL.
 - No formal data-retention/erasure workflow beyond mailbox retention and account deletion.

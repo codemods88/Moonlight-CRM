@@ -1,5 +1,6 @@
 import { prisma, prismaUnscoped, workspaceContext } from "../lib/prisma";
 import { HttpError } from "../lib/http";
+import { appendAuditEntry } from "./auditChain";
 
 export async function audit(
   actorId: string | null,
@@ -28,16 +29,14 @@ export async function audit(
           ...(actorType && actorType !== "user" ? { actorType } : {}),
         }
       : metadata;
-  await prisma.auditLog.create({
-    data: {
-      workspaceId,
-      actorId,
-      action,
-      entityType,
-      entityId,
-      summary,
-      metadata: enriched ? JSON.stringify(enriched) : null,
-    },
+  await appendAuditEntry({
+    workspaceId,
+    actorId,
+    action,
+    entityType,
+    entityId,
+    summary,
+    metadata: enriched ? JSON.stringify(enriched) : null,
   });
 }
 

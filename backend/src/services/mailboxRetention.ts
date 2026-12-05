@@ -1,5 +1,6 @@
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { deleteAttachmentBytes } from "./attachmentStore";
+import { appendAuditEntry } from "./auditChain";
 
 /**
  * Removes messages older than the workspace retention window. Conversations
@@ -100,20 +101,18 @@ export async function runMailboxRetention(now = new Date()) {
       if (orphans.length) {
         await prisma.conversation.deleteMany({ where: { id: { in: orphans.map((row) => row.id) } } });
       }
-      await prisma.auditLog.create({
-        data: {
-          workspaceId: workspace.id,
-          actorId: null,
-          action: "mailbox.retention_purged",
-          entityType: "workspace",
-          entityId: workspace.id,
-          summary: `Retention removed ${result.count} messages and ${outboxRows.length} outbox rows older than ${workspace.mailboxRetentionDays} days`,
-          metadata: JSON.stringify({
-            cutoff: cutoff.toISOString(),
-            messages: result.count,
-            outbox: outboxRows.length,
-          }),
-        },
+      await appendAuditEntry({
+        workspaceId: workspace.id,
+        actorId: null,
+        action: "mailbox.retention_purged",
+        entityType: "workspace",
+        entityId: workspace.id,
+        summary: `Retention removed ${result.count} messages and ${outboxRows.length} outbox rows older than ${workspace.mailboxRetentionDays} days`,
+        metadata: JSON.stringify({
+          cutoff: cutoff.toISOString(),
+          messages: result.count,
+          outbox: outboxRows.length,
+        }),
       }).catch(() => undefined);
     });
   }
