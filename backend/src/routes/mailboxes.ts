@@ -280,6 +280,8 @@ mailboxes.post("/mailboxes", async (c) => {
         maxPerHour: input.maxPerHour,
         maxPerDay: input.maxPerDay,
         backfillDays: input.backfillDays,
+        spamThreshold: input.spamThreshold,
+        spamBlocklist: input.spamBlocklist ? JSON.stringify(input.spamBlocklist) : null,
         timezone: hours.timezone,
         businessHours: hours.businessHours,
         routingStrategy: input.routingStrategy,
@@ -339,6 +341,16 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
         data: { isDefault: false },
       });
     }
+    // Partial API clients that do not manage spam policy must not silently
+    // reset the mailbox to the default threshold or erase its blocklist.
+    const spamThreshold =
+      body.spamThreshold === undefined ? existing.spamThreshold : input.spamThreshold;
+    const spamBlocklist =
+      body.spamBlocklist === undefined
+        ? existing.spamBlocklist
+        : input.spamBlocklist
+          ? JSON.stringify(input.spamBlocklist)
+          : null;
     const row = await prisma.mailbox.update({
       where: { id: existing.id },
       data: {
@@ -360,6 +372,8 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
         maxPerHour: input.maxPerHour,
         maxPerDay: input.maxPerDay,
         backfillDays: input.backfillDays,
+        spamThreshold,
+        spamBlocklist,
         timezone: hours.timezone,
         businessHours: hours.businessHours,
         routingStrategy: input.routingStrategy,

@@ -695,6 +695,7 @@ model Message {
   inboundAuth    String?
   spamScore      Int      @default(0)
   spamStatus     String   @default("clean")
+  spamDetail     String?
   externalId     String?
   status         String   @default("sent")
   seenAt         DateTime?
@@ -986,6 +987,8 @@ model Mailbox {
   backfillDays       Int?
   businessHours      String?
   timezone           String    @default("UTC")
+  spamThreshold      Int       @default(6)
+  spamBlocklist      String?
   routingStrategy    String    @default("none")
   routingTeamId      String?
   roundRobinCursor   Int       @default(0)
@@ -1084,6 +1087,10 @@ model EmailOutbox {
   contactId      String?
   createdById    String?
   rfcMessageId   String?
+  imapDraftUid   Int?
+  imapDraftFolder String?
+  imapDraftUidValidity String?
+  imapDraftSyncedAt DateTime?
   dedupeKey      String?   @unique
   inReplyTo      String?
   references     String?
@@ -1094,6 +1101,7 @@ model EmailOutbox {
   error          String?
   sentAt         DateTime?
   createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   attachments EmailOutboxAttachment[]
 

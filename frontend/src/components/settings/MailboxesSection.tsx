@@ -36,6 +36,8 @@ type Mailbox = {
   maxPerHour: number | null;
   maxPerDay: number | null;
   backfillDays: number | null;
+  spamThreshold: number;
+  spamBlocklist: string[];
   routingStrategy: "none" | "round_robin" | "team";
   routingTeamId: string | null;
   slaFirstResponseMinutes: number | null;
@@ -126,6 +128,26 @@ type Suppression = {
   createdAt: string;
 };
 
+type QuarantinedMessage = {
+  id: string;
+  subject: string | null;
+  body: string;
+  fromEmail: string | null;
+  spamScore: number;
+  spamDetail: string | null;
+  createdAt: string;
+  legalHold: boolean;
+  conversation: {
+    id: string;
+    subject: string;
+    status: string;
+    legalHold: boolean;
+    mailboxId: string | null;
+    mailbox: { id: string; name: string; email: string } | null;
+    contact: { id: string; firstName: string; lastName: string; email: string | null } | null;
+  };
+};
+
 type QuarantinedAttachment = {
   id: string;
   kind: "message" | "outbox";
@@ -158,6 +180,8 @@ type MailboxForm = {
   maxPerHour: string;
   maxPerDay: string;
   backfillDays: string;
+  spamThreshold: string;
+  spamBlocklist: string;
   routingStrategy: "none" | "round_robin" | "team";
   routingTeamId: string;
   slaFirstResponseMinutes: string;
@@ -199,6 +223,8 @@ const EMPTY_FORM: MailboxForm = {
   maxPerHour: "",
   maxPerDay: "",
   backfillDays: "",
+  spamThreshold: "6",
+  spamBlocklist: "",
   routingStrategy: "none",
   routingTeamId: "",
   slaFirstResponseMinutes: "",
@@ -241,6 +267,8 @@ function formFor(mailbox: Mailbox): MailboxForm {
     maxPerHour: mailbox.maxPerHour ? String(mailbox.maxPerHour) : "",
     maxPerDay: mailbox.maxPerDay ? String(mailbox.maxPerDay) : "",
     backfillDays: mailbox.backfillDays ? String(mailbox.backfillDays) : "",
+    spamThreshold: String(mailbox.spamThreshold ?? 6),
+    spamBlocklist: (mailbox.spamBlocklist ?? []).join("\n"),
     routingStrategy: mailbox.routingStrategy,
     routingTeamId: mailbox.routingTeamId ?? "",
     slaFirstResponseMinutes: mailbox.slaFirstResponseMinutes ? String(mailbox.slaFirstResponseMinutes) : "",
@@ -302,6 +330,7 @@ export function MailboxesSection() {
   const health = useApi<{ mailboxes: Health[] }>("/mailboxes/health");
   const suppressions = useApi<{ suppressions: Suppression[] }>("/mailboxes/suppressions");
   const quarantine = useApi<{ attachments: QuarantinedAttachment[] }>("/attachment-quarantine");
+  const spamQuarantine = useApi<{ messages: QuarantinedMessage[] }>("/mailbox-quarantine");
   const oauth = useApi<{
     providers: { provider: string; label: string; configured: boolean; clientId: string | null; tenantId: string | null }[];
     redirectUri: string | null;
@@ -313,6 +342,7 @@ export function MailboxesSection() {
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Mailbox | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -368,6 +398,11 @@ export function MailboxesSection() {
         maxPerHour: form.maxPerHour || null,
         maxPerDay: form.maxPerDay || null,
         backfillDays: form.backfillDays || null,
+        spamThreshold: form.spamThreshold || 6,
+        spamBlocklist: form.spamBlocklist
+          .split(/[\n,]+/)
+          .map((entry) => entry.trim())
+          .filter(Boolean),
         slaFirstResponseMinutes: form.slaFirstResponseMinutes || null,
         slaNextResponseMinutes: form.slaNextResponseMinutes || null,
         timezone: form.timezone || "UTC",
@@ -392,6 +427,29 @@ export function MailboxesSection() {
       toast.error(error instanceof Error ? error.message : "Could not save the mailbox.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const exportMailbox = async (mailbox: Mailbox) => {
+    setExportingId(mailbox.id);
+    try {
+      await api.download(`/mailboxes/${mailbox.id}/export`, `${mailbox.email.replace(/[^a-z0-9._-]+/gi, "-")}-export.zip`);
+      toast.success(`Export started for ${mailbox.email}.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not export the mailbox.");
+    } finally {
+      setExportingId(null);
+    }
+  };
+
+  const reviewSpam = async (message: QuarantinedMessage, action: "release" | "delete") => {
+    try {
+      if (action === "release") await api.post(`/mailbox-quarantine/${message.id}/release`, {});
+      else await api.del(`/mailbox-quarantine/${message.id}`);
+      toast.success(action === "release" ? "Message released to the inbox." : "Quarantined message deleted.");
+      spamQuarantine.reload();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not update the quarantined message.");
     }
   };
 
@@ -894,6 +952,15 @@ export function MailboxesSection() {
                   >
                     Sync now
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={exportingId === mailbox.id}
+                    disabled={exportingId !== null}
+                    onClick={() => void exportMailbox(mailbox)}
+                  >
+                    Export
+                  </Button>
                   <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => setDeleteTarget(mailbox)}>
                     Remove
                   </Button>
@@ -946,6 +1013,57 @@ export function MailboxesSection() {
             ))
           ) : (
             <div className="small muted">No suppressed addresses.</div>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <div className="row-between">
+          <div>
+            <h3 className="section-title" style={{ fontSize: 16 }}>Quarantined messages</h3>
+            <p className="small muted">
+              Inbound mail held by the spam score or a blocked sender. Quarantined messages never appear in the inbox or
+              search until released.
+            </p>
+          </div>
+          <Button size="sm" variant="ghost" onClick={spamQuarantine.reload}>
+            Refresh
+          </Button>
+        </div>
+        <div className="stack gap-8" style={{ marginTop: 10 }}>
+          {spamQuarantine.data?.messages.length ? (
+            spamQuarantine.data.messages.slice(0, 50).map((row) => (
+              <div
+                key={row.id}
+                className="row-between"
+                style={{ gap: 12, borderBottom: "1px solid var(--border)", padding: "8px 0" }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div className="small truncate">{row.subject ?? "(No subject)"}</div>
+                  <div className="tiny muted truncate">
+                    {row.fromEmail ?? "Unknown sender"} · {row.conversation.mailbox?.email ?? "Unassigned"} · score{" "}
+                    {row.spamScore} · {formatDateTime(row.createdAt)}
+                  </div>
+                  <div className="tiny muted truncate">{row.spamDetail ?? row.body.slice(0, 160)}</div>
+                </div>
+                <div className="inline" style={{ gap: 4 }}>
+                  <Button size="sm" variant="outline" onClick={() => void reviewSpam(row, "release")}>
+                    Release
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={row.legalHold || row.conversation.legalHold}
+                    title={row.legalHold || row.conversation.legalHold ? "Remove the legal hold first" : undefined}
+                    onClick={() => void reviewSpam(row, "delete")}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="small muted">No quarantined messages.</div>
           )}
         </div>
       </div>
@@ -1148,6 +1266,28 @@ export function MailboxesSection() {
               style={{ maxWidth: 220 }}
             />
           </Field>
+
+          <div className="section-title" style={{ fontSize: 15 }}>Spam and blocked senders</div>
+          <div style={{ display: "grid", gridTemplateColumns: "160px 1fr", gap: 12, alignItems: "start" }}>
+            <Field label="Quarantine score" hint="1–10. Lower holds more mail.">
+              <TextInput
+                type="number"
+                min={1}
+                max={10}
+                value={form.spamThreshold}
+                onChange={(event) => update("spamThreshold", event.target.value)}
+              />
+            </Field>
+            <Field label="Blocked senders" hint="One email address or domain per line. Domains block every sender at that domain.">
+              <textarea
+                className="textarea"
+                rows={3}
+                value={form.spamBlocklist}
+                onChange={(event) => update("spamBlocklist", event.target.value)}
+                placeholder={"spam.example.com\nbad-sender@example.net"}
+              />
+            </Field>
+          </div>
 
           <div className="section-title" style={{ fontSize: 15 }}>Routing and response targets</div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 12 }}>

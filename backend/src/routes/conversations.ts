@@ -58,6 +58,9 @@ conversations.get("/conversations", async (c) => {
     if (folder === "open") where.status = "open";
     if (folder === "closed") where.status = "closed";
     if (folder === "unread") where.unread = true;
+    // Spam is reviewed in the mailbox quarantine, never mixed into the inbox
+    // or its unread/assigned counts.
+    if (!where.status) where.status = { not: "spam" };
     if (q) {
       where.OR = [
         { subject: { contains: q } },
@@ -72,7 +75,11 @@ conversations.get("/conversations", async (c) => {
         contact: { select: { id: true, firstName: true, lastName: true, email: true } },
         assignee: { select: { id: true, name: true, image: true } },
         mailbox: { select: { id: true, name: true, email: true } },
-        messages: { orderBy: { createdAt: "desc" }, take: 1 },
+        messages: {
+          where: { spamStatus: { not: "quarantined" } },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+        },
       },
       orderBy: [{ lastMessageAt: sort }],
       take: 100,
@@ -90,6 +97,7 @@ conversations.get("/conversations", async (c) => {
                 : key === "unread"
                   ? { unread: true }
                   : { status: key };
+        if (!countWhere.status) countWhere.status = { not: "spam" };
         if (mailboxId) countWhere.mailboxId = mailboxId;
         if (allowedMailboxes) {
           countWhere.AND = [{ OR: [{ mailboxId: null }, { mailboxId: { in: allowedMailboxes } }] }];
@@ -142,13 +150,16 @@ conversations.get("/conversations/:id", async (c) => {
         assignee: { select: { id: true, name: true, image: true } },
         mailbox: { select: { id: true, name: true, email: true } },
         messages: {
+          where: { spamStatus: { not: "quarantined" } },
           orderBy: { createdAt: "asc" },
           include: { attachments: { select: { id: true, filename: true, contentType: true, size: true } } },
         },
       },
     });
     if (!conversation) return jsonError(c, 404, "That conversation could not be found.");
-    if (conversation.mailboxId) await requireMailboxAccess(user, conversation.mailboxId, "view");
+    if (conversation.mailboxId) {
+      await requireMailboxAccess(user, conversation.mailboxId, conversation.status === "spam" ? "manage" : "view");
+    }
     await recordConversationView(user.id, conversation.id, conversation.subject).catch(() => undefined);
     return c.json({ conversation });
   } catch (error) {

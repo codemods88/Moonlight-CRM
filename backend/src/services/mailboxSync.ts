@@ -6,6 +6,9 @@ import { publishWorkspaceEvent } from "../lib/events";
 import { imapClient, type MailboxConnection } from "../lib/mailClient";
 import { assertSafeMailHost } from "../lib/mailboxValidation";
 import { addSuppression } from "./mailboxPolicy";
+import { classifyInboundSpam, parseSpamBlocklist } from "./mailboxSpam";
+import { pushPendingDrafts } from "./mailboxDrafts";
+import { reconcileIdleWatchers, stopAllIdleWatchers } from "./mailboxIdle";
 import { scanAttachment, storeAttachmentBytes } from "./attachmentStore";
 import { routeInboundConversation } from "./mailboxRouting";
 import { createActivity } from "./activity";
@@ -31,6 +34,8 @@ type MailboxRecord = MailboxConnection & {
   syncDrafts: boolean;
   syncReadState: boolean;
   backfillDays: number | null;
+  spamThreshold: number;
+  spamBlocklist: string | null;
   sentFolder: string;
   draftsFolder: string;
   routingStrategy: string;
@@ -40,7 +45,13 @@ type MailboxRecord = MailboxConnection & {
   slaNextResponseMinutes: number | null;
 };
 
-export type SyncResult = { imported: number; skipped: number; errors: number; bounces?: number };
+export type SyncResult = {
+  imported: number;
+  skipped: number;
+  errors: number;
+  bounces?: number;
+  draftsPushed?: number;
+};
 
 function addressOf(address: Address | undefined): { email: string; name: string } | null {
   if (!address) return null;
@@ -427,7 +438,12 @@ async function importMessage(
       });
       if (conversation) {
         const unseen = await prisma.message.count({
-          where: { conversationId: conversation.conversationId, direction: "inbound", seenAt: null },
+          where: {
+            conversationId: conversation.conversationId,
+            direction: "inbound",
+            seenAt: null,
+            spamStatus: { not: "quarantined" },
+          },
         });
         await prisma.conversation.update({
           where: { id: conversation.conversationId },
@@ -445,7 +461,7 @@ async function importMessage(
   const text = (parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "")).trim() || "(No message body)";
   const htmlBody = parsed.html ? parsed.html.slice(0, 2_000_000) : null;
   const auth = parseInboundAuthentication(parsed);
-  const spam = scoreInboundMessage({
+  const baseSpam = scoreInboundMessage({
     auth,
     fromEmail: from.email,
     mailboxEmail: mailbox.email,
@@ -454,6 +470,13 @@ async function importMessage(
     text,
     html: htmlBody,
   });
+  const spam = classifyInboundSpam({
+    base: baseSpam,
+    fromEmail: from.email,
+    blocklist: parseSpamBlocklist(mailbox.spamBlocklist),
+    threshold: mailbox.spamThreshold,
+  });
+  const quarantined = spam.status === "quarantined";
   const date = parsed.date && !Number.isNaN(new Date(parsed.date).getTime()) ? new Date(parsed.date) : receivedAt;
 
   let conversation = await findConversationForMessage(mailbox, messageId, inReplyTo, references, {
@@ -467,13 +490,13 @@ async function importMessage(
       data: {
         subject,
         channel: "email",
-        status: "open",
+        status: quarantined ? "spam" : "open",
         contactId: contact.id,
         mailboxId: mailbox.id,
         externalThreadId: messageId,
-        unread: !meta.seen,
+        unread: quarantined ? false : !meta.seen,
         lastMessageAt: date,
-        lastInboundAt: date,
+        lastInboundAt: quarantined ? null : date,
       },
     });
     createdNow = true;
@@ -502,6 +525,7 @@ async function importMessage(
         inboundAuth: authenticationJson(auth),
         spamScore: spam.score,
         spamStatus: spam.status,
+        spamDetail: spam.detail,
         externalId: messageId,
         status: "sent",
         seenAt: meta.seen ? new Date() : null,
@@ -517,7 +541,7 @@ async function importMessage(
 
   await storeAttachments(mailbox, message.id, parsed.attachments);
 
-  await createActivity({
+  if (!quarantined) await createActivity({
     type: "email",
     title: `Email from ${from.name || from.email}`,
     body: text,
@@ -537,45 +561,52 @@ async function importMessage(
     ],
   });
 
-  // Read state is per message: a seen message must not mark an older unread
-  // one as read in the shared inbox.
-  const unseen = await prisma.message.count({
-    where: { conversationId: conversation.id, direction: "inbound", seenAt: null },
-  });
-  // A customer follow-up restarts the next-response target and clears the
-  // previous breach so a fresh one can be raised against the new message.
-  const isNewerInbound =
-    !conversation.lastInboundAt || date.getTime() >= conversation.lastInboundAt.getTime();
-  const followUpDue =
-    isNewerInbound && conversation.firstResponseAt && mailbox.slaNextResponseMinutes
-      ? new Date(date.getTime() + mailbox.slaNextResponseMinutes * 60_000)
-      : null;
-  await prisma.conversation.update({
-    where: { id: conversation.id },
-    data: {
-      lastMessageAt: date,
-      lastInboundAt: date,
-      unread: unseen > 0,
-      status: "open",
-      userModified: false,
-      ...(followUpDue
-        ? { slaDueAt: followUpDue, slaBreachedAt: null, slaNotifiedAt: null }
-        : {}),
-    },
-  });
-
-  if (createdNow) {
-    await routeInboundConversation(conversation.id, mailbox).catch((error) => {
-      console.error("[mailbox-routing]", mailbox.id, error instanceof Error ? error.message : error);
+  if (!quarantined) {
+    // Read state is per message: a seen message must not mark an older unread
+    // one as read in the shared inbox.
+    const unseen = await prisma.message.count({
+      where: {
+        conversationId: conversation.id,
+        direction: "inbound",
+        seenAt: null,
+        spamStatus: { not: "quarantined" },
+      },
     });
-  }
+    // A customer follow-up restarts the next-response target and clears the
+    // previous breach so a fresh one can be raised against the new message.
+    const isNewerInbound =
+      !conversation.lastInboundAt || date.getTime() >= conversation.lastInboundAt.getTime();
+    const followUpDue =
+      isNewerInbound && conversation.firstResponseAt && mailbox.slaNextResponseMinutes
+        ? new Date(date.getTime() + mailbox.slaNextResponseMinutes * 60_000)
+        : null;
+    await prisma.conversation.update({
+      where: { id: conversation.id },
+      data: {
+        lastMessageAt: date,
+        lastInboundAt: date,
+        unread: unseen > 0,
+        status: "open",
+        userModified: false,
+        ...(followUpDue
+          ? { slaDueAt: followUpDue, slaBreachedAt: null, slaNotifiedAt: null }
+          : {}),
+      },
+    });
 
-  await publishWorkspaceEvent(
-    mailbox.workspaceId as string,
-    "inbox",
-    { conversationId: conversation.id, mailboxId: mailbox.id },
-    { mailboxId: mailbox.id },
-  );
+    if (createdNow) {
+      await routeInboundConversation(conversation.id, mailbox).catch((error) => {
+        console.error("[mailbox-routing]", mailbox.id, error instanceof Error ? error.message : error);
+      });
+    }
+
+    await publishWorkspaceEvent(
+      mailbox.workspaceId as string,
+      "inbox",
+      { conversationId: conversation.id, mailboxId: mailbox.id },
+      { mailboxId: mailbox.id },
+    );
+  }
   return "imported";
 }
 
@@ -838,6 +869,7 @@ async function importDraft(
   const body = (parsed.text ?? (parsed.html ? htmlToText(parsed.html) : "")).slice(0, 10000);
   const existing = await prisma.emailOutbox.findUnique({ where: { dedupeKey } });
   if (existing) return;
+  const syncedAt = new Date();
   await prisma.emailOutbox.create({
     data: {
       workspaceId: mailbox.workspaceId as string,
@@ -851,6 +883,12 @@ async function importDraft(
       kind: "draft",
       status: "draft",
       dedupeKey,
+      rfcMessageId: parsed.messageId?.trim() || messageId,
+      imapDraftUid: meta.uid,
+      imapDraftFolder: meta.folder,
+      imapDraftUidValidity: meta.uidValidity ?? null,
+      imapDraftSyncedAt: syncedAt,
+      updatedAt: syncedAt,
       createdById: mailbox.createdById ?? null,
     },
   });
@@ -1023,6 +1061,14 @@ export async function syncMailbox(mailboxId: string): Promise<SyncResult & { loc
       await syncFolder(mailbox, client, drafts, "drafts", result).catch((error) => {
         console.error("[mailbox-sync-drafts]", mailbox.id, error instanceof Error ? error.message : error);
       });
+      const pushed = await pushPendingDrafts(mailbox, client, {
+        discoverFolder: async () => drafts,
+      }).catch((error) => {
+        console.error("[mailbox-draft-push]", mailbox.id, error instanceof Error ? error.message : error);
+        return { pushed: 0, skipped: 0, errors: 1 };
+      });
+      result.draftsPushed = pushed.pushed;
+      if (pushed.errors) result.errors += pushed.errors;
     }
 
     await prisma.mailbox.update({
@@ -1123,8 +1169,10 @@ export function startMailboxScheduler() {
       });
       const mailboxes = await prismaUnscoped.mailbox.findMany({
         where: { enabled: true, syncEnabled: true },
-        select: { id: true, workspaceId: true },
+        select: { id: true, workspaceId: true, folder: true },
       });
+      // IDLE watchers receive new-mail notifications between polling cycles.
+      reconcileIdleWatchers(mailboxes);
       for (const mailbox of mailboxes) {
         await renewLease(lease, 10 * 60_000);
         await runWithWorkspace(mailbox.workspaceId, () => syncMailbox(mailbox.id)).catch((error) => {
@@ -1140,5 +1188,8 @@ export function startMailboxScheduler() {
   const timer = setInterval(() => void tick(), interval);
   timer.unref?.();
   void tick();
-  return () => clearInterval(timer);
+  return () => {
+    clearInterval(timer);
+    stopAllIdleWatchers();
+  };
 }

@@ -86,6 +86,7 @@ search.get("/search", async (c) => {
            FROM "Message" m
            JOIN "Conversation" c ON c.id = m."conversationId"
            WHERE m."workspaceId" = $1
+             AND m."spamStatus" <> 'quarantined'
              AND to_tsvector('simple', coalesce(m."subject", '') || ' ' || m.body || ' ' || coalesce(m."fromEmail", '') || ' ' || coalesce(m."toEmail", ''))
                  @@ websearch_to_tsquery('simple', $2)
              ${mailboxClause}
@@ -118,7 +119,9 @@ search.get("/search", async (c) => {
           const hits = await prisma.$queryRawUnsafe<{ conversationId: string; messageId: string }[]>(
             `SELECT f.messageId, f.conversationId FROM MessageFts f
              JOIN "Conversation" c ON c.id = f.conversationId
+             JOIN "Message" m ON m.id = f.messageId
              WHERE MessageFts MATCH ? AND f.workspaceId = ?
+             AND m.spamStatus <> 'quarantined'
              ${mailboxClause}
              LIMIT 40`,
             match,
@@ -148,14 +151,17 @@ search.get("/search", async (c) => {
     try {
       const attachmentWhere: Prisma.MailboxAttachmentWhereInput = {
         filename: { contains: q },
+        message: {
+          spamStatus: { not: "quarantined" },
+          ...(allowedMailboxes
+            ? {
+                conversation: {
+                  OR: [{ mailboxId: null }, { mailboxId: { in: allowedMailboxes } }],
+                },
+              }
+            : {}),
+        },
       };
-      if (allowedMailboxes) {
-        attachmentWhere.message = {
-          conversation: {
-            OR: [{ mailboxId: null }, { mailboxId: { in: allowedMailboxes } }],
-          },
-        };
-      }
       const attachments = await prisma.mailboxAttachment.findMany({
         where: attachmentWhere,
         select: {

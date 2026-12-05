@@ -252,6 +252,7 @@ export type Message = {
   inboundAuth?: string | null;
   spamScore?: number;
   spamStatus?: string;
+  spamDetail?: string | null;
   status?: string;
   attachments?: MessageAttachment[];
   createdAt: string;

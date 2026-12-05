@@ -1,6 +1,7 @@
 import dns from "node:dns/promises";
 import { HttpError } from "./http";
 import { boolValue, emailAddress, intValue, optionalString, requiredString } from "./validate";
+import { normalizeBlockEntry, parseSpamBlocklist } from "../services/mailboxSpam";
 
 export const MAILBOX_AUTH_TYPES = ["password", "oauth"] as const;
 export const ROUTING_STRATEGIES = ["none", "round_robin", "team"] as const;
@@ -23,6 +24,8 @@ export type MailboxInput = {
   maxPerHour: number | null;
   maxPerDay: number | null;
   backfillDays: number | null;
+  spamThreshold: number;
+  spamBlocklist: string[] | null;
   routingStrategy: string;
   routingTeamId: string | null;
   slaFirstResponseMinutes: number | null;
@@ -58,6 +61,8 @@ export type MailboxPublicRow = {
   maxPerHour: number | null;
   maxPerDay: number | null;
   backfillDays: number | null;
+  spamThreshold: number;
+  spamBlocklist: string | null;
   routingStrategy: string;
   routingTeamId: string | null;
   slaFirstResponseMinutes: number | null;
@@ -144,6 +149,24 @@ function optionalCount(value: unknown, field: string): number | null {
   return intValue(value, field, 1, 100_000);
 }
 
+function spamBlocklist(value: unknown): string[] | null {
+  if (value === undefined || value === null || value === "") return null;
+  const raw = Array.isArray(value)
+    ? value.map((entry) => String(entry))
+    : String(value).split(/[\n,]+/);
+  const entries: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry.trim()) continue;
+    const normalized = normalizeBlockEntry(entry);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    entries.push(normalized);
+    if (entries.length >= 200) break;
+  }
+  return entries.length ? entries : null;
+}
+
 function aliasList(value: unknown): string[] | null {
   if (value === undefined || value === null || value === "") return null;
   const raw = Array.isArray(value)
@@ -204,6 +227,11 @@ export function parseMailboxInput(body: unknown, requirePassword: boolean): Mail
       source.backfillDays === undefined || source.backfillDays === null || source.backfillDays === ""
         ? null
         : intValue(source.backfillDays, "Initial backfill days", 1, 3650),
+    spamThreshold:
+      source.spamThreshold === undefined || source.spamThreshold === null || source.spamThreshold === ""
+        ? 6
+        : intValue(source.spamThreshold, "Spam quarantine threshold", 1, 10),
+    spamBlocklist: spamBlocklist(source.spamBlocklist),
     routingStrategy,
     routingTeamId,
     slaFirstResponseMinutes: optionalMinutes(source.slaFirstResponseMinutes, "First response target"),
@@ -241,6 +269,8 @@ export function serializeMailbox(row: MailboxPublicRow & { passwordCiphertext?: 
     maxPerHour: row.maxPerHour,
     maxPerDay: row.maxPerDay,
     backfillDays: row.backfillDays,
+    spamThreshold: row.spamThreshold,
+    spamBlocklist: parseSpamBlocklist(row.spamBlocklist),
     routingStrategy: row.routingStrategy,
     routingTeamId: row.routingTeamId,
     slaFirstResponseMinutes: row.slaFirstResponseMinutes,

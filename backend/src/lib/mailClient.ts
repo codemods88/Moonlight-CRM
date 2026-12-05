@@ -46,7 +46,10 @@ async function smtpTransport(mailbox: MailboxConnection) {
 }
 
 /** Builds an unconnected IMAP client with the mailbox's current credentials. */
-export async function imapClient(mailbox: MailboxConnection): Promise<ImapFlow> {
+export async function imapClient(
+  mailbox: MailboxConnection,
+  options: { disableAutoIdle?: boolean } = {},
+): Promise<ImapFlow> {
   const auth = await mailboxAuth(mailbox);
   return new ImapFlow({
     host: mailbox.imapHost,
@@ -59,6 +62,9 @@ export async function imapClient(mailbox: MailboxConnection): Promise<ImapFlow> 
     connectionTimeout: 20_000,
     greetingTimeout: 20_000,
     socketTimeout: 60_000,
+    // The sync path uses automatic IDLE. A dedicated watcher calls idle()
+    // itself, so it must disable the automatic version to avoid two loops.
+    ...(options.disableAutoIdle ? { disableAutoIdle: true } : {}),
     logger: false,
   });
 }

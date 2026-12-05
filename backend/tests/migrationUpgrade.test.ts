@@ -8,6 +8,7 @@ const root = join(import.meta.dir, "..", "..");
 const sourceMigrations = join(root, "backend", "prisma", "migrations");
 const platformMigration = "20261205180000_mailbox_platform";
 const opsMigration = "20261205230000_mailbox_ops";
+const spamMigration = "20261206010000_mailbox_spam_idle_export";
 const tempDir = mkdtempSync(join(tmpdir(), "moonlight-upgrade-"));
 const dbPath = join(tempDir, "upgrade.db");
 const schemaPath = join(tempDir, "schema.prisma");
@@ -35,7 +36,10 @@ async function deploy(): Promise<void> {
 function preparePreviousRelease(): void {
   cpSync(sourceMigrations, migrationsDir, {
     recursive: true,
-    filter: (source) => !source.includes(platformMigration) && !source.includes(opsMigration),
+    filter: (source) =>
+      !source.includes(platformMigration) &&
+      !source.includes(opsMigration) &&
+      !source.includes(spamMigration),
   });
   copyFileSync(join(root, "backend", "prisma", "schema.prisma"), schemaPath);
 }
@@ -48,6 +52,12 @@ function addPlatformMigration(): void {
 
 function addOpsMigration(): void {
   cpSync(join(sourceMigrations, opsMigration), join(migrationsDir, opsMigration), {
+    recursive: true,
+  });
+}
+
+function addSpamMigration(): void {
+  cpSync(join(sourceMigrations, spamMigration), join(migrationsDir, spamMigration), {
     recursive: true,
   });
 }
@@ -106,6 +116,8 @@ describe("mailbox platform migration", () => {
     await deploy();
     addOpsMigration();
     await deploy();
+    addSpamMigration();
+    await deploy();
 
     db = openUpgraded();
     const one = <T>(sql: string, ...params: string[]): T => db.query(sql).get(...params) as T;
@@ -124,8 +136,10 @@ describe("mailbox platform migration", () => {
       syncReadState: number;
       lastUid: number;
       uidValidity: string;
+      spamThreshold: number;
+      spamBlocklist: string | null;
     }>(
-      "SELECT passwordCiphertext, authType, sentFolder, syncReadState, lastUid, uidValidity FROM Mailbox WHERE id = 'm-upgrade'",
+      "SELECT passwordCiphertext, authType, sentFolder, syncReadState, lastUid, uidValidity, spamThreshold, spamBlocklist FROM Mailbox WHERE id = 'm-upgrade'",
     );
     expect(mailbox.passwordCiphertext).toBe("v1.legacy.ciphertext");
     expect(mailbox.authType).toBe("password");
@@ -133,6 +147,8 @@ describe("mailbox platform migration", () => {
     expect(mailbox.syncReadState).toBe(1);
     expect(mailbox.lastUid).toBe(42);
     expect(mailbox.uidValidity).toBe("777");
+    expect(mailbox.spamThreshold).toBe(6);
+    expect(mailbox.spamBlocklist).toBeNull();
 
     const conversation = one<{ subject: string; externalThreadId: string; legalHold: number }>(
       "SELECT subject, externalThreadId, legalHold FROM Conversation WHERE id = 'conv-upgrade'",
