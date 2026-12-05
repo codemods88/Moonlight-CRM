@@ -29,6 +29,21 @@ function parseStringList(value: string | null | undefined): string[] {
   }
 }
 
+/**
+ * Defaults for a newly created workspace. The product is UK-first, but these
+ * are written explicitly at creation time rather than as database defaults so
+ * upgrading the application never rewrites an existing workspace's settings.
+ */
+export const NEW_WORKSPACE_DEFAULTS = {
+  currency: "GBP",
+  timezone: "Europe/London",
+  currencyDecimals: 2,
+  dateFormat: "dd/MM/yyyy",
+  timeFormat: "24h",
+  weekStartsOn: 1,
+  fiscalYearStartMonth: 4,
+} as const;
+
 const DEFAULT_STAGES = [
   { name: "New", probability: 10, order: 1 },
   { name: "Qualified", probability: 30, order: 2 },
@@ -84,7 +99,9 @@ workspaces.post("/workspaces", async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const name = requiredString(body.name, "Workspace name", 80);
     const slug = await uniqueSlug(name);
-    const workspace = await prismaUnscoped.workspace.create({ data: { name, slug } });
+    const workspace = await prismaUnscoped.workspace.create({
+      data: { name, slug, ...NEW_WORKSPACE_DEFAULTS },
+    });
     await runWithWorkspace(workspace.id, async () => {
       await prisma.pipeline.create({
         data: {
