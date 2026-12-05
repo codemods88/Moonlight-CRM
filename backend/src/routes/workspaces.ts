@@ -1,13 +1,14 @@
 import { Hono } from "hono";
 import { createHash, randomUUID } from "node:crypto";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
-import { handleRouteError, isAdminRole, jsonError, requireAdmin, requireUser, requireWorkspace } from "../lib/http";
+import { handleRouteError, isAdminRole, jsonError, requireUser, requireWorkspace } from "../lib/http";
 import { audit } from "../services/recordWrite";
 import { requiredString, optionalString } from "../lib/validate";
 import {
   effectivePermissions,
   normalizeDataScope,
   parsePermissionList,
+  PERMISSION_KEYS,
   serializePermissions,
   type Permission,
 } from "../lib/permissions";
@@ -163,7 +164,7 @@ workspaces.post("/workspaces/accept", async (c) => {
 
 workspaces.get("/workspaces/invites", async (c) => {
   try {
-    await requireAdmin(c);
+    await requireWorkspace(c);
     const invites = await prisma.workspaceInvite.findMany({
       where: { acceptedAt: null },
       orderBy: { createdAt: "desc" },
@@ -193,7 +194,7 @@ workspaces.get("/workspaces/invites", async (c) => {
 
 workspaces.post("/workspaces/invites", async (c) => {
   try {
-    const { user } = await requireAdmin(c);
+    const { user } = await requireWorkspace(c);
     const body = await c.req.json().catch(() => ({}));
     const email = requiredString(body.email, "Email", 200).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonError(c, 400, "Enter a valid email address.");
@@ -202,14 +203,18 @@ workspaces.post("/workspaces/invites", async (c) => {
     if (role === "admin" && !isAdminRole(user.role)) return jsonError(c, 403, "Only an admin can invite another admin.");
 
     const actorPermissions = effectivePermissions(user);
-    const requestedPermissions: Permission[] | null = Array.isArray(body.permissions)
-      ? (body.permissions as unknown[]).filter(
-          (item: unknown): item is Permission => typeof item === "string",
-        )
-      : null;
-    const permissions = requestedPermissions
-      ? requestedPermissions.filter((permission: Permission) => actorPermissions.has(permission))
-      : null;
+    let permissions: Permission[] | null = null;
+    if (body.permissions !== undefined && body.permissions !== null) {
+      if (!Array.isArray(body.permissions)) return jsonError(c, 400, "Permissions must be a list.");
+      const invalid = (body.permissions as unknown[]).find(
+        (item: unknown) => typeof item !== "string" || !PERMISSION_KEYS.includes(item as Permission),
+      );
+      if (invalid) return jsonError(c, 400, `Unknown permission: ${String(invalid)}`);
+      const requested = body.permissions as Permission[];
+      const escalated = requested.find((permission) => !actorPermissions.has(permission));
+      if (escalated) return jsonError(c, 403, `You cannot grant the ${escalated} permission.`);
+      permissions = [...new Set(requested)];
+    }
     const dataScope = normalizeDataScope(body.dataScope);
     if (!isAdminRole(user.role) && dataScope !== "own" && dataScope !== "team") {
       return jsonError(c, 403, "Only an admin can invite a workspace-wide user.");
@@ -225,6 +230,9 @@ workspaces.post("/workspaces/invites", async (c) => {
     const mailboxIds: string[] = Array.isArray(body.mailboxIds)
       ? [...new Set((body.mailboxIds as unknown[]).filter((item: unknown): item is string => typeof item === "string"))]
       : [];
+    if (mailboxIds.length && !isAdminRole(user.role)) {
+      return jsonError(c, 403, "Only an admin can grant mailbox access in an invitation.");
+    }
     if (mailboxIds.length) {
       const count = await prisma.mailbox.count({ where: { id: { in: mailboxIds } } });
       if (count !== mailboxIds.length) return jsonError(c, 400, "One or more mailboxes could not be found.");
@@ -286,9 +294,12 @@ workspaces.post("/workspaces/invites", async (c) => {
 
 workspaces.delete("/workspaces/invites/:id", async (c) => {
   try {
-    const { user } = await requireAdmin(c);
+    const { user } = await requireWorkspace(c);
     const invite = await prisma.workspaceInvite.findUnique({ where: { id: c.req.param("id") } });
     if (!invite || invite.acceptedAt) return jsonError(c, 404, "That invitation could not be found.");
+    if (isAdminRole(invite.role) && !isAdminRole(user.role)) {
+      return jsonError(c, 403, "Only an admin can revoke an administrator invitation.");
+    }
     await prisma.workspaceInvite.delete({ where: { id: invite.id } });
     await audit(user.id, "workspace.invite_revoked", "user", null, `Revoked invitation for ${invite.email}`, { email: invite.email });
     return c.json({ ok: true });

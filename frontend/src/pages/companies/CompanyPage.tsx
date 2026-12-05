@@ -180,6 +180,7 @@ export default function CompanyPage() {
       <RecordShell
         backTo="/companies"
         backLabel="Companies"
+        share={{ type: "company", id: record.id, name: record.name }}
         avatarName={record.name}
         name={record.name}
         subtitle={`${record.city}, ${record.state} · ${record.industry}`}

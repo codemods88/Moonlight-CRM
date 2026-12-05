@@ -173,6 +173,7 @@ export default function TicketPage() {
       <RecordShell
         backTo="/tickets"
         backLabel="Tickets"
+        share={{ type: "ticket", id: record.id, name: record.name }}
         avatarName={record.name}
         name={record.name}
         subtitle={`${record.category} · ${record.source}`}

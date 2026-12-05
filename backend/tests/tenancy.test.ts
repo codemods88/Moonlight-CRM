@@ -67,6 +67,12 @@ describe("workspace isolation", () => {
     const deleteAttempt = await request(a, `/api/contacts/${created.record.id}`, { method: "DELETE" });
     expect(deleteAttempt.status).toBe(404);
 
+    const foreignReset = await request(a, `/api/account/reset-link/${b.userId}`, {
+      method: "POST",
+      json: {},
+    });
+    expect(foreignReset.status).toBe(404);
+
     const foreignAssignee = await request(b, "/api/tasks", {
       method: "POST",
       json: {

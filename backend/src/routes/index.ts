@@ -71,8 +71,16 @@ api.use("*", async (c, next) => {
     return c.json({ error: "Create or join a workspace before using the CRM." }, 403);
   }
 
-  if (apiKey && path === "/settings") {
-    return c.json({ error: "API keys cannot read workspace administration settings." }, 403);
+  const apiKeyCanReadAudit = path === "/settings/audit" || path.startsWith("/settings/audit/");
+  const apiKeyCanInvite = path === "/workspaces/invites" || path.startsWith("/workspaces/invites/");
+  if (
+    apiKey &&
+    (path === "/settings" ||
+      (path.startsWith("/settings/") && !apiKeyCanReadAudit) ||
+      path.startsWith("/account") ||
+      (path.startsWith("/workspaces") && !apiKeyCanInvite))
+  ) {
+    return c.json({ error: "API keys cannot access account or workspace administration routes." }, 403);
   }
 
   if (session?.user.workspaceId) {
@@ -81,15 +89,20 @@ api.use("*", async (c, next) => {
       select: { teamScoping: true, requireMfaForAdmins: true },
     });
 
+    const mfaExempt =
+      (path === "/settings" && c.req.method === "GET") ||
+      path === "/me" ||
+      path === "/health" ||
+      path === "/account/profile" ||
+      path === "/account/reset-password" ||
+      path === "/workspaces/current" ||
+      path === "/workspaces/accept" ||
+      path.startsWith("/workspaces/invite/");
     if (
       workspace?.requireMfaForAdmins &&
       isAdminRole(session.user.role) &&
       !session.user.twoFactorEnabled &&
-      !(path === "/settings" && c.req.method === "GET") &&
-      path !== "/me" &&
-      path !== "/health" &&
-      !path.startsWith("/account") &&
-      !path.startsWith("/workspaces")
+      !mfaExempt
     ) {
       return c.json(
         { error: "Multi-factor authentication is required for administrators.", code: "MFA_REQUIRED" },

@@ -242,6 +242,7 @@ export default function ContactPage() {
       <RecordShell
         backTo="/contacts"
         backLabel="Contacts"
+        share={{ type: "contact", id: record.id, name: fullName(record) }}
         avatarName={fullName(record)}
         name={fullName(record)}
         subtitle={record.title ?? (record.isHomeowner ? "Homeowner" : `${record.city}, ${record.state}`)}

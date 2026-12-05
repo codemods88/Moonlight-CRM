@@ -239,6 +239,22 @@ describe("access control", () => {
       where: { id: owner.workspaceId! },
       data: { requireMfaForAdmins: false },
     });
+
+    await apiJson(dana, `/api/settings/users/${memberId}`, {
+      method: "PATCH",
+      json: { permissions: ["records.read", "api_keys.manage", "users.manage"] },
+    });
+    const managerDenied = await request(member, `/api/settings/users/${admin.userId}`, {
+      method: "PATCH",
+      json: { disabled: true },
+    });
+    expect(managerDenied.status).toBe(403);
+    const managerSignOutDenied = await request(member, `/api/settings/users/${admin.userId}/sign-out`, {
+      method: "POST",
+      json: {},
+    });
+    expect(managerSignOutDenied.status).toBe(403);
+
     await apiJson(dana, `/api/settings/users/${admin.userId}`, { method: "DELETE" });
   });
 

@@ -257,6 +257,7 @@ export default function DealPage() {
       <RecordShell
         backTo="/deals"
         backLabel="Deals"
+        share={{ type: "deal", id: record.id, name: record.name }}
         avatarName={record.name}
         name={record.name}
         subtitle={

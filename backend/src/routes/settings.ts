@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma, prismaUnscoped } from "../lib/prisma";
-import { handleRouteError, HttpError, isAdminRole, jsonError, requireAdmin, requireWorkspace } from "../lib/http";
+import { handleRouteError, HttpError, isAdminRole, jsonError, requireWorkspace } from "../lib/http";
 import {
   effectivePermissions,
   hasPermission,
@@ -159,7 +159,7 @@ settings.get("/settings", async (c) => {
 
 settings.get("/settings/audit", async (c) => {
   try {
-    await requireAdmin(c);
+    await requireWorkspace(c);
     const where = auditWhere(c);
     const { page, pageSize, skip, take } = auditPagination(c);
     const [total, rows] = await Promise.all([
@@ -180,7 +180,7 @@ settings.get("/settings/audit", async (c) => {
 
 settings.get("/settings/audit/export", async (c) => {
   try {
-    await requireAdmin(c);
+    await requireWorkspace(c);
     const where = auditWhere(c);
     const rows = await prisma.auditLog.findMany({
       where,
@@ -216,7 +216,7 @@ settings.get("/settings/audit/export", async (c) => {
 
 settings.post("/settings/teams", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor } = await requireWorkspace(c);
     const body = await c.req.json().catch(() => ({}));
     const name = requiredString(body.name, "Team name", 80);
     const description = optionalString(body.description, "Description", 200);
@@ -235,7 +235,7 @@ settings.post("/settings/teams", async (c) => {
 
 settings.patch("/settings/teams/:id", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor } = await requireWorkspace(c);
     const team = await prisma.team.findUnique({ where: { id: c.req.param("id") } });
     if (!team) return jsonError(c, 404, "That team could not be found.");
     const body = await c.req.json().catch(() => ({}));
@@ -284,7 +284,7 @@ settings.patch("/settings/teams/:id", async (c) => {
 
 settings.delete("/settings/teams/:id", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor } = await requireWorkspace(c);
     const team = await prisma.team.findUnique({
       where: { id: c.req.param("id") },
       select: { id: true, name: true, leadId: true },
@@ -318,6 +318,9 @@ settings.patch("/settings/users/:id", async (c) => {
     const actorIsAdmin = isAdminRole(actor.role);
     if (target.role === "super_admin" && !actorIsSuper) {
       return jsonError(c, 403, "Only a Super Admin can change another Super Admin.");
+    }
+    if (isAdminRole(target.role) && !actorIsAdmin) {
+      return jsonError(c, 403, "Only an admin can change another administrator.");
     }
 
     const body = await c.req.json().catch(() => ({}));
@@ -481,6 +484,9 @@ settings.post("/settings/users/:id/sign-out", async (c) => {
     if (target.role === "super_admin" && actor.role !== "super_admin") {
       return jsonError(c, 403, "Only a Super Admin can revoke another Super Admin's sessions.");
     }
+    if (isAdminRole(target.role) && !isAdminRole(actor.role)) {
+      return jsonError(c, 403, "Only an admin can revoke another administrator's sessions.");
+    }
     const result = await prisma.session.deleteMany({ where: { userId: target.id } });
     await audit(actor.id, "user.signed_out", "user", target.id, `Revoked sessions for ${target.name}`, {
       sessions: result.count,
@@ -499,6 +505,9 @@ settings.delete("/settings/users/:id", async (c) => {
       return jsonError(c, 404, "That user could not be found.");
     }
     if (target.id === actor.id) return jsonError(c, 400, "You cannot delete your own account.");
+    if (isAdminRole(target.role) && !isAdminRole(actor.role)) {
+      return jsonError(c, 403, "Only an admin can delete another administrator.");
+    }
     if (target.role === "super_admin") {
       if (actor.role !== "super_admin") {
         return jsonError(c, 403, "Only a Super Admin can delete another Super Admin.");
@@ -561,7 +570,7 @@ settings.delete("/settings/users/:id", async (c) => {
 
 settings.patch("/settings/workspace", async (c) => {
   try {
-    const { user: actor, workspaceId } = await requireAdmin(c);
+    const { user: actor, workspaceId } = await requireWorkspace(c);
     const body = await c.req.json().catch(() => ({}));
     const current = await getWorkspaceSettings(workspaceId);
     if (!current) return jsonError(c, 404, "That workspace could not be found.");
@@ -746,7 +755,7 @@ settings.patch("/settings/workspace", async (c) => {
 
 settings.patch("/settings/pipelines/:id", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor } = await requireWorkspace(c);
     const pipeline = await prisma.pipeline.findUnique({
       where: { id: c.req.param("id") },
       include: { stages: true },

@@ -117,6 +117,7 @@ export function requiredPermission(
   if (normalized.startsWith("/api-keys") || normalized.startsWith("/service-accounts")) return "api_keys.manage";
   if (normalized.startsWith("/settings/audit")) return "audit.read";
   if (normalized.startsWith("/settings/users")) return "users.manage";
+  if (normalized.startsWith("/account/reset-link")) return "users.manage";
   if (normalized.startsWith("/settings/workspace")) return "settings.manage";
   if (normalized.startsWith("/settings/teams")) return "settings.manage";
   if (normalized.startsWith("/settings/pipelines")) return "settings.manage";

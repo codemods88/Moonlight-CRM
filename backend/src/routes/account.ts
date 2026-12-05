@@ -7,7 +7,7 @@ import {
   ResetTokenError,
 } from "../lib/auth";
 import { prisma } from "../lib/prisma";
-import { handleRouteError, jsonError, requireAdmin, requireUser } from "../lib/http";
+import { handleRouteError, jsonError, requireUser, requireWorkspace } from "../lib/http";
 import { audit } from "../services/recordWrite";
 
 const account = new Hono();
@@ -72,9 +72,9 @@ account.patch("/account/profile", async (c) => {
 
 account.post("/account/reset-link/:id", async (c) => {
   try {
-    const { user: actor } = await requireAdmin(c);
+    const { user: actor, workspaceId } = await requireWorkspace(c);
     const target = await prisma.user.findUnique({ where: { id: c.req.param("id") } });
-    if (!target) return jsonError(c, 404, "That user could not be found.");
+    if (!target || target.workspaceId !== workspaceId) return jsonError(c, 404, "That user could not be found.");
     if (target.disabledAt) return jsonError(c, 400, "This account is suspended. Re-enable it before issuing a reset link.");
     if (target.role !== "member" && actor.role !== "super_admin") {
       return jsonError(c, 403, "Only a Super Admin can issue a reset link for an administrator.");

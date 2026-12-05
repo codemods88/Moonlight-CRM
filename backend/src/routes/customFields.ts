@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { prisma } from "../lib/prisma";
-import { handleRouteError, jsonError, requireAdmin, requireUser, requireWorkspace } from "../lib/http";
+import { handleRouteError, jsonError, requireUser, requireWorkspace } from "../lib/http";
 import { boolValue, enumValue, optionalString, requiredString } from "../lib/validate";
 
 const customFields = new Hono();
@@ -44,7 +44,7 @@ customFields.get("/custom-fields", async (c) => {
 
 customFields.post("/custom-fields", async (c) => {
   try {
-    await requireAdmin(c);
+    await requireWorkspace(c);
     const body = await c.req.json().catch(() => ({}));
     const objectType = parseObject(body.objectType);
     const label = requiredString(body.label, "Field label", 80);
@@ -66,7 +66,7 @@ customFields.post("/custom-fields", async (c) => {
 
 customFields.patch("/custom-fields/:id", async (c) => {
   try {
-    await requireAdmin(c);
+    await requireWorkspace(c);
     const existing = await prisma.customField.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That custom field could not be found.");
     const body = await c.req.json().catch(() => ({}));
@@ -84,7 +84,7 @@ customFields.patch("/custom-fields/:id", async (c) => {
 
 customFields.delete("/custom-fields/:id", async (c) => {
   try {
-    await requireAdmin(c);
+    await requireWorkspace(c);
     const existing = await prisma.customField.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That custom field could not be found.");
     await prisma.customField.delete({ where: { id: existing.id } });

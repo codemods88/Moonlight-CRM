@@ -90,6 +90,25 @@ recordShares.post("/records/:type/:id/shares", async (c) => {
       if (!team) return jsonError(c, 400, "That team could not be found.");
     }
 
+    const existing = await prisma.recordShare.findFirst({
+      where: { resourceType: type, resourceId: id, userId, teamId },
+    });
+    if (existing) {
+      if (existing.level === level) {
+        return jsonError(c, 409, "That record is already shared at this level.");
+      }
+      const share = await prisma.recordShare.update({
+        where: { id: existing.id },
+        data: { level, createdById: user.id },
+      });
+      await audit(user.id, "record.shared", type, id, `Updated a ${type} share`, {
+        userId,
+        teamId,
+        level,
+      });
+      return c.json({ share }, 200);
+    }
+
     const share = await prisma.recordShare.create({
       data: {
         workspaceId: user.workspaceId!,

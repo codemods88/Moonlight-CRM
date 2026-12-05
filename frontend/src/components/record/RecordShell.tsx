@@ -8,10 +8,12 @@ import {
   MessageSquarePlus,
   MoreHorizontal,
   Phone,
+  Share2,
   StickyNote,
   Users,
 } from "lucide-react";
 import { Avatar, IconButton, Dropdown } from "../ui";
+import { RecordShares, type RecordShareType } from "./RecordShares";
 
 export type ComposerKind = "note" | "email" | "call" | "task" | "meeting";
 
@@ -31,6 +33,7 @@ export function RecordShell({
   middle,
   right,
   headerActions,
+  share,
 }: {
   backTo: string;
   backLabel: string;
@@ -47,8 +50,10 @@ export function RecordShell({
   middle: ReactNode;
   right: ReactNode;
   headerActions?: ReactNode;
+  share?: { type: RecordShareType; id: string; name: string };
 }) {
   const [mobileTab, setMobileTab] = useState<"about" | "activities" | "associations">("about");
+  const [shareOpen, setShareOpen] = useState(false);
   const digits = (phone ?? "").replace(/[^\d]/g, "");
   const waNumber = digits.length === 10 ? `1${digits}` : digits;
 
@@ -93,7 +98,23 @@ export function RecordShell({
               </IconButton>
             )}
           >
-            {(close) => moreMenu?.(close) ?? <div className="menu-label">No actions available.</div>}
+            {(close) => (
+              <>
+                {share ? (
+                  <button
+                    type="button"
+                    className="menu-item"
+                    onClick={() => {
+                      close();
+                      setShareOpen(true);
+                    }}
+                  >
+                    <Share2 size={16} strokeWidth={1.75} /> Share record
+                  </button>
+                ) : null}
+                {moreMenu?.(close) ?? (share ? null : <div className="menu-label">No actions available.</div>)}
+              </>
+            )}
           </Dropdown>
         </div>
 
@@ -191,6 +212,15 @@ export function RecordShell({
 
       <section className="record-col middle">{middle}</section>
       <aside className="record-col right">{right}</aside>
+      {share ? (
+        <RecordShares
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+          resourceType={share.type}
+          resourceId={share.id}
+          resourceName={share.name}
+        />
+      ) : null}
     </div>
   );
 }
