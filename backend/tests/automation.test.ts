@@ -218,6 +218,80 @@ describe("durable jobs", () => {
     expect(await prismaUnscoped.contact.count({ where: { email } })).toBe(0);
   });
 
+  it("lists and retries a dead fanout job from automation settings", async () => {
+    const endpoint = await createEndpoint("Fanout recovery", "/fanout-recovery", ["contact.created"]);
+    const event = await prismaUnscoped.domainEvent.create({
+      data: {
+        workspaceId,
+        type: "contact.created",
+        aggregateType: "contact",
+        aggregateId: "recovered-contact",
+        payload: JSON.stringify({
+          name: "Recovered Fanout",
+          contact: {
+            id: "recovered-contact",
+            firstName: "Recovered",
+            lastName: "Fanout",
+            email: `recovered-${run}@brightwavesolar.example`,
+            ownerId: admin.userId,
+          },
+        }),
+        occurredAt: new Date(),
+      },
+    });
+    const job = await prismaUnscoped.job.create({
+      data: {
+        workspaceId,
+        type: "webhook.fanout",
+        payload: JSON.stringify({ eventId: event.id }),
+        idempotencyKey: `event:${event.id}`,
+        status: "dead",
+        attempts: 5,
+        maxAttempts: 5,
+        lastError: "simulated dispatch failure",
+        finishedAt: new Date(),
+      },
+    });
+    await onlyEndpoints([endpoint.endpoint.id]);
+    try {
+      const overview = await apiJson<{ stuckDispatches: { id: string; eventId: string | null }[] }>(
+        admin,
+        "/api/automation",
+      );
+      expect(overview.stuckDispatches.some((row) => row.id === job.id && row.eventId === event.id)).toBe(
+        true,
+      );
+
+      const retried = await apiJson<{ job: { status: string } }>(
+        admin,
+        `/api/automation/jobs/${job.id}/retry`,
+        { method: "POST" },
+      );
+      expect(retried.job.status).toBe("pending");
+      expect((await prismaUnscoped.job.findUniqueOrThrow({ where: { id: job.id } })).attempts).toBe(0);
+
+      await drainQueue();
+      const published = await prismaUnscoped.domainEvent.findUniqueOrThrow({ where: { id: event.id } });
+      expect(published.publishedAt).not.toBeNull();
+      const delivery = await prismaUnscoped.webhookDelivery.findFirstOrThrow({
+        where: { endpointId: endpoint.endpoint.id, eventId: event.id },
+      });
+      expect(delivery.status).toBe("succeeded");
+      expect(requestsFor("/fanout-recovery").length).toBe(1);
+
+      const after = await apiJson<{ stuckDispatches: { id: string }[] }>(admin, "/api/automation");
+      expect(after.stuckDispatches.some((row) => row.id === job.id)).toBe(false);
+    } finally {
+      await restoreAllEndpoints();
+      await prismaUnscoped.webhookDelivery.deleteMany({
+        where: { endpointId: endpoint.endpoint.id },
+      });
+      await prismaUnscoped.webhookEndpoint.deleteMany({ where: { id: endpoint.endpoint.id } });
+      await prismaUnscoped.job.deleteMany({ where: { id: job.id } });
+      await prismaUnscoped.domainEvent.deleteMany({ where: { id: event.id } });
+    }
+  });
+
   it("re-queues a dead job with a fresh attempt budget", async () => {
     const job = await prismaUnscoped.job.create({
       data: {
@@ -582,6 +656,150 @@ describe("Slack and Teams deliveries", () => {
         expect(job.status).toBe("dead");
         expect(job.lastError ?? "").toContain("503");
       }
+    } finally {
+      await restoreAllEndpoints();
+    }
+  });
+});
+
+describe("bulk mutation events", () => {
+  it("emits contact.updated for bulk edit and bulk assign", async () => {
+    const endpoint = await createEndpoint("Bulk contacts", "/bulk-contacts", ["contact.updated"]);
+    await onlyEndpoints([endpoint.endpoint.id]);
+    try {
+      const created: { record: { id: string } }[] = [];
+      for (const json of [contactJson(), contactJson()]) {
+        created.push(await apiJson(admin, "/api/contacts", { method: "POST", json }));
+      }
+      const ids = created.map((row) => row.record.id);
+
+      const edited = await apiJson<{ updated: number }>(admin, "/api/contacts/bulk", {
+        method: "POST",
+        json: { action: "edit", ids, payload: { leadStatus: "Open" } },
+      });
+      expect(edited.updated).toBe(2);
+      const assigned = await apiJson<{ updated: number }>(admin, "/api/contacts/bulk", {
+        method: "POST",
+        json: { action: "assign", ids, payload: { ownerId: admin.userId } },
+      });
+      expect(assigned.updated).toBe(2);
+
+      await drainQueue();
+      const events = requestsFor("/bulk-contacts").map(
+        (entry) =>
+          JSON.parse(entry.body) as {
+            type: string;
+            aggregateId: string;
+            data: { name: string; contact: { id: string; ownerId: string }; changedFields: string[] };
+          },
+      );
+      expect(events.length).toBe(4);
+      expect(events.every((event) => event.type === "contact.updated")).toBe(true);
+      expect(events.map((event) => event.aggregateId).sort()).toEqual([...ids, ...ids].sort());
+
+      const edits = events.filter((event) => event.data.changedFields.includes("leadStatus"));
+      const assignments = events.filter((event) => event.data.changedFields.includes("ownerId"));
+      expect(edits.length).toBe(2);
+      expect(assignments.length).toBe(2);
+      expect(assignments.every((event) => event.data.contact.ownerId === admin.userId)).toBe(true);
+      expect(events.every((event) => event.data.name.length > 0)).toBe(true);
+    } finally {
+      await restoreAllEndpoints();
+    }
+  });
+
+  it("emits contact.deleted for a bulk delete", async () => {
+    const endpoint = await createEndpoint("Bulk deletes", "/bulk-deleted", ["contact.deleted"]);
+    await onlyEndpoints([endpoint.endpoint.id]);
+    try {
+      const contacts = [contactJson(), contactJson()];
+      const created: { record: { id: string } }[] = [];
+      for (const json of contacts) {
+        created.push(await apiJson(admin, "/api/contacts", { method: "POST", json }));
+      }
+      const ids = created.map((row) => row.record.id);
+
+      const deleted = await apiJson<{ deleted: number }>(admin, "/api/contacts/bulk", {
+        method: "POST",
+        json: { action: "delete", ids, payload: {} },
+      });
+      expect(deleted.deleted).toBe(2);
+
+      await drainQueue();
+      const events = requestsFor("/bulk-deleted").map(
+        (entry) =>
+          JSON.parse(entry.body) as {
+            type: string;
+            aggregateId: string;
+            data: { name: string; contact: { id: string; email: string } };
+          },
+      );
+      expect(events.length).toBe(2);
+      expect(events.every((event) => event.type === "contact.deleted")).toBe(true);
+      expect(events.map((event) => event.aggregateId).sort()).toEqual([...ids].sort());
+      for (const event of events) {
+        const source = contacts.find((contact) => contact.email === event.data.contact.email);
+        expect(source).toBeTruthy();
+        expect(event.data.name).toBe(`${source!.firstName} ${source!.lastName}`);
+      }
+      for (const id of ids) {
+        const row = await prismaUnscoped.contact.findUniqueOrThrow({ where: { id } });
+        expect(row.deletedAt).not.toBeNull();
+      }
+    } finally {
+      await restoreAllEndpoints();
+    }
+  });
+
+  it("emits task.completed for bulk completion", async () => {
+    const endpoint = await createEndpoint("Bulk tasks", "/bulk-tasks", ["task.completed"]);
+    await onlyEndpoints([endpoint.endpoint.id]);
+    try {
+      const tasks: { record: { id: string; title: string; assigneeId: string | null } }[] = [];
+      for (const title of [`Bulk task A ${run}`, `Bulk task B ${run}`]) {
+        tasks.push(
+          await apiJson(admin, "/api/tasks", {
+            method: "POST",
+            json: { title, dueDate: new Date().toISOString() },
+          }),
+        );
+      }
+      const ids = tasks.map((row) => row.record.id);
+
+      const completed = await apiJson<{ updated: number }>(admin, "/api/tasks/bulk", {
+        method: "POST",
+        json: { action: "complete", ids },
+      });
+      expect(completed.updated).toBe(2);
+
+      await drainQueue();
+      const events = requestsFor("/bulk-tasks").map(
+        (entry) =>
+          JSON.parse(entry.body) as {
+            type: string;
+            aggregateId: string;
+            data: { name: string; task: { id: string; title: string; assigneeId: string | null } };
+          },
+      );
+      expect(events.length).toBe(2);
+      expect(events.every((event) => event.type === "task.completed")).toBe(true);
+      expect(events.map((event) => event.data.task.id).sort()).toEqual([...ids].sort());
+      for (const event of events) {
+        const source = tasks.find((task) => task.record.id === event.data.task.id);
+        expect(source).toBeTruthy();
+        expect(event.aggregateId).toBe(event.data.task.id);
+        expect(event.data.name).toBe(source!.record.title);
+        expect(event.data.task.assigneeId).toBe(source!.record.assigneeId);
+      }
+
+      // Completing already completed tasks is a no-op and must not emit again.
+      const again = await apiJson<{ updated: number }>(admin, "/api/tasks/bulk", {
+        method: "POST",
+        json: { action: "complete", ids },
+      });
+      expect(again.updated).toBe(0);
+      await drainQueue();
+      expect(requestsFor("/bulk-tasks").length).toBe(2);
     } finally {
       await restoreAllEndpoints();
     }

@@ -53,6 +53,14 @@ type Overview = {
   endpoints: Endpoint[];
   deliveries: Delivery[];
   jobs: { status: string; count: number }[];
+  stuckDispatches: {
+    id: string;
+    eventId: string | null;
+    attempts: number;
+    maxAttempts: number;
+    lastError: string | null;
+    finishedAt: string | null;
+  }[];
   calendarFeed: CalendarFeed | null;
   usage: { used: number; limit: number; remaining: number } | null;
   eventTypes: { type: string; label: string }[];
@@ -226,6 +234,19 @@ export function AutomationSection() {
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not retry the delivery.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const retryStuckDispatch = async (job: Overview["stuckDispatches"][number]) => {
+    setBusyId(job.id);
+    try {
+      await api.post(`/automation/jobs/${job.id}/retry`, {});
+      toast.success("Event dispatch re-queued.");
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not retry the event dispatch.");
     } finally {
       setBusyId(null);
     }
@@ -501,6 +522,41 @@ export function AutomationSection() {
                 <Badge tone={event.publishedAt ? "success" : "warning"}>
                   {event.publishedAt ? "dispatched" : "queued"}
                 </Badge>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {data.stuckDispatches.length ? (
+          <div style={{ marginTop: 16 }}>
+            <div className="strong">Stuck event dispatch</div>
+            <p className="tiny muted">
+              These fan-out jobs exhausted their retries, leaving their events unpublished. Retry to dispatch the
+              stored event without touching the database.
+            </p>
+            {data.stuckDispatches.map((job) => (
+              <div className="recent-activity" key={job.id} style={{ alignItems: "flex-start" }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="inline" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <Badge tone="danger">dead</Badge>
+                    <span className="strong">Event dispatch</span>
+                    <span className="tiny muted">{job.eventId ?? job.id}</span>
+                  </div>
+                  <div className="tiny muted" style={{ marginTop: 4 }}>
+                    {job.attempts} of {job.maxAttempts} attempts
+                    {job.lastError ? ` · ${job.lastError}` : ""}
+                    {job.finishedAt ? ` · ${formatDateTime(job.finishedAt)}` : ""}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<RefreshCw size={14} />}
+                  loading={busyId === job.id}
+                  aria-label={`Retry event dispatch ${job.eventId ?? job.id}`}
+                  onClick={() => void retryStuckDispatch(job)}
+                >
+                  Retry
+                </Button>
               </div>
             ))}
           </div>

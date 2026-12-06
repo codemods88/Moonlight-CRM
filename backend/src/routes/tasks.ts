@@ -325,9 +325,30 @@ tasks.post("/tasks/bulk", async (c) => {
     const action = requiredString(body.action, "Action", 40);
     const payload = (body.payload ?? {}) as Record<string, unknown>;
     if (action === "complete") {
-      const result = await prisma.task.updateMany({
-        where: { id: { in: ids }, status: "open" },
-        data: { status: "completed", completedAt: new Date(), userModified: true },
+      const result = await prisma.$transaction(async (tx) => {
+        const tasks = await tx.task.findMany({
+          where: { id: { in: ids }, status: "open" },
+          select: { id: true, title: true, assigneeId: true },
+        });
+        await tx.task.updateMany({
+          where: { id: { in: ids }, status: "open" },
+          data: { status: "completed", completedAt: new Date(), userModified: true },
+        });
+        for (const task of tasks) {
+          await publishDomainEvent(
+            {
+              type: "task.completed",
+              aggregateType: "task",
+              aggregateId: task.id,
+              payload: {
+                name: task.title,
+                task: { id: task.id, title: task.title, assigneeId: task.assigneeId },
+              },
+            },
+            { tx },
+          );
+        }
+        return { count: tasks.length };
       });
       await audit(user.id, "task.bulk_completed", "task", null, `Completed ${result.count} tasks`);
       return c.json({ updated: result.count });

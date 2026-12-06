@@ -4,7 +4,7 @@ import { prismaUnscoped } from "../lib/prisma";
 import { optionalString, requiredString } from "../lib/validate";
 import { requireEntitlement } from "../services/entitlements";
 import { DOMAIN_EVENT_TYPES } from "../services/domainEvents";
-import { retryJob } from "../services/jobs";
+import { listDeadFanoutJobs, retryJob } from "../services/jobs";
 import { getUsageSummary } from "../services/usage";
 import { audit } from "../services/recordWrite";
 import {
@@ -61,7 +61,7 @@ async function requireAutomationAdmin(c: Parameters<typeof requireAdmin>[0]) {
 automation.get("/automation", async (c) => {
   try {
     const { workspaceId } = await requireAutomationAdmin(c);
-    const [endpoints, deliveries, jobs, calendarFeed, usage, recentEvents] = await Promise.all([
+    const [endpoints, deliveries, jobs, stuckDispatches, calendarFeed, usage, recentEvents] = await Promise.all([
       listWebhookEndpoints(workspaceId),
       listWebhookDeliveries(workspaceId, { take: 25 }),
       prismaUnscoped.job.groupBy({
@@ -69,6 +69,7 @@ automation.get("/automation", async (c) => {
         where: { workspaceId },
         _count: { _all: true },
       }),
+      listDeadFanoutJobs(workspaceId),
       getCalendarFeed(workspaceId),
       getUsageSummary(workspaceId),
       prismaUnscoped.domainEvent.findMany({
@@ -90,6 +91,7 @@ automation.get("/automation", async (c) => {
       endpoints,
       deliveries,
       jobs: jobs.map((row) => ({ status: row.status, count: row._count._all })),
+      stuckDispatches,
       calendarFeed,
       usage: usage.find((row) => row.metric === "automation.runs") ?? null,
       eventTypes: DOMAIN_EVENT_TYPES,

@@ -270,6 +270,43 @@ export async function runJobQueue(
 }
 
 /** Requeues a dead or failed job with a fresh attempt budget. */
+export type DeadFanoutJob = {
+  id: string;
+  eventId: string | null;
+  attempts: number;
+  maxAttempts: number;
+  lastError: string | null;
+  finishedAt: Date | null;
+};
+
+/** Dead fan-out jobs leave their event unpublished; surface them for operator retry. */
+export async function listDeadFanoutJobs(workspaceId: string, take = 10): Promise<DeadFanoutJob[]> {
+  const rows = await prismaUnscoped.job.findMany({
+    where: { workspaceId, type: "webhook.fanout", status: "dead" },
+    orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }],
+    take,
+    select: {
+      id: true,
+      payload: true,
+      attempts: true,
+      maxAttempts: true,
+      lastError: true,
+      finishedAt: true,
+    },
+  });
+  return rows.map((row) => {
+    const payload = parseJobPayload(row.payload);
+    return {
+      id: row.id,
+      eventId: typeof payload.eventId === "string" ? payload.eventId : null,
+      attempts: row.attempts,
+      maxAttempts: row.maxAttempts,
+      lastError: row.lastError,
+      finishedAt: row.finishedAt,
+    };
+  });
+}
+
 export async function retryJob(workspaceId: string, jobId: string) {
   const job = await prismaUnscoped.job.findFirst({ where: { id: jobId, workspaceId } });
   if (!job) return null;

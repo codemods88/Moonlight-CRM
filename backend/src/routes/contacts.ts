@@ -584,9 +584,37 @@ contacts.post("/contacts/bulk", async (c) => {
 
     if (action === "assign") {
       const ownerId = await ensureUser(payload.ownerId as string);
-      const result = await prisma.contact.updateMany({
-        where: { id: { in: ids }, deletedAt: null },
-        data: { ownerId, userModified: true },
+      const result = await prisma.$transaction(async (tx) => {
+        await tx.contact.updateMany({
+          where: { id: { in: ids }, deletedAt: null },
+          data: { ownerId, userModified: true },
+        });
+        const contacts = await tx.contact.findMany({
+          where: { id: { in: ids }, deletedAt: null },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        });
+        for (const contact of contacts) {
+          await publishDomainEvent(
+            {
+              type: "contact.updated",
+              aggregateType: "contact",
+              aggregateId: contact.id,
+              payload: {
+                name: `${contact.firstName} ${contact.lastName}`,
+                contact: {
+                  id: contact.id,
+                  firstName: contact.firstName,
+                  lastName: contact.lastName,
+                  email: contact.email,
+                  ownerId,
+                },
+                changedFields: ["ownerId"],
+              },
+            },
+            { tx },
+          );
+        }
+        return { count: contacts.length };
       });
       await audit(user.id, "contact.bulk_assigned", "contact", null, `Assigned ${result.count} contacts`);
       return c.json({ updated: result.count });
@@ -598,18 +626,68 @@ contacts.post("/contacts/bulk", async (c) => {
       if (payload.lifecycleStage !== undefined)
         data.lifecycleStage = enumValue(payload.lifecycleStage, LIFECYCLE_STAGES, "Lifecycle stage");
       if (payload.ownerId !== undefined) data.ownerId = await ensureUser(payload.ownerId as string);
-      const result = await prisma.contact.updateMany({
-        where: { id: { in: ids }, deletedAt: null },
-        data: data as Prisma.ContactUpdateManyMutationInput,
+      const result = await prisma.$transaction(async (tx) => {
+        await tx.contact.updateMany({
+          where: { id: { in: ids }, deletedAt: null },
+          data: data as Prisma.ContactUpdateManyMutationInput,
+        });
+        const contacts = await tx.contact.findMany({
+          where: { id: { in: ids }, deletedAt: null },
+          select: { id: true, firstName: true, lastName: true, email: true, ownerId: true },
+        });
+        const changedFields = Object.keys(data).filter((field) => field !== "userModified");
+        for (const contact of contacts) {
+          await publishDomainEvent(
+            {
+              type: "contact.updated",
+              aggregateType: "contact",
+              aggregateId: contact.id,
+              payload: {
+                name: `${contact.firstName} ${contact.lastName}`,
+                contact: {
+                  id: contact.id,
+                  firstName: contact.firstName,
+                  lastName: contact.lastName,
+                  email: contact.email,
+                  ownerId: contact.ownerId,
+                },
+                changedFields,
+              },
+            },
+            { tx },
+          );
+        }
+        return { count: contacts.length };
       });
       await audit(user.id, "contact.bulk_edited", "contact", null, `Edited ${result.count} contacts`);
       return c.json({ updated: result.count });
     }
 
     if (action === "delete") {
-      const result = await prisma.contact.updateMany({
-        where: { id: { in: ids }, deletedAt: null },
-        data: { deletedAt: new Date(), userModified: true },
+      const result = await prisma.$transaction(async (tx) => {
+        const contacts = await tx.contact.findMany({
+          where: { id: { in: ids }, deletedAt: null },
+          select: { id: true, firstName: true, lastName: true, email: true },
+        });
+        await tx.contact.updateMany({
+          where: { id: { in: ids }, deletedAt: null },
+          data: { deletedAt: new Date(), userModified: true },
+        });
+        for (const contact of contacts) {
+          await publishDomainEvent(
+            {
+              type: "contact.deleted",
+              aggregateType: "contact",
+              aggregateId: contact.id,
+              payload: {
+                name: `${contact.firstName} ${contact.lastName}`,
+                contact: { id: contact.id, email: contact.email },
+              },
+            },
+            { tx },
+          );
+        }
+        return { count: contacts.length };
       });
       await audit(user.id, "contact.bulk_deleted", "contact", null, `Deleted ${result.count} contacts`);
       return c.json({ deleted: result.count });

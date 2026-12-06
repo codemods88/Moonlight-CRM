@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
 const EMAIL = "dana.whitfield@brightwavesolar.example";
@@ -58,6 +59,50 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await new Promise<void>((resolve) => receiver.close(() => resolve()));
+});
+
+test("shows and retries a dead fanout job from Automation settings", async ({ page }) => {
+  test.setTimeout(60_000);
+  process.env.DATABASE_URL = `file:${path.resolve("backend/prisma/e2e.db")}`;
+  const { PrismaClient } = await import("@prisma/client");
+  const db = new PrismaClient();
+  const workspace = await db.workspace.findFirstOrThrow();
+  const eventId = `preview-dead-${Date.now()}`;
+  const job = await db.job.create({
+    data: {
+      workspaceId: workspace.id,
+      type: "webhook.fanout",
+      payload: JSON.stringify({ eventId }),
+      idempotencyKey: `event:${eventId}`,
+      status: "dead",
+      attempts: 5,
+      maxAttempts: 5,
+      lastError: "simulated dispatch failure",
+      finishedAt: new Date(),
+    },
+  });
+
+  try {
+    await login(page);
+    await page.goto("/settings#automation");
+
+    const stuckCard = page.locator(".settings-card").filter({ hasText: "Stuck event dispatch" });
+    await expect(stuckCard).toBeVisible();
+    await expect(stuckCard).toContainText(eventId);
+    const retry = stuckCard.getByRole("button", { name: `Retry event dispatch ${eventId}` });
+    await expect(retry).toBeVisible();
+
+    await retry.click();
+    await expect(page.getByText("Event dispatch re-queued.")).toBeVisible();
+    await expect(page.locator(".settings-card").filter({ hasText: "Stuck event dispatch" })).toHaveCount(0);
+
+    const row = await db.job.findUniqueOrThrow({ where: { id: job.id } });
+    expect(row.status).not.toBe("dead");
+    expect(row.attempts).toBeLessThanOrEqual(1);
+  } finally {
+    await db.job.deleteMany({ where: { id: job.id } });
+    await db.$disconnect();
+  }
 });
 
 test("Growth manages automation destinations and calendar, Core only shows the upgrade notice", async ({ page }) => {
