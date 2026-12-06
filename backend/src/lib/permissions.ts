@@ -20,6 +20,7 @@ export const PERMISSIONS = [
   { key: "audit.read", label: "Read and export the audit log" },
   { key: "backups.manage", label: "Manage database backups" },
   { key: "api_keys.manage", label: "Manage API keys and service accounts" },
+  { key: "automation.manage", label: "Manage automation, webhooks and integrations" },
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number]["key"];
@@ -128,6 +129,8 @@ export function requiredPermission(
     }
     return "records.write";
   }
+  if (normalized.startsWith("/automation")) return "automation.manage";
+  if (normalized.startsWith("/calendar")) return null;
   if (normalized.startsWith("/settings/audit")) return "audit.read";
   if (normalized.startsWith("/settings/plan") || normalized.startsWith("/settings/secrets")) {
     return "settings.manage";

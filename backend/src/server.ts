@@ -8,6 +8,7 @@ import { startMailboxScheduler } from "./services/mailboxSync";
 import { startOutboxScheduler } from "./services/outboxScheduler";
 import { startBackupScheduler } from "./services/instanceBackups";
 import { startAuditAnchorScheduler } from "./services/auditAnchors";
+import { startAutomationScheduler } from "./services/automationRuntime";
 import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
 import { logger } from "./lib/logger";
@@ -15,7 +16,10 @@ import { rateLimit } from "./lib/rateLimit";
 import { emailVerificationWarnings, productionBootstrapError } from "./lib/emailVerification";
 
 function requestLogPath(path: string): string {
-  return path.replace(/\/(invite|unsubscribe)\/[^/]+/g, "/$1/[redacted]");
+  return path
+    .replace(/\/(invite|unsubscribe)\/[^/]+/g, "/$1/[redacted]")
+    // A calendar feed token is a bearer secret; never write it to request logs.
+    .replace(/\/calendar\/feed\/[^/]+/g, "/calendar/feed/[redacted]");
 }
 
 async function ensureSchema() {
@@ -214,6 +218,7 @@ export async function startServer() {
   startOutboxScheduler();
   startBackupScheduler();
   startAuditAnchorScheduler();
+  startAutomationScheduler();
   startRealtimeFanout();
   console.log(`[api] Moonlight CRM API listening on http://0.0.0.0:${port}`);
   return server;

@@ -80,6 +80,11 @@ model Workspace {
   workspaceSecrets WorkspaceSecret[]
   usageCounters  UsageCounter[]
   aiProposals    AiProposal[]
+  jobs             Job[]
+  domainEvents     DomainEvent[]
+  webhookEndpoints WebhookEndpoint[]
+  webhookDeliveries WebhookDelivery[]
+  calendarFeeds    CalendarFeed[]
 }
 
 model WorkspaceInvite {
@@ -1236,6 +1241,117 @@ model AiProposal {
 
   @@index([workspaceId, status])
   @@index([workspaceId, createdById])
+}
+
+// ────────────────────────── Automation and integrations ──────────────────────────
+
+/// A durable unit of background work. A job is claimed with a conditional
+/// update, so two workers cannot run the same attempt; a failed attempt is
+/// rescheduled with exponential backoff until maxAttempts is reached.
+model Job {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  type           String
+  payload        String    @default("{}")
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5)
+  runAt          DateTime  @default(now())
+  lockedAt       DateTime?
+  lockedBy       String?
+  lastError      String?
+  idempotencyKey String?
+  finishedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([workspaceId, type, idempotencyKey])
+  @@index([status, runAt])
+  @@index([workspaceId, createdAt])
+}
+
+/// Transactional outbox for customer-facing domain events. Delivery state is
+/// tracked separately, so a failed webhook never loses or reorders the event.
+model DomainEvent {
+  id            String    @id @default(cuid())
+  workspaceId   String
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  type          String
+  aggregateType String
+  aggregateId   String
+  payload       String    @default("{}")
+  occurredAt    DateTime  @default(now())
+  publishedAt   DateTime?
+  createdAt     DateTime  @default(now())
+
+  deliveries WebhookDelivery[]
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, publishedAt])
+}
+
+/// A customer destination for domain events. Slack and Teams incoming webhooks
+/// use the same delivery/retry pipeline; only generic webhooks are signed.
+model WebhookEndpoint {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name             String
+  kind             String    @default("webhook")
+  urlCiphertext    String
+  secretCiphertext String?
+  eventTypes       String    @default("[\"*\"]")
+  enabled          Boolean   @default(true)
+  createdById      String?
+  lastDeliveryAt   DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  deliveries WebhookDelivery[]
+
+  @@index([workspaceId, enabled])
+}
+
+model WebhookDelivery {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  endpointId     String
+  endpoint       WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  eventId        String?
+  event          DomainEvent? @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  eventType      String
+  payload        String
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  responseStatus Int?
+  responseBody   String?
+  lastError      String?
+  deliveredAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([endpointId, eventId])
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, status])
+}
+
+/// A read-only calendar subscription. Only the SHA-256 hash of the token is
+/// stored, so a database leak cannot be used to read a workspace calendar.
+model CalendarFeed {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name           String    @default("Moonlight CRM")
+  tokenHash      String    @unique
+  tokenPrefix    String
+  createdById    String?
+  lastAccessedAt DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([workspaceId])
 }
 
 model CustomField {

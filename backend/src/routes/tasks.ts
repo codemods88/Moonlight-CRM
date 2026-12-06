@@ -5,6 +5,7 @@ import { handleRouteError, HttpError, jsonError, requireUser } from "../lib/http
 import {applyIdFilter, buildFilterClauses, dateRangeFor, getListContext, simple, toCsv, type FieldHandler } from "../lib/list";
 import { audit, ensureCompany, ensureUser } from "../services/recordWrite";
 import { createActivity } from "../services/activity";
+import { publishDomainEvent } from "../services/domainEvents";
 import { dateValue, enumValue, idList, optionalString, requiredString } from "../lib/validate";
 import { PRIORITIES } from "../seed/dataset";
 
@@ -246,6 +247,17 @@ tasks.patch("/tasks/:id/complete", async (c) => {
       }
     }
     await audit(user.id, completed ? "task.completed" : "task.reopened", "task", task.id, task.title);
+    if (completed) {
+      await publishDomainEvent({
+        type: "task.completed",
+        aggregateType: "task",
+        aggregateId: task.id,
+        payload: {
+          name: task.title,
+          task: { id: task.id, title: task.title, assigneeId: task.assigneeId },
+        },
+      });
+    }
     return c.json({ record: updated, changed: true });
   } catch (error) {
     return handleRouteError(c, error);

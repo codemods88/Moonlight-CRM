@@ -7,6 +7,7 @@ import { csvResponse, toCsv } from "../lib/csv";
 
 import { audit, ensureCompany, ensureUser, setDealCompany, setDealContact } from "../services/recordWrite";
 import { changeDealStage } from "../services/dealStage";
+import { publishDomainEvent } from "../services/domainEvents";
 import { dealSummary } from "../services/summary";
 import { createActivity, getTimeline } from "../services/activity";
 import { dateValue, enumValue, idList, intValue, optionalString, requiredString } from "../lib/validate";
@@ -283,6 +284,21 @@ deals.post("/deals", async (c) => {
       });
     }
     await audit(user.id, "deal.created", "deal", created.id, `Created deal ${created.name}`);
+    await publishDomainEvent({
+      type: "deal.created",
+      aggregateType: "deal",
+      aggregateId: created.id,
+      payload: {
+        name: created.name,
+        deal: {
+          id: created.id,
+          name: created.name,
+          amount: created.amount,
+          stageId: created.stageId,
+          ownerId: created.ownerId,
+        },
+      },
+    });
     return c.json({ record: created }, 201);
   } catch (error) {
     return handleRouteError(c, error);
@@ -352,6 +368,17 @@ deals.patch("/deals/:id", async (c) => {
         userId: user.id,
         lostReason: typeof body.lostReason === "string" ? body.lostReason : null,
       });
+      await publishDomainEvent({
+        type: "deal.stage_changed",
+        aggregateType: "deal",
+        aggregateId: existing.id,
+        payload: {
+          name: existing.name,
+          deal: { id: existing.id, name: existing.name },
+          fromStageId: existing.stageId,
+          toStageId: String(body.stageId),
+        },
+      });
     }
     const dealFields = ["name", "amount", "closeDate", "priority", "description", "ownerId", "primaryContactId", "companyId"].filter(
       (field) => body[field] !== undefined,
@@ -408,6 +435,16 @@ deals.patch("/deals/:id/stage", async (c) => {
     const fresh = await prisma.deal.findUnique({ where: { id: result.deal.id }, include });
     if (result.changed) {
       await audit(user.id, "deal.stage_changed", "deal", result.deal.id, `Moved deal to a new stage`);
+      await publishDomainEvent({
+        type: "deal.stage_changed",
+        aggregateType: "deal",
+        aggregateId: result.deal.id,
+        payload: {
+          name: result.deal.name,
+          deal: { id: result.deal.id, name: result.deal.name },
+          toStageId: result.deal.stageId,
+        },
+      });
     }
     return c.json({ record: fresh, changed: result.changed });
   } catch (error) {

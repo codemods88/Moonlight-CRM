@@ -16,6 +16,9 @@ type PreparedDatabase =
   | { provider: "postgresql"; tempDir: string; databaseName: string };
 
 const globalStore = globalThis as typeof globalThis & { __moonlightTestDb?: PreparedDatabase };
+// Customer webhook SSRF protection blocks loopback in production. The fixture
+// receivers run on 127.0.0.1, so tests opt in to loopback only.
+process.env.ALLOW_LOOPBACK_WEBHOOKS = "1";
 const root = join(import.meta.dir, "..", "..");
 const configuredProvider = (process.env.DATABASE_PROVIDER ?? "").trim().toLowerCase();
 const isPostgres =

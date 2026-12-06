@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Zap,
   Mail,
   Trash2,
   Users,
@@ -47,6 +48,7 @@ import { BackupsSection } from "../components/settings/BackupsSection";
 import { ApiAccessSection } from "../components/settings/ApiAccessSection";
 import { SecuritySection } from "../components/settings/SecuritySection";
 import { WorkspacePlanSection } from "../components/settings/WorkspacePlanSection";
+import { AutomationSection } from "../components/settings/AutomationSection";
 
 type SettingsUser = {
   id: string;
@@ -122,6 +124,7 @@ const SECTIONS = [
   { key: "plan", label: "Workspace plan", icon: <CreditCard size={15} strokeWidth={1.75} /> },
   { key: "security", label: "Security", icon: <ShieldCheck size={15} strokeWidth={1.75} /> },
   { key: "api", label: "API access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
+  { key: "automation", label: "Automation & integrations", icon: <Zap size={15} strokeWidth={1.75} /> },
   { key: "preferences", label: "Workspace preferences", icon: <Palette size={15} strokeWidth={1.75} /> },
   { key: "fields", label: "Custom fields", icon: <SlidersHorizontal size={15} strokeWidth={1.75} /> },
   { key: "outbox", label: "Email outbox", icon: <Mail size={15} strokeWidth={1.75} /> },
@@ -843,6 +846,7 @@ export default function SettingsPage() {
 
           {section === "security" ? <SecuritySection /> : null}
           {section === "api" && data.canManageApiKeys ? <ApiAccessSection /> : null}
+          {section === "automation" && data.canManageSettings ? <AutomationSection /> : null}
 
           {section === "preferences" && data.workspace ? (
             <WorkspacePreferencesSection

@@ -91,6 +91,11 @@ const TENANT_MODELS = new Set([
   "WorkspaceSecret",
   "UsageCounter",
   "AiProposal",
+  "Job",
+  "DomainEvent",
+  "WebhookEndpoint",
+  "WebhookDelivery",
+  "CalendarFeed",
 ]);
 
 const READ_OPERATIONS = new Set([

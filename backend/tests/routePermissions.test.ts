@@ -48,6 +48,15 @@ const CASES: Array<[method: string, path: string, permission: ReturnType<typeof 
   ["GET", "/api/settings/secrets", "settings.manage"],
   ["PUT", "/api/settings/secrets/OPENAI_API_KEY", "settings.manage"],
 
+  // Automation and integrations
+  ["GET", "/api/automation", "automation.manage"],
+  ["POST", "/api/automation/endpoints", "automation.manage"],
+  ["PATCH", "/api/automation/endpoints/abc", "automation.manage"],
+  ["DELETE", "/api/automation/endpoints/abc", "automation.manage"],
+  ["POST", "/api/automation/deliveries/abc/retry", "automation.manage"],
+  ["POST", "/api/automation/jobs/abc/retry", "automation.manage"],
+  ["GET", "/api/calendar/feed/mcal_token.ics", null],
+
   // Mail surfaces
   ["GET", "/api/mailboxes", "mailboxes.read"],
   ["POST", "/api/mailboxes", "mailboxes.manage"],
