@@ -1,4 +1,6 @@
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { prismaUnscoped } from "../src/lib/prisma";
 import { consumeRateLimit, resetRateLimits } from "../src/lib/rateLimit";
 import { toCsv } from "../src/lib/csv";
@@ -7,6 +9,31 @@ import { requestLogPath } from "../src/lib/requestLog";
 import { getTestServer, login, ORIGIN, request } from "./helpers";
 
 const previousCap = process.env.SESSION_MAX_ACTIVE;
+const distDir = join(process.cwd(), "dist");
+const distIndex = join(distDir, "index.html");
+let previousIndex: Buffer | null = null;
+let createdDist = false;
+let createdIndex = false;
+
+beforeAll(() => {
+  if (existsSync(distIndex)) {
+    previousIndex = readFileSync(distIndex);
+    return;
+  }
+  createdDist = !existsSync(distDir);
+  createdIndex = true;
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(distIndex, "<!doctype html><html><body>Portal static fixture</body></html>");
+});
+
+afterAll(() => {
+  if (previousIndex !== null) {
+    writeFileSync(distIndex, previousIndex);
+  } else if (createdIndex) {
+    rmSync(distIndex, { force: true });
+    if (createdDist) rmSync(distDir, { recursive: true, force: true });
+  }
+});
 
 afterEach(async () => {
   if (previousCap === undefined) delete process.env.SESSION_MAX_ACTIVE;
@@ -17,6 +44,16 @@ afterEach(async () => {
 afterAll(async () => {
   if (previousCap === undefined) delete process.env.SESSION_MAX_ACTIVE;
   else process.env.SESSION_MAX_ACTIVE = previousCap;
+});
+
+describe("public portal page privacy", () => {
+  it("sets no-store, no-referrer and noindex on the production static portal page", async () => {
+    const response = await request(null, "/portal/quote/review-check");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive");
+  });
 });
 
 describe("cookie mutation protection", () => {
