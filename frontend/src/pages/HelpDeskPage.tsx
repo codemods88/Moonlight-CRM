@@ -1,14 +1,21 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowDown, ArrowUp, ArrowUpDown, Inbox, RefreshCw, Tags } from "lucide-react";
-import { Avatar, Badge, Button, ErrorState, LoadingState, priorityTone, statusTone } from "../components/ui";
+import { Avatar, Badge, Button, ErrorState, LoadingState, Pagination, priorityTone, statusTone } from "../components/ui";
 import { qs } from "../lib/api";
 import { useApi, useTitle } from "../lib/hooks";
 import { useAuth } from "../lib/auth";
 import { formatDate } from "../lib/format";
 import type { StoredFilter, Ticket } from "../types";
 
-type TicketListResponse = { rows: Ticket[]; total: number; sort?: string; dir?: string };
+type TicketListResponse = {
+  rows: Ticket[];
+  total: number;
+  page: number;
+  pageSize: number;
+  sort?: string;
+  dir?: string;
+};
 type TicketSummaryResponse = {
   counts: {
     all: number;
@@ -80,23 +87,26 @@ export default function HelpDeskPage() {
   const [tab, setTab] = useState<TabKey>("summary");
   const [sort, setSort] = useState("createDate");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const summaryQuery = useApi<TicketSummaryResponse>("/tickets/summary", [user?.id]);
 
   const filters = useMemo(() => filtersFor(tab, user?.id), [tab, user?.id]);
   const summaryListPath =
     tab === "summary"
-      ? `/tickets${qs({ pageSize: 25, filters: "[]", sort, dir })}`
+      ? `/tickets${qs({ page, pageSize, filters: "[]", sort, dir })}`
       : null;
-  const summaryList = useApi<TicketListResponse>(summaryListPath, [sort, dir]);
+  const summaryList = useApi<TicketListResponse>(summaryListPath, [sort, dir, page, pageSize]);
   const listPath =
     tab === "summary" || filters === null
       ? null
-      : `/tickets${qs({ pageSize: 1000, filters: JSON.stringify(filters), sort, dir })}`;
-  const list = useApi<TicketListResponse>(listPath, [sort, dir]);
+      : `/tickets${qs({ page, pageSize, filters: JSON.stringify(filters), sort, dir })}`;
+  const list = useApi<TicketListResponse>(listPath, [sort, dir, page, pageSize]);
 
   const activeQuery = tab === "summary" ? summaryList : list;
   const rows = activeQuery.data?.rows ?? [];
+  const total = activeQuery.data?.total ?? 0;
   const loading = activeQuery.loading || (tab === "summary" && summaryQuery.loading);
   const error = activeQuery.error ?? (tab === "summary" ? summaryQuery.error : null);
   const reload = () => {
@@ -104,6 +114,12 @@ export default function HelpDeskPage() {
     activeQuery.reload();
   };
   const counts = summaryQuery.data?.counts ?? EMPTY_COUNTS;
+
+  useEffect(() => {
+    if (!activeQuery.data) return;
+    const lastPage = Math.max(1, Math.ceil(activeQuery.data.total / pageSize));
+    if (page > lastPage) setPage(lastPage);
+  }, [activeQuery.data, page, pageSize]);
 
   const TABS: { key: TabKey; label: string; count?: number }[] = [
     { key: "summary", label: "Summary" },
@@ -116,8 +132,14 @@ export default function HelpDeskPage() {
     { key: "allClosed", label: "All closed", count: counts.closed },
   ];
 
+  const selectTab = (nextTab: TabKey) => {
+    setTab(nextTab);
+    setPage(1);
+  };
+
   const changeSort = (field: string) => {
     const key = SORT_KEYS[field] ?? field;
+    setPage(1);
     if (sort === key) setDir((value) => (value === "asc" ? "desc" : "asc"));
     else {
       setSort(key);
@@ -173,7 +195,7 @@ export default function HelpDeskPage() {
             role="tab"
             aria-selected={tab === item.key}
             className={`tab ${tab === item.key ? "active" : ""}`}
-            onClick={() => setTab(item.key)}
+            onClick={() => selectTab(item.key)}
           >
             {item.label}
             {item.count !== undefined ? <span className="count">{item.count}</span> : null}
@@ -184,27 +206,27 @@ export default function HelpDeskPage() {
       {tab === "summary" ? (
         <>
           <div className="kpi-grid" style={{ marginBottom: 16 }}>
-            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => setTab("allOpen")}>
+            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => selectTab("allOpen")}>
               <div className="kpi-label">Open tickets</div>
               <div className="kpi-value">{counts.open}</div>
               <div className="kpi-note">Excludes closed tickets</div>
             </button>
-            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => setTab("unassigned")}>
+            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => selectTab("unassigned")}>
               <div className="kpi-label">Unassigned</div>
               <div className="kpi-value">{counts.unassigned}</div>
               <div className="kpi-note">Every ticket has an owner</div>
             </button>
-            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => setTab("myOpen")}>
+            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => selectTab("myOpen")}>
               <div className="kpi-label">Assigned to me</div>
               <div className="kpi-value">{counts.following}</div>
               <div className="kpi-note">Open tickets you own</div>
             </button>
-            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => setTab("highOpen")}>
+            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => selectTab("highOpen")}>
               <div className="kpi-label">High priority open</div>
               <div className="kpi-value">{counts.highPriority}</div>
               <div className="kpi-note">Prioritise these first</div>
             </button>
-            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => setTab("allClosed")}>
+            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => selectTab("allClosed")}>
               <div className="kpi-label">Closed</div>
               <div className="kpi-value">{counts.closed}</div>
               <div className="kpi-note">Resolved support tickets</div>
@@ -235,7 +257,9 @@ export default function HelpDeskPage() {
             {tab === "following" ? <span className="tiny muted"> · tickets you own</span> : null}
           </span>
           <span className="tiny muted">
-            {loading ? "Loading…" : `${rows.length} record${rows.length === 1 ? "" : "s"} · sorted by ${sort} ${dir === "asc" ? "ascending" : "descending"}`}
+            {loading
+              ? "Loading…"
+              : `${total.toLocaleString("en-US")} total ticket${total === 1 ? "" : "s"} · sorted by ${sort} ${dir === "asc" ? "ascending" : "descending"}`}
           </span>
         </div>
 
@@ -248,7 +272,7 @@ export default function HelpDeskPage() {
             <h3>{empty.title}</h3>
             <p>{empty.message}</p>
             {tab === "unassigned" ? (
-              <Button variant="outline" onClick={() => setTab("allOpen")} style={{ marginTop: 12 }}>
+              <Button variant="outline" onClick={() => selectTab("allOpen")} style={{ marginTop: 12 }}>
                 View open tickets
               </Button>
             ) : null}
@@ -332,6 +356,19 @@ export default function HelpDeskPage() {
             </div>
           </>
         )}
+
+        {activeQuery.data && total > pageSize ? (
+          <Pagination
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            onPage={setPage}
+            onPageSize={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        ) : null}
       </div>
     </div>
   );
