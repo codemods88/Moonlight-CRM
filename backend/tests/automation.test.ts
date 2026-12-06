@@ -4,6 +4,7 @@ import { prismaUnscoped } from "../src/lib/prisma";
 import { apiJson, getTestServer, login, request, type Session } from "./helpers";
 import { enqueueJob, recoverStaleJobs, runJobQueue } from "../src/services/jobs";
 import { installAutomationHandlers } from "../src/services/automationRuntime";
+import { publishDomainEvent } from "../src/services/domainEvents";
 import { dispatchDomainEvent } from "../src/services/webhooks";
 import { isBlockedOutboundAddress } from "../src/lib/outboundUrl";
 
@@ -15,18 +16,23 @@ let admin: Session;
 let workspaceId: string;
 let receiver: ReturnType<typeof Bun.serve>;
 const received: { path: string; headers: Headers; body: string }[] = [];
-const flaky = { attempts: 0 };
+const flakyByPath = new Map<string, number>();
 const endpointIds: string[] = [];
 
 type CreatedEndpoint = { endpoint: { id: string; hasSecret: boolean; eventTypes: string[] }; secret: string | null };
 type DeliveryRow = { id: string; endpointId: string; status: string; attempts: number; lastError: string | null };
 
-async function createEndpoint(name: string, path: string, eventTypes: string[]): Promise<CreatedEndpoint> {
+async function createEndpoint(
+  name: string,
+  path: string,
+  eventTypes: string[],
+  kind: "webhook" | "slack" | "teams" = "webhook",
+): Promise<CreatedEndpoint> {
   const result = await apiJson<CreatedEndpoint>(admin, "/api/automation/endpoints", {
     method: "POST",
     json: {
       name: `${name} ${run}`,
-      kind: "webhook",
+      kind,
       url: `http://127.0.0.1:${receiver.port}${path}`,
       eventTypes,
     },
@@ -54,6 +60,27 @@ function requestsFor(path: string) {
   return received.filter((entry) => entry.path === path);
 }
 
+/** Keeps contact-event fan-out focused on the endpoints a test is asserting. */
+async function onlyEndpoints(ids: string[]) {
+  await prismaUnscoped.webhookEndpoint.updateMany({
+    where: { workspaceId, id: { notIn: ids } },
+    data: { enabled: false },
+  });
+}
+
+async function restoreAllEndpoints() {
+  await prismaUnscoped.webhookEndpoint.updateMany({ where: { workspaceId }, data: { enabled: true } });
+}
+
+function expectProviderPayload(kind: "slack" | "teams", body: Record<string, unknown>) {
+  if (kind === "slack") {
+    expect(body).toMatchObject({ unfurl_links: false });
+    expect(String(body.text)).toContain("*Contact created*");
+  } else {
+    expect(body).toMatchObject({ "@type": "MessageCard", title: "Contact created" });
+  }
+}
+
 beforeAll(async () => {
   await getTestServer();
   installAutomationHandlers();
@@ -74,11 +101,12 @@ beforeAll(async () => {
           headers: { Location: "http://10.20.30.40/internal" },
         });
       }
-      if (path === "/flaky") {
-        flaky.attempts += 1;
-        if (flaky.attempts === 1) return new Response("try again", { status: 500 });
+      if (path === "/flaky" || path.startsWith("/flaky-")) {
+        const attempt = (flakyByPath.get(path) ?? 0) + 1;
+        flakyByPath.set(path, attempt);
+        if (attempt === 1) return new Response("try again", { status: 500 });
       }
-      if (path === "/never") return new Response("nope", { status: 503 });
+      if (path === "/never" || path.startsWith("/never-")) return new Response("nope", { status: 503 });
       return new Response("ok");
     },
   });
@@ -156,6 +184,38 @@ describe("durable jobs", () => {
     } finally {
       await prismaUnscoped.job.delete({ where: { id: stale.id } });
     }
+  });
+
+  it("rolls back the business write when the outbox insert fails", async () => {
+    const email = `rollback-${run}-${crypto.randomUUID()}@brightwavesolar.example`;
+    const owner = await prismaUnscoped.user.findFirstOrThrow({ where: { workspaceId } });
+    await expect(
+      prismaUnscoped.$transaction(async (tx) => {
+        await tx.contact.create({
+          data: {
+            workspaceId,
+            firstName: "Rollback",
+            lastName: "Probe",
+            email,
+            city: "Sacramento",
+            state: "CA",
+            lifecycleStage: "Lead",
+            leadStatus: "New",
+            ownerId: owner.id,
+          },
+        });
+        await publishDomainEvent(
+          {
+            type: "contact.created",
+            aggregateType: "contact",
+            aggregateId: "missing",
+            payload: {},
+          },
+          { tx, workspaceId: `missing-${run}` },
+        );
+      }),
+    ).rejects.toThrow();
+    expect(await prismaUnscoped.contact.count({ where: { email } })).toBe(0);
   });
 
   it("re-queues a dead job with a fresh attempt budget", async () => {
@@ -295,7 +355,7 @@ describe("customer webhooks", () => {
 
   it("retries a failed delivery with the same delivery id and payload", async () => {
     const created = await createEndpoint("Flaky", "/flaky", ["contact.created"]);
-    flaky.attempts = 0;
+    flakyByPath.delete("/flaky");
     await apiJson(admin, "/api/contacts", { method: "POST", json: contactJson() });
     await drainQueue();
 
@@ -362,6 +422,169 @@ describe("customer webhooks", () => {
       json: { name: "Metadata", kind: "webhook", url: "http://169.254.169.254/latest/meta-data" },
     });
     expect(metadata.status).toBe(400);
+  });
+});
+
+describe("Slack and Teams deliveries", () => {
+  it("builds each provider payload instead of the signed webhook envelope", async () => {
+    const slack = await createEndpoint("Slack shape", "/slack-shape", ["contact.created"], "slack");
+    const teams = await createEndpoint("Teams shape", "/teams-shape", ["contact.created"], "teams");
+    await onlyEndpoints([slack.endpoint.id, teams.endpoint.id]);
+    try {
+      const contact = contactJson();
+      await apiJson(admin, "/api/contacts", { method: "POST", json: contact });
+      await drainQueue();
+
+      const slackRequests = requestsFor("/slack-shape");
+      const teamsRequests = requestsFor("/teams-shape");
+      expect(slackRequests.length).toBe(1);
+      expect(teamsRequests.length).toBe(1);
+
+      const slackRequest = slackRequests[0];
+      const teamsRequest = teamsRequests[0];
+      const summary = `Contact created: ${contact.firstName} ${contact.lastName}`;
+
+      expect(slackRequest.headers.get("content-type")).toBe("application/json");
+      expect(slackRequest.headers.get("x-moonlight-signature")).toBeNull();
+      const slackBody = JSON.parse(slackRequest.body) as { text: string; unfurl_links: boolean };
+      expect(slackBody.unfurl_links).toBe(false);
+      expect(slackBody.text).toContain("*Contact created*");
+      expect(slackBody.text).toContain(summary);
+      expect(slackBody.text).toContain("`contact.created` · contact ");
+      expect(slackBody).not.toHaveProperty("data");
+
+      expect(teamsRequest.headers.get("x-moonlight-signature")).toBeNull();
+      const teamsBody = JSON.parse(teamsRequest.body) as {
+        "@type": string;
+        "@context": string;
+        themeColor: string;
+        summary: string;
+        title: string;
+        text: string;
+        potentialAction: unknown[];
+      };
+      expect(teamsBody).toMatchObject({
+        "@type": "MessageCard",
+        "@context": "http://schema.org/extensions",
+        themeColor: "FF7A59",
+        summary,
+        title: "Contact created",
+        potentialAction: [],
+      });
+      expect(teamsBody.text).toContain(summary);
+      expect(teamsBody.text).toContain("`contact.created` · contact ");
+      expect(teamsBody).not.toHaveProperty("data");
+
+      for (const [created, entry] of [
+        [slack, slackRequest],
+        [teams, teamsRequest],
+      ] as const) {
+        const delivery = await prismaUnscoped.webhookDelivery.findFirstOrThrow({
+          where: { endpointId: created.endpoint.id },
+        });
+        expect(delivery.payload).toBe(entry.body);
+        expect(delivery.status).toBe("succeeded");
+        expect(delivery.responseStatus).toBe(200);
+      }
+    } finally {
+      await restoreAllEndpoints();
+    }
+  });
+
+  it("retries Slack and Teams with the same body and delivery id", async () => {
+    const cases = [
+      { kind: "slack" as const, path: "/flaky-slack", name: "Slack retry" },
+      { kind: "teams" as const, path: "/flaky-teams", name: "Teams retry" },
+    ];
+    const created: CreatedEndpoint[] = [];
+    for (const item of cases) {
+      created.push(await createEndpoint(item.name, item.path, ["contact.created"], item.kind));
+    }
+    await onlyEndpoints(created.map((row) => row.endpoint.id));
+    try {
+      await apiJson(admin, "/api/contacts", { method: "POST", json: contactJson() });
+      await drainQueue();
+
+      for (const [index, item] of cases.entries()) {
+        let delivery = await prismaUnscoped.webhookDelivery.findFirstOrThrow({
+          where: { endpointId: created[index]!.endpoint.id },
+        });
+        expect(delivery.status).toBe("failed");
+        expect(delivery.attempts).toBe(1);
+
+        // Skip this delivery's backoff and let its retry run now.
+        await prismaUnscoped.job.updateMany({
+          where: {
+            workspaceId,
+            type: "webhook.deliver",
+            status: "pending",
+            idempotencyKey: `delivery:${delivery.id}`,
+          },
+          data: { runAt: new Date(0) },
+        });
+        await runJobQueue(new Date(), { workspaceId });
+
+        delivery = await prismaUnscoped.webhookDelivery.findFirstOrThrow({ where: { id: delivery.id } });
+        expect(delivery.status).toBe("succeeded");
+        expect(delivery.attempts).toBe(2);
+
+        const attempts = requestsFor(item.path);
+        expect(attempts.length).toBe(2);
+        expect(attempts[0]!.headers.get("x-moonlight-delivery")).toBe(
+          attempts[1]!.headers.get("x-moonlight-delivery"),
+        );
+        expect(attempts[0]!.body).toBe(attempts[1]!.body);
+
+        expectProviderPayload(item.kind, JSON.parse(attempts[1]!.body) as Record<string, unknown>);
+      }
+    } finally {
+      await restoreAllEndpoints();
+    }
+  });
+
+  it("dead-letters Slack and Teams after the final failed attempt", async () => {
+    const cases = [
+      { kind: "slack" as const, path: "/never-slack", name: "Slack dead" },
+      { kind: "teams" as const, path: "/never-teams", name: "Teams dead" },
+    ];
+    const created: CreatedEndpoint[] = [];
+    for (const item of cases) {
+      created.push(await createEndpoint(item.name, item.path, ["contact.created"], item.kind));
+    }
+    await onlyEndpoints(created.map((row) => row.endpoint.id));
+    try {
+      await apiJson(admin, "/api/contacts", { method: "POST", json: contactJson() });
+      await runJobQueue(new Date(), { workspaceId });
+      await prismaUnscoped.job.updateMany({
+        where: { workspaceId, type: "webhook.deliver", status: "pending" },
+        data: { maxAttempts: 1 },
+      });
+      await runJobQueue(new Date(), { workspaceId });
+
+      for (const [index, item] of cases.entries()) {
+        const delivery = await prismaUnscoped.webhookDelivery.findFirstOrThrow({
+          where: { endpointId: created[index]!.endpoint.id },
+        });
+        expect(delivery.status).toBe("dead");
+        expect(delivery.attempts).toBe(1);
+        expect(delivery.lastError ?? "").toContain("503");
+        expect(requestsFor(item.path).length).toBe(1);
+
+        expectProviderPayload(item.kind, JSON.parse(delivery.payload) as Record<string, unknown>);
+
+        const job = await prismaUnscoped.job.findFirstOrThrow({
+          where: {
+            workspaceId,
+            type: "webhook.deliver",
+            idempotencyKey: `delivery:${delivery.id}`,
+          },
+        });
+        expect(job.status).toBe("dead");
+        expect(job.lastError ?? "").toContain("503");
+      }
+    } finally {
+      await restoreAllEndpoints();
+    }
   });
 });
 

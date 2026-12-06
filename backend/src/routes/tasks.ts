@@ -223,14 +223,31 @@ tasks.patch("/tasks/:id/complete", async (c) => {
     if (task.status === (completed ? "completed" : "open")) {
       return c.json({ record: task, changed: false });
     }
-    const updated = await prisma.task.update({
-      where: { id: task.id },
-      data: {
-        status: completed ? "completed" : "open",
-        completedAt: completed ? new Date() : null,
-        userModified: true,
-      },
-      include,
+    const updated = await prisma.$transaction(async (tx) => {
+      const updated = await tx.task.update({
+        where: { id: task.id },
+        data: {
+          status: completed ? "completed" : "open",
+          completedAt: completed ? new Date() : null,
+          userModified: true,
+        },
+        include,
+      });
+      if (completed) {
+        await publishDomainEvent(
+          {
+            type: "task.completed",
+            aggregateType: "task",
+            aggregateId: task.id,
+            payload: {
+              name: task.title,
+              task: { id: task.id, title: task.title, assigneeId: task.assigneeId },
+            },
+          },
+          { tx },
+        );
+      }
+      return updated;
     });
     if (completed) {
       const associations: { recordType: "contact" | "company"; recordId: string }[] = [];
@@ -247,17 +264,6 @@ tasks.patch("/tasks/:id/complete", async (c) => {
       }
     }
     await audit(user.id, completed ? "task.completed" : "task.reopened", "task", task.id, task.title);
-    if (completed) {
-      await publishDomainEvent({
-        type: "task.completed",
-        aggregateType: "task",
-        aggregateId: task.id,
-        payload: {
-          name: task.title,
-          task: { id: task.id, title: task.title, assigneeId: task.assigneeId },
-        },
-      });
-    }
     return c.json({ record: updated, changed: true });
   } catch (error) {
     return handleRouteError(c, error);

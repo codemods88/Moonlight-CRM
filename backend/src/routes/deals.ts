@@ -237,7 +237,8 @@ deals.post("/deals", async (c) => {
     const isClosed = stage.isClosedWon || stage.isClosedLost;
     if (stage.isClosedLost && !body.lostReason) return jsonError(c, 400, "Choose a lost reason.");
 
-    const created = await prisma.deal.create({
+    const created = await prisma.$transaction(async (tx) => {
+      const created = await tx.deal.create({
       data: {
         name,
         amount,
@@ -255,6 +256,27 @@ deals.post("/deals", async (c) => {
         companies: companyId ? { create: [{ companyId, isPrimary: true }] } : undefined,
       },
       include,
+      });
+
+      await publishDomainEvent(
+        {
+          type: "deal.created",
+          aggregateType: "deal",
+          aggregateId: created.id,
+          payload: {
+            name: created.name,
+            deal: {
+              id: created.id,
+              name: created.name,
+              amount: created.amount,
+              stageId: created.stageId,
+              ownerId: created.ownerId,
+            },
+          },
+        },
+        { tx },
+      );
+      return created;
     });
 
     await createActivity({
@@ -284,21 +306,6 @@ deals.post("/deals", async (c) => {
       });
     }
     await audit(user.id, "deal.created", "deal", created.id, `Created deal ${created.name}`);
-    await publishDomainEvent({
-      type: "deal.created",
-      aggregateType: "deal",
-      aggregateId: created.id,
-      payload: {
-        name: created.name,
-        deal: {
-          id: created.id,
-          name: created.name,
-          amount: created.amount,
-          stageId: created.stageId,
-          ownerId: created.ownerId,
-        },
-      },
-    });
     return c.json({ record: created }, 201);
   } catch (error) {
     return handleRouteError(c, error);
@@ -367,17 +374,21 @@ deals.patch("/deals/:id", async (c) => {
         stageId: String(body.stageId),
         userId: user.id,
         lostReason: typeof body.lostReason === "string" ? body.lostReason : null,
-      });
-      await publishDomainEvent({
-        type: "deal.stage_changed",
-        aggregateType: "deal",
-        aggregateId: existing.id,
-        payload: {
-          name: existing.name,
-          deal: { id: existing.id, name: existing.name },
-          fromStageId: existing.stageId,
-          toStageId: String(body.stageId),
-        },
+        publishEvent: (tx) =>
+          publishDomainEvent(
+            {
+              type: "deal.stage_changed",
+              aggregateType: "deal",
+              aggregateId: existing.id,
+              payload: {
+                name: existing.name,
+                deal: { id: existing.id, name: existing.name },
+                fromStageId: existing.stageId,
+                toStageId: String(body.stageId),
+              },
+            },
+            { tx },
+          ),
       });
     }
     const dealFields = ["name", "amount", "closeDate", "priority", "description", "ownerId", "primaryContactId", "companyId"].filter(
@@ -431,20 +442,24 @@ deals.patch("/deals/:id/stage", async (c) => {
       stageId,
       userId: user.id,
       lostReason: typeof body.lostReason === "string" ? body.lostReason : null,
+      publishEvent: (tx, change) =>
+        publishDomainEvent(
+          {
+            type: "deal.stage_changed",
+            aggregateType: "deal",
+            aggregateId: change.deal.id,
+            payload: {
+              name: change.deal.name,
+              deal: { id: change.deal.id, name: change.deal.name },
+              toStageId: change.deal.stageId,
+            },
+          },
+          { tx },
+        ),
     });
     const fresh = await prisma.deal.findUnique({ where: { id: result.deal.id }, include });
     if (result.changed) {
       await audit(user.id, "deal.stage_changed", "deal", result.deal.id, `Moved deal to a new stage`);
-      await publishDomainEvent({
-        type: "deal.stage_changed",
-        aggregateType: "deal",
-        aggregateId: result.deal.id,
-        payload: {
-          name: result.deal.name,
-          deal: { id: result.deal.id, name: result.deal.name },
-          toStageId: result.deal.stageId,
-        },
-      });
     }
     return c.json({ record: fresh, changed: result.changed });
   } catch (error) {

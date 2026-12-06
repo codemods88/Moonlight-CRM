@@ -36,6 +36,9 @@ const env = {
   // bootstrap path cannot apply. Use the explicit unsafe opt-out for these
   // browser flows; the bootstrap policy is covered by backend/tests/bootstrap.
   REQUIRE_EMAIL_VERIFICATION: "false",
+  // Playwright webhook fixtures listen on loopback. Outbound URL validation
+  // still blocks private ranges; only tests opt in to loopback destinations.
+  ALLOW_LOOPBACK_WEBHOOKS: "1",
 };
 
 // E2E runs against an explicit deterministic fixture; the app itself ships empty.

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { currentWorkspaceId, prismaUnscoped } from "../lib/prisma";
 import { logger } from "../lib/logger";
 import { enqueueJob, errorMessage } from "./jobs";
@@ -34,52 +35,50 @@ export type PublishDomainEventInput = {
 };
 
 /**
- * Records an event in the outbox before it is fanned out to customer
- * destinations. The fan-out is a separate idempotent job, so a crash between
- * the two steps is repaired by recoverUnpublishedEvents() on the next tick.
+ * Records an event in the outbox and enqueues its idempotent fan-out job.
+ * Pass the business write's transaction so both commit together: a crash or
+ * failed insert can then never leave a saved record without its event. The
+ * recovery sweep still repairs events whose job was lost after commit.
  */
-export async function publishDomainEvent(input: PublishDomainEventInput): Promise<string | null> {
+export async function publishDomainEvent(
+  input: PublishDomainEventInput,
+  options: { tx?: Prisma.TransactionClient; workspaceId?: string } = {},
+): Promise<string | null> {
   let workspaceId: string;
   try {
-    workspaceId = currentWorkspaceId();
+    workspaceId = options.workspaceId ?? currentWorkspaceId();
   } catch {
     logger.warn("automation.event_without_workspace", { type: input.type });
     return null;
   }
-  try {
-    const event = await prismaUnscoped.domainEvent.create({
-      data: {
-        workspaceId,
-        type: input.type,
-        aggregateType: input.aggregateType,
-        aggregateId: input.aggregateId,
-        payload: JSON.stringify(input.payload ?? {}),
-        occurredAt: input.occurredAt ?? new Date(),
-      },
-      select: { id: true },
-    });
-    await enqueueEventFanout(event.id, workspaceId);
-    return event.id;
-  } catch (error) {
-    // The business write already succeeded; a failed outbox write must not
-    // turn a saved record into an API error. The failure is logged for repair.
-    logger.error("automation.event_publish_failed", {
+  const db = options.tx ?? prismaUnscoped;
+  const event = await db.domainEvent.create({
+    data: {
+      workspaceId,
       type: input.type,
+      aggregateType: input.aggregateType,
       aggregateId: input.aggregateId,
-      error: errorMessage(error),
-    });
-    return null;
-  }
+      payload: JSON.stringify(input.payload ?? {}),
+      occurredAt: input.occurredAt ?? new Date(),
+    },
+    select: { id: true },
+  });
+  await enqueueEventFanout(event.id, workspaceId, options.tx);
+  return event.id;
 }
 
-export async function enqueueEventFanout(eventId: string, workspaceId: string): Promise<void> {
+export async function enqueueEventFanout(
+  eventId: string,
+  workspaceId: string,
+  client?: Prisma.TransactionClient,
+): Promise<void> {
   await enqueueJob({
     workspaceId,
     type: "webhook.fanout",
     payload: { eventId },
     idempotencyKey: `event:${eventId}`,
     maxAttempts: 5,
-  });
+  }, client);
 }
 
 /**

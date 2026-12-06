@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { HttpError } from "../lib/http";
 import { DEAL_LOST_REASONS } from "../seed/dataset";
@@ -8,6 +9,11 @@ export async function changeDealStage(options: {
   stageId: string;
   userId: string;
   lostReason?: string | null;
+  /** Runs in the same transaction as the stage update so the event cannot be lost. */
+  publishEvent?: (
+    tx: Prisma.TransactionClient,
+    change: { fromStageId: string; deal: { id: string; name: string; stageId: string } },
+  ) => Promise<unknown>;
 }) {
   const deal = await prisma.deal.findFirst({
     where: { id: options.dealId, deletedAt: null },
@@ -35,15 +41,19 @@ export async function changeDealStage(options: {
   }
 
   const now = new Date();
-  const updated = await prisma.deal.update({
-    where: { id: deal.id },
-    data: {
-      stageId: stage.id,
-      lostReason,
-      closedAt: stage.isClosedWon || stage.isClosedLost ? now : null,
-      closeDate: stage.isClosedWon ? now : deal.closeDate,
-      userModified: true,
-    },
+  const updated = await prisma.$transaction(async (tx) => {
+    const updated = await tx.deal.update({
+      where: { id: deal.id },
+      data: {
+        stageId: stage.id,
+        lostReason,
+        closedAt: stage.isClosedWon || stage.isClosedLost ? now : null,
+        closeDate: stage.isClosedWon ? now : deal.closeDate,
+        userModified: true,
+      },
+    });
+    await options.publishEvent?.(tx, { fromStageId: deal.stageId, deal: updated });
+    return updated;
   });
 
   const associations: { recordType: "deal" | "contact" | "company"; recordId: string }[] = [

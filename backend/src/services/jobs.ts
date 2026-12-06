@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { HttpError } from "../lib/http";
 import { logger } from "../lib/logger";
@@ -81,7 +82,8 @@ export type EnqueueJobInput = {
  * process restart never loses queued work and a retry never creates a second
  * copy when it carries an idempotency key.
  */
-export async function enqueueJob(input: EnqueueJobInput) {
+export async function enqueueJob(input: EnqueueJobInput, client?: Prisma.TransactionClient) {
+  const db = client ?? prismaUnscoped;
   const type = input.type.trim();
   if (!type) throw new Error("A job type is required.");
   if (!input.workspaceId) throw new Error("A workspace is required to enqueue a job.");
@@ -93,9 +95,9 @@ export async function enqueueJob(input: EnqueueJobInput) {
     maxAttempts: Math.max(1, Math.min(input.maxAttempts ?? 5, 25)),
   };
   if (!input.idempotencyKey) {
-    return prismaUnscoped.job.create({ data });
+    return db.job.create({ data });
   }
-  return prismaUnscoped.job.upsert({
+  return db.job.upsert({
     where: {
       workspaceId_type_idempotencyKey: {
         workspaceId: input.workspaceId,

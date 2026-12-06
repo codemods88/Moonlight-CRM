@@ -229,7 +229,8 @@ contacts.post("/contacts", async (c) => {
     const email = emailAddress(body.email);
     const ownerId = await ensureUser(body.ownerId ?? user.id);
     const companyId = await ensureCompany(typeof body.companyId === "string" ? body.companyId : null);
-    const created = await prisma.contact.create({
+    const created = await prisma.$transaction(async (tx) => {
+      const created = await tx.contact.create({
       data: {
         firstName,
         lastName,
@@ -248,22 +249,27 @@ contacts.post("/contacts", async (c) => {
       },
       include,
     });
-    await audit(user.id, "contact.created", "contact", created.id, `Created contact ${created.firstName} ${created.lastName}`);
-    await publishDomainEvent({
-      type: "contact.created",
-      aggregateType: "contact",
-      aggregateId: created.id,
-      payload: {
-        name: `${created.firstName} ${created.lastName}`,
-        contact: {
-          id: created.id,
-          firstName: created.firstName,
-          lastName: created.lastName,
-          email: created.email,
-          ownerId: created.ownerId,
+      await publishDomainEvent(
+        {
+          type: "contact.created",
+          aggregateType: "contact",
+          aggregateId: created.id,
+          payload: {
+            name: `${created.firstName} ${created.lastName}`,
+            contact: {
+              id: created.id,
+              firstName: created.firstName,
+              lastName: created.lastName,
+              email: created.email,
+              ownerId: created.ownerId,
+            },
+          },
         },
-      },
+        { tx },
+      );
+      return created;
     });
+    await audit(user.id, "contact.created", "contact", created.id, `Created contact ${created.firstName} ${created.lastName}`);
     return c.json({ record: created }, 201);
   } catch (error) {
     return handleRouteError(c, error);
@@ -319,7 +325,29 @@ contacts.patch("/contacts/:id", async (c) => {
     if (body.leadStatus !== undefined) data.leadStatus = enumValue(body.leadStatus, LEAD_STATUSES, "Lead status");
     if (body.ownerId !== undefined) data.owner = { connect: { id: await ensureUser(body.ownerId) } };
 
-    const updated = await prisma.contact.update({ where: { id: existing.id }, data, include });
+    const updated = await prisma.$transaction(async (tx) => {
+      const updated = await tx.contact.update({ where: { id: existing.id }, data, include });
+      await publishDomainEvent(
+        {
+          type: "contact.updated",
+          aggregateType: "contact",
+          aggregateId: existing.id,
+          payload: {
+            name: `${updated.firstName} ${updated.lastName}`,
+            contact: {
+              id: updated.id,
+              firstName: updated.firstName,
+              lastName: updated.lastName,
+              email: updated.email,
+              ownerId: updated.ownerId,
+            },
+            changedFields: Object.keys(body),
+          },
+        },
+        { tx },
+      );
+      return updated;
+    });
 
     if (body.companyId !== undefined) {
       const companyId = await ensureCompany(typeof body.companyId === "string" ? body.companyId : null);
@@ -361,22 +389,6 @@ contacts.patch("/contacts/:id", async (c) => {
       });
     }
     await audit(user.id, "contact.updated", "contact", existing.id, `Updated ${updated.firstName} ${updated.lastName}`);
-    await publishDomainEvent({
-      type: "contact.updated",
-      aggregateType: "contact",
-      aggregateId: existing.id,
-      payload: {
-        name: `${updated.firstName} ${updated.lastName}`,
-        contact: {
-          id: updated.id,
-          firstName: updated.firstName,
-          lastName: updated.lastName,
-          email: updated.email,
-          ownerId: updated.ownerId,
-        },
-        changedFields: Object.keys(body),
-      },
-    });
     const fresh = await prisma.contact.findUnique({ where: { id: existing.id }, include });
     return c.json({ record: fresh });
   } catch (error) {
@@ -540,17 +552,22 @@ contacts.delete("/contacts/:id", async (c) => {
     const { user } = await requireUser(c);
     const existing = await prisma.contact.findFirst({ where: { id: c.req.param("id"), deletedAt: null } });
     if (!existing) return jsonError(c, 404, "That contact could not be found.");
-    await prisma.contact.update({ where: { id: existing.id }, data: { deletedAt: new Date(), userModified: true } });
-    await audit(user.id, "contact.deleted", "contact", existing.id, `Deleted ${existing.firstName} ${existing.lastName}`);
-    await publishDomainEvent({
-      type: "contact.deleted",
-      aggregateType: "contact",
-      aggregateId: existing.id,
-      payload: {
-        name: `${existing.firstName} ${existing.lastName}`,
-        contact: { id: existing.id, email: existing.email },
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.contact.update({ where: { id: existing.id }, data: { deletedAt: new Date(), userModified: true } });
+      await publishDomainEvent(
+        {
+          type: "contact.deleted",
+          aggregateType: "contact",
+          aggregateId: existing.id,
+          payload: {
+            name: `${existing.firstName} ${existing.lastName}`,
+            contact: { id: existing.id, email: existing.email },
+          },
+        },
+        { tx },
+      );
     });
+    await audit(user.id, "contact.deleted", "contact", existing.id, `Deleted ${existing.firstName} ${existing.lastName}`);
     return c.json({ ok: true });
   } catch (error) {
     return handleRouteError(c, error);
