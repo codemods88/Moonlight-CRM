@@ -66,10 +66,9 @@ export default function HelpDeskPage() {
       : `/tickets${qs({ pageSize: 1000, filters: JSON.stringify(filters), sort, dir })}`;
   const list = useApi<TicketListResponse>(listPath, [sort, dir]);
 
-  const rows = tab === "summary" ? countsQuery.data?.rows ?? [] : list.data?.rows ?? [];
-  const loading = tab === "summary" ? countsQuery.loading : list.loading;
-  const error = tab === "summary" ? countsQuery.error : list.error;
-  const reload = tab === "summary" ? countsQuery.reload : list.reload;
+  const activeQuery = tab === "summary" ? countsQuery : list;
+  const rows = activeQuery.data?.rows ?? [];
+  const { loading, error, reload } = activeQuery;
 
   const allRows = countsQuery.data?.rows ?? [];
   const openRows = allRows.filter((row) => row.status !== "Closed");
@@ -145,11 +144,13 @@ export default function HelpDeskPage() {
         </div>
       </div>
 
-      <div className="tabs" style={{ marginBottom: 16 }}>
+      <div className="tabs" role="tablist" aria-label="Help Desk views" style={{ marginBottom: 16 }}>
         {TABS.map((item) => (
           <button
             key={item.key}
             type="button"
+            role="tab"
+            aria-selected={tab === item.key}
             className={`tab ${tab === item.key ? "active" : ""}`}
             onClick={() => setTab(item.key)}
           >
@@ -219,20 +220,17 @@ export default function HelpDeskPage() {
 
         {error ? (
           <ErrorState message={error} onRetry={reload} />
-        ) : tab === "unassigned" ? (
-          <div className="empty-state">
-            <h3>{empty.title}</h3>
-            <p>{empty.message}</p>
-            <Button variant="outline" onClick={() => setTab("allOpen")} style={{ marginTop: 12 }}>
-              View open tickets
-            </Button>
-          </div>
         ) : loading && !rows.length ? (
           <LoadingState label="Loading tickets" />
         ) : !rows.length ? (
           <div className="empty-state">
             <h3>{empty.title}</h3>
             <p>{empty.message}</p>
+            {tab === "unassigned" ? (
+              <Button variant="outline" onClick={() => setTab("allOpen")} style={{ marginTop: 12 }}>
+                View open tickets
+              </Button>
+            ) : null}
           </div>
         ) : (
           <>

@@ -1,5 +1,8 @@
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
-import { lookup } from "node:dns/promises";
+import { lookup as dnsLookup } from "node:dns/promises";
+import type { LookupFunction } from "node:net";
 import { HttpError } from "./http";
 
 /**
@@ -7,6 +10,11 @@ import { HttpError } from "./http";
  * private network. Addresses are checked on the literal, on every DNS answer,
  * and again on every redirect hop, so a public URL cannot bounce the request
  * into an internal service.
+ *
+ * The delivery request does not resolve the hostname again. The validated
+ * address is pinned into the socket's `lookup` hook, so a DNS answer that
+ * changes between validation and connection cannot retarget the request while
+ * the original Host header and TLS SNI are preserved.
  */
 
 const BLOCKED_IPV4: Array<[address: string, prefix: number]> = [
@@ -105,14 +113,29 @@ function isBlockedHostname(hostname: string): boolean {
   );
 }
 
+export type OutboundLookup = (hostname: string) => Promise<string[]>;
+export type OutboundRequestInit = {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+};
+
+type ResolvedOutboundUrl = { url: URL; address: string };
+
+async function defaultOutboundLookup(hostname: string): Promise<string[]> {
+  const records = await dnsLookup(hostname, { all: true, verbatim: true });
+  return records.map((record) => record.address);
+}
+
 /**
- * Validates a customer destination before it is stored or requested. A hostname
- * is resolved here so a name pointing at a private address is rejected too.
+ * Validates a destination and selects the exact address the request may use.
+ * Every DNS answer is checked; the first allowed answer is then pinned to the
+ * connection so the request cannot be redirected by a second resolution.
  */
-export async function assertOutboundUrl(
+async function resolveOutboundUrl(
   raw: string,
-  options: { allowLoopback?: boolean } = {},
-): Promise<URL> {
+  options: { allowLoopback?: boolean; lookup?: OutboundLookup } = {},
+): Promise<ResolvedOutboundUrl> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -131,50 +154,154 @@ export async function assertOutboundUrl(
   if (isBlockedHostname(host)) throw blockedDestination();
   if (net.isIP(host)) {
     if (isBlockedOutboundAddress(host, allowLoopback)) throw blockedDestination();
-    return url;
+    return { url, address: host };
   }
 
-  let records: { address: string; family: number }[];
+  let records: string[];
   try {
-    records = (await lookup(host, { all: true, verbatim: true })) as unknown as {
-      address: string;
-      family: number;
-    }[];
+    records = await (options.lookup ?? defaultOutboundLookup)(host);
   } catch {
     throw new HttpError(400, "That webhook host could not be resolved.");
   }
   if (!records.length) throw new HttpError(400, "That webhook host could not be resolved.");
-  if (records.some((record) => isBlockedOutboundAddress(record.address, allowLoopback))) {
+  if (records.some((record) => isBlockedOutboundAddress(record, allowLoopback))) {
     throw blockedDestination();
   }
-  return url;
+  return { url, address: bareHost(records[0]) };
+}
+
+/**
+ * Validates a customer destination before it is stored. A hostname is resolved
+ * here so a name pointing at a private address is rejected too.
+ */
+export async function assertOutboundUrl(
+  raw: string,
+  options: { allowLoopback?: boolean } = {},
+): Promise<URL> {
+  return (await resolveOutboundUrl(raw, options)).url;
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+
+function responseHeaders(raw: http.IncomingHttpHeaders): Headers {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) value.forEach((item) => headers.append(name, item));
+    else headers.set(name, value);
+  }
+  return headers;
+}
+
+/**
+ * Sends one HTTP(S) request to the validated address. The original hostname is
+ * retained for the Host header and TLS SNI, while `lookup` returns only the
+ * already-validated address. `agent: false` prevents a pooled socket from
+ * bypassing that per-request address choice.
+ */
+function requestPinned(
+  url: URL,
+  address: string,
+  init: OutboundRequestInit,
+  timeoutMs: number,
+  ca?: string | Buffer,
+): Promise<Response> {
+  const body = init.body === undefined ? null : Buffer.from(init.body);
+  const headers = { ...init.headers };
+  if (body && !headers["content-length"] && !headers["transfer-encoding"]) {
+    headers["content-length"] = String(body.length);
+  }
+  const family = net.isIPv6(address) ? 6 : 4;
+  const pinnedLookup = ((
+    _hostname: string,
+    options: { all?: boolean } | number,
+    callback: (
+      error: Error | null,
+      value: string | { address: string; family: number }[],
+      familyNumber?: number,
+    ) => void,
+  ) => {
+    if (typeof options === "object" && options !== null && options.all) {
+      callback(null, [{ address, family }]);
+    } else {
+      callback(null, address, family);
+    }
+  }) as unknown as LookupFunction;
+  const transport = url.protocol === "https:" ? https : http;
+  const requestOptions: https.RequestOptions = {
+    protocol: url.protocol,
+    hostname: bareHost(url.hostname),
+    port: url.port || undefined,
+    path: `${url.pathname}${url.search}`,
+    method: init.method ?? "GET",
+    headers,
+    agent: false,
+    lookup: pinnedLookup,
+  };
+  if (url.protocol === "https:" && ca) requestOptions.ca = ca;
+
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fail = (error: Error) => {
+      if (timer) clearTimeout(timer);
+      reject(error);
+    };
+    const request = transport.request(
+      requestOptions,
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        response.on("error", fail);
+        response.on("end", () => {
+          clearTimeout(timer);
+          const status = response.statusCode ?? 502;
+          const responseBody = NULL_BODY_STATUSES.has(status) ? null : Buffer.concat(chunks);
+          resolve(
+            new Response(responseBody, {
+              status,
+              statusText: response.statusMessage,
+              headers: responseHeaders(response.headers),
+            }),
+          );
+        });
+      },
+    );
+    timer = setTimeout(() => {
+      request.destroy(new Error("Destination request timed out."));
+    }, Math.max(1, timeoutMs));
+    request.on("error", fail);
+    if (body) request.write(body);
+    request.end();
+  });
+}
 
 /**
  * POSTs to a validated destination and follows redirects manually so every hop
- * is checked before the request is sent. Redirects keep the POST body, which is
- * what webhook receivers expect from a moved endpoint.
+ * is checked and pinned before the request is sent. Redirects keep the POST
+ * body, which is what webhook receivers expect from a moved endpoint.
  */
 export async function fetchWithSafeRedirects(
   url: string,
-  init: RequestInit,
-  options: { allowLoopback?: boolean; maxRedirects?: number; timeoutMs?: number } = {},
+  init: OutboundRequestInit,
+  options: {
+    allowLoopback?: boolean;
+    maxRedirects?: number;
+    timeoutMs?: number;
+    lookup?: OutboundLookup;
+    /** Optional CA bundle; production normally uses the system trust store. */
+    ca?: string | Buffer;
+  } = {},
 ): Promise<Response> {
   const allowLoopback = options.allowLoopback ?? loopbackDestinationsAllowed();
   const maxRedirects = options.maxRedirects ?? 3;
   const deadline = Date.now() + (options.timeoutMs ?? 10_000);
-  let current = await assertOutboundUrl(url, { allowLoopback });
+  let current = await resolveOutboundUrl(url, { allowLoopback, lookup: options.lookup });
 
   for (let redirects = 0; ; redirects += 1) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("Destination request timed out.");
-    const response = await fetch(current, {
-      ...init,
-      redirect: "manual",
-      signal: AbortSignal.timeout(remaining),
-    });
+    const response = await requestPinned(current.url, current.address, init, remaining, options.ca);
     if (!REDIRECT_STATUSES.has(response.status)) return response;
 
     const location = response.headers.get("location");
@@ -183,10 +310,13 @@ export async function fetchWithSafeRedirects(
 
     let next: URL;
     try {
-      next = new URL(location, current);
+      next = new URL(location, current.url);
     } catch {
       throw new Error("Destination returned an invalid redirect.");
     }
-    current = await assertOutboundUrl(next.toString(), { allowLoopback });
+    current = await resolveOutboundUrl(next.toString(), {
+      allowLoopback,
+      lookup: options.lookup,
+    });
   }
 }
