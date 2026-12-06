@@ -875,6 +875,56 @@ ul, ol { margin: 0; padding-left: 20px; }
   .overview-section { margin-bottom: 16px; }
 }
 
+/* revenue */
+.revenue-lines { border: 1px solid var(--border); border-radius: 3px; overflow-x: auto; }
+.revenue-line { display: grid; grid-template-columns: minmax(180px, 2fr) 78px 110px 74px 74px 120px 34px; gap: 6px; align-items: center; padding: 6px 8px; border-top: 1px solid #edf1f5; min-width: 760px; }
+.revenue-line:first-child { border-top: 0; }
+.revenue-line-head { background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 600; padding-top: 8px; padding-bottom: 8px; }
+.revenue-line .input { height: 32px; font-size: 13px; }
+.revenue-line-total { text-align: right; color: var(--heading); font-weight: 500; font-size: 13px; white-space: nowrap; }
+.revenue-totals { display: flex; justify-content: flex-end; gap: 22px; flex-wrap: wrap; padding: 8px 2px; }
+.revenue-totals > div { display: flex; flex-direction: column; gap: 2px; min-width: 90px; }
+.revenue-totals span { color: var(--muted); font-size: 12px; }
+.revenue-totals strong { color: var(--heading); font-size: 13px; }
+.revenue-grand-total strong { font-size: 16px; }
+.revenue-workflow { border-top: 1px solid var(--border); padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.portal-shell { min-height: 100vh; background: #eef3f7; padding: 32px 16px 64px; }
+.portal-brand { max-width: 860px; margin: 0 auto 14px; display: flex; align-items: center; gap: 8px; color: var(--heading); font-weight: 600; }
+.portal-card { max-width: 860px; margin: 0 auto; background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 32px 36px; box-shadow: var(--shadow-md); }
+.portal-header { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; border-bottom: 1px solid var(--border); padding-bottom: 20px; }
+.portal-kicker { color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; font-weight: 600; }
+.portal-header h1 { color: var(--heading); font-size: 28px; margin: 3px 0 4px; }
+.portal-header p { color: var(--muted); }
+.portal-meta { display: flex; gap: 36px; flex-wrap: wrap; padding: 20px 0; }
+.portal-meta div { display: flex; flex-direction: column; gap: 3px; }
+.portal-meta span { color: var(--muted); font-size: 12px; }
+.portal-meta strong { color: var(--heading); font-size: 14px; }
+.portal-lines { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.portal-line { display: grid; grid-template-columns: minmax(0, 2fr) 80px 120px 130px; gap: 12px; padding: 10px 0; border-top: 1px solid #edf1f5; font-size: 13px; }
+.portal-line:first-child { border-top: 0; }
+.portal-line span:not(:first-child) { text-align: right; }
+.portal-line-head { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+.portal-totals { padding: 18px 0 8px; display: flex; flex-direction: column; gap: 7px; align-items: flex-end; }
+.portal-totals > div { display: grid; grid-template-columns: 140px 140px; gap: 12px; font-size: 13px; }
+.portal-totals span { color: var(--muted); text-align: right; }
+.portal-totals strong { color: var(--heading); text-align: right; }
+.portal-grand-total { border-top: 1px solid var(--border); padding-top: 7px; }
+.portal-grand-total strong { font-size: 17px; }
+.portal-notes { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); }
+.portal-notes h2 { font-size: 13px; color: var(--heading); margin-bottom: 5px; }
+.portal-notes p { color: var(--body); font-size: 13px; white-space: pre-wrap; }
+.portal-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 26px; }
+.portal-confirmation { display: inline-flex; align-items: center; gap: 6px; color: #057a6c; font-weight: 500; font-size: 13px; }
+.portal-error { text-align: center; max-width: 520px; margin-top: 10vh; }
+.portal-error h1 { color: var(--heading); font-size: 22px; margin: 14px 0 8px; }
+.portal-error p { color: var(--muted); margin-bottom: 8px; }
+@media (max-width: 640px) {
+  .portal-card { padding: 22px 18px; }
+  .portal-header { flex-direction: column; }
+  .portal-line { grid-template-columns: minmax(0, 1.6fr) 50px 90px 90px; gap: 6px; font-size: 12px; }
+  .portal-totals > div { grid-template-columns: 110px 110px; }
+}
+
 /* accessibility minimums */
 @media (max-width: 760px) {
   button, .btn, select, input:not([type="checkbox"]):not([type="radio"]), textarea, .task-check {

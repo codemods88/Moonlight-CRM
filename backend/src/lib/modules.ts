@@ -9,6 +9,7 @@ export const MODULE_IDS = [
   "mail.operations",
   "ai.copilot",
   "automation.workflows",
+  "revenue",
   "enterprise.security",
 ] as const;
 
@@ -55,6 +56,13 @@ export const MODULES: readonly ModuleManifest[] = [
     id: "automation.workflows",
     name: "Automation",
     description: "Durable workflows, customer webhooks and integration jobs.",
+    kind: "addon",
+    requires: ["crm.core"],
+  },
+  {
+    id: "revenue",
+    name: "Revenue",
+    description: "Products, quotes, approvals, invoices, payments and customer portals.",
     kind: "addon",
     requires: ["crm.core"],
   },

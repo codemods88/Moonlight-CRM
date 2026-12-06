@@ -13,13 +13,15 @@ import { startRealtimeFanout } from "./lib/events";
 import { activeSchemaPath } from "./lib/database";
 import { logger } from "./lib/logger";
 import { rateLimit } from "./lib/rateLimit";
+import { requestLogPath } from "./lib/requestLog";
 import { emailVerificationWarnings, productionBootstrapError } from "./lib/emailVerification";
 
-function requestLogPath(path: string): string {
-  return path
-    .replace(/\/(invite|unsubscribe)\/[^/]+/g, "/$1/[redacted]")
-    // A calendar feed token is a bearer secret; never write it to request logs.
-    .replace(/\/calendar\/feed\/[^/]+/g, "/calendar/feed/[redacted]");
+function withPortalPageHeaders(response: Response, path: string): Response {
+  if (!path.startsWith("/portal/")) return response;
+  response.headers.set("Cache-Control", "no-store");
+  response.headers.set("Referrer-Policy", "no-referrer");
+  response.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  return response;
 }
 
 async function ensureSchema() {
@@ -60,7 +62,10 @@ export async function startServer() {
     await next();
     c.header("X-Content-Type-Options", "nosniff");
     c.header("X-Frame-Options", "DENY");
-    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    // Public portal routes set no-referrer so their bearer token never leaks.
+    if (!c.res.headers.has("Referrer-Policy")) {
+      c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    }
     c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     c.header("Cross-Origin-Opener-Policy", "same-origin");
     if (
@@ -170,6 +175,7 @@ export async function startServer() {
   app.use("/api/service-accounts/*", rateLimit("service-account-admin", 60, 60_000));
   app.use("/api/metrics", rateLimit("metrics", 120, 60_000));
   app.use("/api/auth/send-verification-email", rateLimit("verify-email", 5, 15 * 60_000));
+  app.use("/api/portal/*", rateLimit("public-portal", 120, 60_000));
 
   app.get("/api/health", async (c) => {
     try {
@@ -197,9 +203,9 @@ export async function startServer() {
       return c.json({ error: "Not found" }, 404);
     }
     const candidate = Bun.file(`${process.cwd()}/dist${requested}`);
-    if (await candidate.exists()) return new Response(candidate);
+    if (await candidate.exists()) return withPortalPageHeaders(new Response(candidate), c.req.path);
     const index = Bun.file(`${process.cwd()}/dist/index.html`);
-    if (await index.exists()) return new Response(index);
+    if (await index.exists()) return withPortalPageHeaders(new Response(index), c.req.path);
     return c.json({ error: "Not found" }, 404);
   });
 

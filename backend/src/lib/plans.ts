@@ -40,8 +40,8 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
   {
     id: "growth",
     name: "Growth",
-    description: "Shared-inbox operations and durable automation for growing teams.",
-    modules: resolveModuleIds(["crm.core", "mail.core", "mail.operations", "automation.workflows"]),
+    description: "Shared-inbox operations, durable automation and revenue documents for growing teams.",
+    modules: resolveModuleIds(["crm.core", "mail.core", "mail.operations", "automation.workflows", "revenue"]),
     limits: {
       seats: 25,
       aiTokensPerMonth: 0,
@@ -60,6 +60,7 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
       "mail.operations",
       "ai.copilot",
       "automation.workflows",
+      "revenue",
       "enterprise.security",
     ]),
     limits: {

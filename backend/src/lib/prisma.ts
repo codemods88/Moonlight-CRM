@@ -87,6 +87,8 @@ const TENANT_MODELS = new Set([
   "Quote",
   "Invoice",
   "CreditNote",
+  "Product",
+  "Payment",
   "WorkspacePlan",
   "WorkspaceSecret",
   "UsageCounter",

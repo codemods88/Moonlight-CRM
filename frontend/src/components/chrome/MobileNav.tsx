@@ -10,6 +10,7 @@ import {
   LogOut,
   Mail,
   MoreHorizontal,
+  ReceiptText,
   Send,
   Settings,
   Sparkles,
@@ -42,6 +43,12 @@ const MORE_LINKS: MoreLink[] = [
   },
   { to: "/templates", label: "Templates", icon: <Mail size={18} strokeWidth={1.75} /> },
   { to: "/reports", label: "Dashboards", icon: <LayoutDashboard size={18} strokeWidth={1.75} /> },
+  {
+    to: "/revenue",
+    label: "Revenue",
+    icon: <ReceiptText size={18} strokeWidth={1.75} />,
+    requires: "revenue",
+  },
   { to: "/import", label: "Imports", icon: <FileUp size={18} strokeWidth={1.75} /> },
   { to: "/settings", label: "Settings", icon: <Settings size={18} strokeWidth={1.75} /> },
 ];

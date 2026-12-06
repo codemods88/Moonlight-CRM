@@ -76,6 +76,8 @@ model Workspace {
   quotes         Quote[]
   invoices       Invoice[]
   creditNotes    CreditNote[]
+  products       Product[]
+  payments       Payment[]
   workspacePlan  WorkspacePlan?
   workspaceSecrets WorkspaceSecret[]
   usageCounters  UsageCounter[]
@@ -519,6 +521,12 @@ model Quote {
   totalMinor       Int       @default(0)
   notes            String?
   validUntil       DateTime?
+  approvalStatus   String    @default("not_required")
+  approvedById     String?
+  approvedAt       DateTime?
+  sentAt           DateTime?
+  acceptedAt       DateTime?
+  publicToken      String?   @unique
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
@@ -569,16 +577,61 @@ model Invoice {
   issuedAt         DateTime  @default(now())
   dueAt            DateTime?
   paidAt           DateTime?
+  publicToken      String?   @unique
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
   lines       InvoiceLine[]
   creditNotes CreditNote[]
+  payments    Payment[]
 
   @@unique([workspaceId, number])
   @@index([workspaceId, status])
   @@index([dealId])
   @@index([quoteId])
+}
+
+/// A catalog item. Prices are copied into quote and invoice line snapshots,
+/// so later catalog edits never rewrite historical documents.
+model Product {
+  id                  String   @id @default(cuid())
+  workspaceId         String
+  workspace           Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name                String
+  sku                 String?
+  description         String?
+  unitPriceMinor      Int      @default(0)
+  currency            String
+  currencyDecimals    Int      @default(2)
+  taxRateBasisPoints  Int      @default(0)
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([workspaceId, active])
+  @@index([workspaceId, name])
+}
+
+/// A receipt against an invoice. Invoice.amountPaidMinor remains the cached
+/// total so listing and balancing do not need to sum payments on every read.
+model Payment {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoiceId        String
+  invoice          Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  amountMinor      Int
+  currency         String
+  currencyDecimals Int       @default(2)
+  method           String    @default("bank_transfer")
+  reference        String?
+  notes            String?
+  receivedAt       DateTime  @default(now())
+  createdById      String?
+  createdAt        DateTime  @default(now())
+
+  @@index([workspaceId, invoiceId])
+  @@index([invoiceId, receivedAt])
 }
 
 model InvoiceLine {

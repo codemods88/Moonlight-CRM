@@ -3,6 +3,7 @@ import type { User as DbUser } from "@prisma/client";
 import { auth } from "./auth";
 import { prismaUnscoped } from "./prisma";
 import { errorFields, logger } from "./logger";
+import { requestLogPath } from "./requestLog";
 import { sessionIdlePolicy } from "./sessionPolicy";
 
 /** Avoid a write on every request while keeping idle detection responsive. */
@@ -177,7 +178,7 @@ export function handleRouteError(c: Context, error: unknown) {
   logger.error("http.error", {
     requestId,
     method: c.req.method,
-    path: c.req.path,
+    path: requestLogPath(c.req.path),
     ...errorFields(error),
   });
   return jsonError(c, 500, "Something went wrong on our end. Please try again.");

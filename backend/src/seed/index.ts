@@ -165,6 +165,14 @@ async function ensureUsers(seedDate: Date): Promise<{ users: SeedUser[]; teamIds
 }
 
 async function clearDemoData() {
+  await prisma.payment.deleteMany();
+  await prisma.creditNoteLine.deleteMany();
+  await prisma.creditNote.deleteMany();
+  await prisma.invoiceLine.deleteMany();
+  await prisma.invoice.deleteMany();
+  await prisma.quoteLine.deleteMany();
+  await prisma.quote.deleteMany();
+  await prisma.product.deleteMany();
   await prisma.activityComment.deleteMany();
   await prisma.activityAssociation.deleteMany();
   await prisma.activity.deleteMany();
@@ -384,6 +392,55 @@ async function seedDatabaseInWorkspace(workspaceId: string, options: { reset?: b
         ),
       ),
     })),
+  });
+
+  await prisma.product.createMany({
+    data: [
+      {
+        id: "seed_product_residential_solar",
+        workspaceId,
+        name: "Residential solar installation",
+        sku: "SOL-RES",
+        description: "Design, permits, panels, inverter and installation for a residential rooftop system.",
+        unitPriceMinor: 28_000,
+        currency: "USD",
+        currencyDecimals: 0,
+        taxRateBasisPoints: 0,
+      },
+      {
+        id: "seed_product_battery",
+        workspaceId,
+        name: "Battery storage add-on",
+        sku: "BAT-10",
+        description: "10 kWh battery, backup gateway and installation.",
+        unitPriceMinor: 9_500,
+        currency: "USD",
+        currencyDecimals: 0,
+        taxRateBasisPoints: 0,
+      },
+      {
+        id: "seed_product_ev_charger",
+        workspaceId,
+        name: "EV charger installation",
+        sku: "EV-L2",
+        description: "Level 2 charger, dedicated circuit and permit.",
+        unitPriceMinor: 2_400,
+        currency: "USD",
+        currencyDecimals: 0,
+        taxRateBasisPoints: 0,
+      },
+      {
+        id: "seed_product_survey",
+        workspaceId,
+        name: "Commercial site survey",
+        sku: "SUR-COM",
+        description: "Load analysis, roof inspection and production model for a commercial site.",
+        unitPriceMinor: 750,
+        currency: "USD",
+        currencyDecimals: 0,
+        taxRateBasisPoints: 0,
+      },
+    ],
   });
 
   await prisma.dealContact.createMany({

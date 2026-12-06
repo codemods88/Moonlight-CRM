@@ -14,6 +14,7 @@ import {
   Mail,
   PanelLeftClose,
   PanelLeftOpen,
+  ReceiptText,
   Send,
   Settings,
   Sparkles,
@@ -76,6 +77,19 @@ const SECTIONS: RailSection[] = [
       { label: "Inbox", to: "/inbox", icon: <Inbox size={17} strokeWidth={1.75} />, match: pathIs("/inbox") },
       { label: "Tasks", to: "/tasks", icon: <ListChecks size={17} strokeWidth={1.75} />, match: pathIs("/tasks") },
       { label: "Import", to: "/import", icon: <FileUp size={17} strokeWidth={1.75} />, match: pathIs("/import") },
+    ],
+  },
+  {
+    label: "Revenue",
+    icon: <ReceiptText size={17} strokeWidth={1.75} />,
+    items: [
+      {
+        label: "Quotes & invoices",
+        to: "/revenue",
+        icon: <ReceiptText size={17} strokeWidth={1.75} />,
+        match: pathIs("/revenue"),
+        requires: "revenue",
+      },
     ],
   },
   {

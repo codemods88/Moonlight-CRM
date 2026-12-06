@@ -1,8 +1,23 @@
 import { Hono } from "hono";
-import { prisma } from "../lib/prisma";
+import { prisma, prismaUnscoped } from "../lib/prisma";
 import { handleRouteError, HttpError, jsonError, requireWorkspace } from "../lib/http";
-import { dateValue, enumValue, intValue, optionalDate, optionalString, requiredString } from "../lib/validate";
+import { boolValue, dateValue, enumValue, intValue, optionalDate, optionalString, requiredString } from "../lib/validate";
 import { MoneyError } from "../lib/money";
+import { pdfFilename, sendPdf } from "../lib/pdfResponse";
+import { entitlementGuard } from "../services/entitlements";
+import { invoicePdfInclude, quotePdfInclude, renderInvoicePdf, renderQuotePdf } from "../services/commercialPdf";
+import { createProduct, deleteProduct, ProductError, updateProduct, type ProductInput } from "../services/products";
+import {
+  convertQuoteToInvoice,
+  decideQuoteApproval,
+  invoiceCustomerInclude,
+  newPortalToken,
+  PAYMENT_METHODS,
+  quoteCustomerInclude,
+  recordInvoicePayment,
+  sendQuote,
+  submitQuoteApproval,
+} from "../services/revenue";
 import {
   CommercialDocumentError,
   createInvoiceDocument,
@@ -17,16 +32,52 @@ import { audit } from "../services/recordWrite";
 
 const commercial = new Hono();
 
+// Revenue is a paid add-on. Guard only this router's paths: a mounted "*"
+// middleware would also intercept unrelated root-level API routes.
+for (const path of ["/products", "/products/*", "/quotes", "/quotes/*", "/invoices", "/invoices/*"]) {
+  commercial.use(path, entitlementGuard("revenue"));
+}
+
 const QUOTE_STATUSES = ["draft", "sent", "accepted", "declined", "expired"] as const;
 const INVOICE_STATUSES = ["draft", "sent", "paid", "void", "overdue"] as const;
 
 type Body = Record<string, unknown>;
 
 function commercialError(c: Parameters<typeof jsonError>[0], error: unknown) {
-  if (error instanceof MoneyError || error instanceof CommercialDocumentError) {
+  if (
+    error instanceof MoneyError ||
+    error instanceof CommercialDocumentError ||
+    error instanceof ProductError
+  ) {
     return jsonError(c, 400, error.message);
   }
   return handleRouteError(c, error);
+}
+
+function productInput(workspaceId: string, body: Body): ProductInput {
+  return {
+    workspaceId,
+    name: requiredString(body.name, "Product name", 160),
+    sku: optionalString(body.sku, "SKU", 80),
+    description: optionalString(body.description, "Description", 2000),
+    unitPriceMinor: intValue(body.unitPriceMinor, "Unit price", 0, Number.MAX_SAFE_INTEGER),
+    currency: currencyValue(body.currency),
+    currencyDecimals:
+      body.currencyDecimals === undefined
+        ? 2
+        : intValue(body.currencyDecimals, "Currency decimals", 0, 3),
+    taxRateBasisPoints:
+      body.taxRateBasisPoints === undefined
+        ? 0
+        : intValue(body.taxRateBasisPoints, "Tax rate", 0, 10_000),
+    active: body.active === undefined ? true : boolValue(body.active, Boolean(body.active)),
+  };
+}
+
+function requireApprover(role: string): void {
+  if (role !== "admin" && role !== "super_admin") {
+    throw new HttpError(403, "Only an administrator can approve or reject a quote.");
+  }
 }
 
 function currencyValue(value: unknown): string {
@@ -123,11 +174,69 @@ function updateInvoiceInput(workspaceId: string, body: Body): UpdateInvoiceInput
   return input;
 }
 
+commercial.get("/products", async (c) => {
+  try {
+    await requireWorkspace(c);
+    const q = c.req.query("q")?.trim();
+    const rows = await prisma.product.findMany({
+      where: q
+        ? {
+            OR: [
+              { name: { contains: q } },
+              { sku: { contains: q } },
+              { description: { contains: q } },
+            ],
+          }
+        : undefined,
+      orderBy: [{ active: "desc" }, { name: "asc" }],
+      take: 500,
+    });
+    return c.json({ rows });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercial.post("/products", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    const body = (await c.req.json().catch(() => ({}))) as Body;
+    const product = await createProduct(productInput(workspaceId, body));
+    await audit(user.id, "product.created", "product", product.id, `Created product ${product.name}`);
+    return c.json({ record: product }, 201);
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
+commercial.patch("/products/:id", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    const body = (await c.req.json().catch(() => ({}))) as Body;
+    const product = await updateProduct(c.req.param("id"), productInput(workspaceId, body));
+    await audit(user.id, "product.updated", "product", product.id, `Updated product ${product.name}`);
+    return c.json({ record: product });
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
+commercial.delete("/products/:id", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    await deleteProduct(c.req.param("id"), workspaceId);
+    await audit(user.id, "product.deleted", "product", c.req.param("id"), "Deleted a product");
+    return c.json({ ok: true });
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
 commercial.get("/quotes", async (c) => {
   try {
     await requireWorkspace(c);
     const rows = await prisma.quote.findMany({
-      include: { lines: { orderBy: { sortOrder: "asc" } } },
+      include: quoteCustomerInclude,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 500,
     });
@@ -168,7 +277,7 @@ commercial.get("/quotes/:id", async (c) => {
     await requireWorkspace(c);
     const record = await prisma.quote.findFirst({
       where: { id: c.req.param("id") },
-      include: { lines: { orderBy: { sortOrder: "asc" } } },
+      include: quoteCustomerInclude,
     });
     if (!record) return jsonError(c, 404, "That quote could not be found.");
     return c.json({ record });
@@ -194,6 +303,166 @@ commercial.patch("/quotes/:id", async (c) => {
   }
 });
 
+commercial.post("/quotes/:id/submit-approval", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    const record = await submitQuoteApproval(c.req.param("id"), workspaceId);
+    await audit(user.id, "quote.approval_requested", "quote", record.id, `Requested approval for quote ${record.number}`);
+    return c.json({ record });
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
+commercial.post("/quotes/:id/approval", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    requireApprover(user.role);
+    const body = (await c.req.json().catch(() => ({}))) as Body;
+    const decision = enumValue(body.decision, ["approve", "reject"] as const, "Decision");
+    const record = await decideQuoteApproval({ quoteId: c.req.param("id"), workspaceId, decision, userId: user.id });
+    await audit(
+      user.id,
+      decision === "approve" ? "quote.approved" : "quote.rejected",
+      "quote",
+      record.id,
+      `${decision === "approve" ? "Approved" : "Rejected"} quote ${record.number}`,
+    );
+    return c.json({ record });
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
+commercial.post("/quotes/:id/send", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    const record = await sendQuote(c.req.param("id"), workspaceId);
+    await audit(user.id, "quote.sent", "quote", record.id, `Sent quote ${record.number} to its portal`);
+    return c.json({ record });
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
+commercial.post("/quotes/:id/convert", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    const quote = await prisma.quote.findFirst({
+      where: { id: c.req.param("id"), workspaceId },
+      select: { id: true, number: true },
+    });
+    if (!quote) return jsonError(c, 404, "That quote could not be found.");
+    const body = (await c.req.json().catch(() => ({}))) as Body;
+    const number =
+      body.number === undefined || body.number === ""
+        ? `INV-${quote.number}`
+        : requiredString(body.number, "Invoice number", 80);
+    const created = await convertQuoteToInvoice({
+      quoteId: quote.id,
+      workspaceId,
+      number,
+      dueAt: optionalDate(body.dueAt, "Due at"),
+    });
+    await audit(
+      user.id,
+      "quote.invoiced",
+      "invoice",
+      created.id,
+      `Converted quote ${quote.number} to invoice ${created.number}`,
+    );
+    const record = await prisma.invoice.findUnique({ where: { id: created.id }, include: invoiceCustomerInclude });
+    return c.json({ record }, 201);
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
+commercial.get("/quotes/:id/pdf", async (c) => {
+  try {
+    const { workspaceId } = await requireWorkspace(c);
+    const quote = await prisma.quote.findFirst({
+      where: { id: c.req.param("id"), workspaceId },
+      include: quotePdfInclude,
+    });
+    if (!quote) return jsonError(c, 404, "That quote could not be found.");
+    return sendPdf(c, renderQuotePdf(quote), pdfFilename("quote", quote.number));
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercial.get("/invoices/:id/payments", async (c) => {
+  try {
+    const { workspaceId } = await requireWorkspace(c);
+    const invoice = await prisma.invoice.findFirst({
+      where: { id: c.req.param("id"), workspaceId },
+      select: { id: true },
+    });
+    if (!invoice) return jsonError(c, 404, "That invoice could not be found.");
+    const rows = await prismaUnscoped.payment.findMany({
+      where: { invoiceId: invoice.id, workspaceId },
+      orderBy: [{ receivedAt: "desc" }, { createdAt: "desc" }],
+      select: {
+        id: true,
+        amountMinor: true,
+        currency: true,
+        currencyDecimals: true,
+        method: true,
+        reference: true,
+        notes: true,
+        receivedAt: true,
+        createdAt: true,
+      },
+    });
+    return c.json({ rows });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercial.post("/invoices/:id/payments", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    const body = (await c.req.json().catch(() => ({}))) as Body;
+    const result = await recordInvoicePayment({
+      workspaceId,
+      invoiceId: c.req.param("id"),
+      amountMinor: intValue(body.amountMinor, "Payment amount", 1, Number.MAX_SAFE_INTEGER),
+      method: enumValue(body.method ?? "bank_transfer", PAYMENT_METHODS, "Payment method"),
+      reference: optionalString(body.reference, "Reference", 200),
+      notes: optionalString(body.notes, "Notes", 1000),
+      receivedAt: body.receivedAt === undefined ? undefined : dateValue(body.receivedAt, "Received at"),
+      createdById: user.id,
+    });
+    await audit(
+      user.id,
+      "invoice.payment_recorded",
+      "invoice",
+      result.invoice.id,
+      `Recorded a payment on invoice ${result.invoice.number}`,
+      { paymentId: result.payment.id, amountMinor: result.payment.amountMinor },
+    );
+    return c.json({ payment: result.payment, record: result.invoice }, 201);
+  } catch (error) {
+    return commercialError(c, error);
+  }
+});
+
+commercial.get("/invoices/:id/pdf", async (c) => {
+  try {
+    const { workspaceId } = await requireWorkspace(c);
+    const invoice = await prisma.invoice.findFirst({
+      where: { id: c.req.param("id"), workspaceId },
+      include: invoicePdfInclude,
+    });
+    if (!invoice) return jsonError(c, 404, "That invoice could not be found.");
+    return sendPdf(c, renderInvoicePdf(invoice), pdfFilename("invoice", invoice.number));
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 commercial.delete("/quotes/:id", async (c) => {
   try {
     const { user } = await requireWorkspace(c);
@@ -214,7 +483,7 @@ commercial.get("/invoices", async (c) => {
   try {
     await requireWorkspace(c);
     const rows = await prisma.invoice.findMany({
-      include: { lines: { orderBy: { sortOrder: "asc" } } },
+      include: invoiceCustomerInclude,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 500,
     });
@@ -248,6 +517,7 @@ commercial.post("/invoices", async (c) => {
         body.amountPaidMinor === undefined
           ? 0
           : intValue(body.amountPaidMinor, "Amount paid", 0, Number.MAX_SAFE_INTEGER),
+      publicToken: newPortalToken(),
       lines: linesValue(body.lines),
     });
     await audit(user.id, "invoice.created", "invoice", created.id, `Created invoice ${created.number}`);
@@ -262,7 +532,7 @@ commercial.get("/invoices/:id", async (c) => {
     await requireWorkspace(c);
     const record = await prisma.invoice.findFirst({
       where: { id: c.req.param("id") },
-      include: { lines: { orderBy: { sortOrder: "asc" } } },
+      include: invoiceCustomerInclude,
     });
     if (!record) return jsonError(c, 404, "That invoice could not be found.");
     return c.json({ record });

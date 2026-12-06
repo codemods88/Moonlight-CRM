@@ -68,6 +68,7 @@ export type CreateInvoiceInput = {
   workspaceId: string;
   dealId?: string | null;
   quoteId?: string | null;
+  publicToken?: string | null;
   number: string;
   currency: string;
   currencyDecimals?: number;
@@ -193,6 +194,19 @@ export async function updateQuoteDocument(quoteId: string, input: UpdateQuoteInp
   if (input.dealId !== undefined) {
     data.deal = input.dealId ? { connect: { id: input.dealId } } : { disconnect: true };
   }
+  // Any change to priced lines or the currency invalidates an earlier approval
+  // and returns a sent quote to draft, so its existing portal link cannot be
+  // accepted against content that was never approved.
+  if (replacingLines || currency !== existing.currency || calculated.currencyDecimals !== existing.currencyDecimals) {
+    data.approvalStatus = "not_required";
+    data.approvedById = null;
+    data.approvedAt = null;
+    if (existing.status === "sent") {
+      data.status = "draft";
+      data.sentAt = null;
+      data.publicToken = null;
+    }
+  }
   if (replacingLines) data.lines = { deleteMany: {}, create: calculated.lines.create };
   return prisma.quote.update({
     where: { id: existing.id },
@@ -301,6 +315,7 @@ export async function createInvoiceDocument(input: CreateInvoiceInput) {
       workspaceId: input.workspaceId,
       dealId: input.dealId ?? null,
       quoteId: input.quoteId ?? null,
+      publicToken: input.publicToken ?? null,
       number: input.number.trim(),
       notes: input.notes ?? null,
       dueAt: input.dueAt ?? null,

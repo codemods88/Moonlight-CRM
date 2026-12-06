@@ -35,6 +35,8 @@ const ReportsPage = lazyWithRetry(() => import("./pages/ReportsPage"));
 const SettingsPage = lazyWithRetry(() => import("./pages/SettingsPage"));
 const ImportsPage = lazyWithRetry(() => import("./pages/imports/ImportsPage"));
 const ImportNewPage = lazyWithRetry(() => import("./pages/imports/ImportNewPage"));
+const RevenuePage = lazyWithRetry(() => import("./pages/revenue/RevenuePage"));
+const PortalPage = lazyWithRetry(() => import("./pages/portal/PortalPage"));
 
 function Splash() {
   return (
@@ -108,6 +110,14 @@ export default function App() {
                 </Suspense>
               }
             />
+            <Route
+              path="/portal/:kind/:token"
+              element={
+                <Suspense fallback={<Splash />}>
+                  <PortalPage />
+                </Suspense>
+              }
+            />
             <Route element={<ProtectedLayout />}>
               <Route index element={<Navigate to="/contacts" replace />} />
               <Route path="/copilot" element={<AiCopilotPage />} />
@@ -127,6 +137,7 @@ export default function App() {
               <Route path="/templates" element={<TemplatesPage />} />
               <Route path="/templates/:id" element={<TemplatePage />} />
               <Route path="/reports" element={<ReportsPage />} />
+              <Route path="/revenue" element={<RevenuePage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/import" element={<ImportsPage />} />

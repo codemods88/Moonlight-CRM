@@ -3,6 +3,7 @@ import { prismaUnscoped } from "../src/lib/prisma";
 import { consumeRateLimit, resetRateLimits } from "../src/lib/rateLimit";
 import { toCsv } from "../src/lib/csv";
 import { toCsv as toListCsv } from "../src/lib/list";
+import { requestLogPath } from "../src/lib/requestLog";
 import { getTestServer, login, ORIGIN, request } from "./helpers";
 
 const previousCap = process.env.SESSION_MAX_ACTIVE;
@@ -55,6 +56,21 @@ describe("CSV formula protection", () => {
     );
     expect(toCsv([{ key: "amount", label: "Amount" }], [{ amount: -5 }])).toContain("\n-5\r\n");
     expect(toListCsv(["Name"], [["+cmd"]])).toContain("'+cmd");
+  });
+});
+
+describe("request log secret redaction", () => {
+  it("removes portal and calendar bearer tokens from logged paths", () => {
+    expect(requestLogPath("/api/portal/quotes/secret-token")).toBe("/api/portal/quotes/[redacted]");
+    expect(requestLogPath("/api/portal/invoices/secret-token/pdf")).toBe(
+      "/api/portal/invoices/[redacted]/pdf",
+    );
+    expect(requestLogPath("/api/calendar/feed/secret-token.ics")).toBe(
+      "/api/calendar/feed/[redacted]",
+    );
+    expect(requestLogPath("/portal/quote/secret-token")).toBe("/portal/quote/[redacted]");
+    expect(requestLogPath("/portal/invoice/secret-token")).toBe("/portal/invoice/[redacted]");
+    expect(requestLogPath("/api/portal/quotes")).toBe("/api/portal/quotes");
   });
 });
 

@@ -44,6 +44,20 @@ describe("commercial document routes", () => {
 
     const owner = await login("dana.whitfield@brightwavesolar.example");
     const foreign = await signupWorkspace("Foreign Quote Owner", foreignOwner, `Foreign Quotes ${run}`);
+    const foreignWorkspace = await prismaUnscoped.workspace.findFirstOrThrow({
+      where: { users: { some: { id: foreign.userId } } },
+    });
+    await prismaUnscoped.workspacePlan.upsert({
+      where: { workspaceId: foreignWorkspace.id },
+      create: {
+        workspaceId: foreignWorkspace.id,
+        planId: "growth",
+        status: "active",
+        source: "manual",
+        notes: "Commercial route isolation test",
+      },
+      update: { planId: "growth", status: "active" },
+    });
     const workspace = await prismaUnscoped.workspace.findFirstOrThrow({
       where: { users: { some: { id: owner.userId } } },
     });
