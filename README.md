@@ -146,6 +146,36 @@ Open **Settings → API access** to create a service account and issue a key. Th
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`; defaults to `info` in production and `debug` elsewhere |
 | `METRICS_TOKEN` | Optional bearer token for `/api/metrics`; without it a Super Admin session is required |
 
+## Desktop app
+
+The desktop build contains the complete CRM frontend and the Bun/Hono server as
+a local sidecar, with SQLite in the operating system's application-data
+directory. It opens and works without a network connection and does not require
+Bun, Node, PostgreSQL or a browser extension on the user's machine.
+
+```bash
+bun install
+bun run desktop:prepare   # build the SPA, compiled sidecar and empty template DB
+bun run desktop:dev       # run the Electron shell against those resources
+bun run desktop:build     # produce Linux AppImage and DEB packages in release/
+bun run desktop:smoke     # health, SPA and graceful-shutdown check on the package
+```
+
+The Linux artifacts are written to `release/`. Windows NSIS and macOS DMG/ZIP
+targets are configured in `electron-builder.yml` and must be built and signed on
+their native runners. See [desktop/README.md](desktop/README.md) for local data
+paths and packaging details.
+
+A desktop can optionally link to a Moonlight cloud workspace under **Settings →
+Desktop sync** using a cloud workspace API key. The local server encrypts the key
+at rest, streams the cloud change journal with polling as a fallback, and keeps
+working through network outages with a local outbox. Credentials, sessions,
+mailbox passwords, API keys and raw attachments are never copied between
+instances. The loopback API is gated by a per-launch token, and the sidecar
+receives its secrets over stdin rather than through its environment. The sync
+protocol and security model are documented in
+[docs/desktop-and-sync.md](docs/desktop-and-sync.md).
+
 ## Commands
 
 ```bash
@@ -159,6 +189,9 @@ bun run test:postgres  # backend integration tests on throwaway PostgreSQL datab
 bun run test:e2e       # Playwright browser suite
 bun run build          # build the frontend into dist/
 bun run start          # production API/static server
+bun run desktop:prepare # build desktop SPA, sidecar and database template
+bun run desktop:build   # package Linux AppImage and DEB desktop installers
+bun run desktop:smoke   # smoke-test the packaged desktop resources
 bun run db:generate    # regenerate the SQLite Prisma client
 bun run db:deploy      # apply SQLite migrations; upgrades pre-rewrite databases and writes a backup
 bun run db:validate    # validate both schemas and check PostgreSQL schema sync

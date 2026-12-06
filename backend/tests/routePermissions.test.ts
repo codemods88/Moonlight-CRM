@@ -70,6 +70,11 @@ const CASES: Array<[method: string, path: string, permission: ReturnType<typeof 
   ["POST", "/api/attachment-quarantine/outbox/abc/reject", "mailboxes.reply"],
   ["GET", "/api/attachments/message/abc", "mailboxes.read"],
 
+  // Desktop sync pulls records and pushes workspace rows.
+  ["GET", "/api/sync/status", "records.read"],
+  ["GET", "/api/sync/changes", "records.read"],
+  ["POST", "/api/sync/push", "records.write"],
+
   // Notification stream
   ["GET", "/api/events", "records.read"],
 

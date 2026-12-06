@@ -1538,6 +1538,69 @@ model MailboxAttachment {
   @@index([workspaceId])
 }
 
+// ───────────────────────────── Desktop sync ─────────────────────────────
+
+/// Per-workspace monotonic clock for the sync journal. A trigger advances this
+/// row in the same transaction as the business write, so journal sequence order
+/// is commit order.
+model SyncState {
+  workspaceId String   @id
+  lastSeq     Int      @default(0)
+  updatedAt   DateTime @default(now()) @updatedAt
+}
+
+/// Append-only journal of business changes. Payloads are JSON text so SQLite
+/// and PostgreSQL share one schema and clients can apply them without Prisma.
+model SyncChange {
+  id          String   @id @default(cuid())
+  workspaceId String
+  seq         Int
+  entityType  String
+  entityId    String
+  operation   String
+  payload     String?
+  actorId     String?
+  clientId    String?
+  clientOpId  String?
+  createdAt   DateTime @default(now())
+
+  @@unique([workspaceId, seq])
+  @@index([workspaceId, seq])
+  @@index([workspaceId, entityType, entityId])
+}
+
+/// Idempotency receipt for a desktop push operation. The receipt is committed
+/// in the same transaction as the row it describes, so a retry can return the
+/// original result without applying the change twice.
+model SyncReceipt {
+  workspaceId String
+  clientId    String
+  opId        String
+  seq         Int?
+  status      String
+  result      String
+  createdAt   DateTime @default(now())
+
+  @@id([workspaceId, clientId, opId])
+  @@index([workspaceId, createdAt])
+}
+
+/// Last cursor seen by a linked desktop. Used for observability and safe
+/// journal retention once compaction is enabled.
+model SyncClient {
+  workspaceId String
+  clientId    String
+  userId      String
+  lastSeenSeq Int      @default(0)
+  lastSeenAt  DateTime?
+  platform    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@id([workspaceId, clientId])
+  @@index([workspaceId, lastSeenSeq])
+}
+
 model EmailOutbox {
   id             String    @id @default(cuid())
   workspaceId    String

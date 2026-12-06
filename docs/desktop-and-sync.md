@@ -1,0 +1,153 @@
+# Moonlight Desktop and Live Sync
+
+## Goal
+
+Ship Moonlight CRM as a downloadable desktop application that runs the complete
+existing web application against a local SQLite database, works with no network,
+and can link to a Moonlight cloud workspace for near-real-time two-way sync.
+
+## Architecture
+
+```
+Electron main process
+  - single-instance lock
+  - OS-encrypted local secrets
+  - spawns the bundled Bun sidecar on a loopback port
+  - hardened BrowserWindow (sandbox, context isolation, no Node in renderer)
+  - blocks unexpected navigation and window creation
+        |
+        v
+Bun + Hono sidecar (127.0.0.1 only)
+  - the same API used by the web application
+  - local SQLite in the OS application-data directory
+  - serves the built React application
+  - local change journal and sync worker
+        |
+        | HTTPS + workspace API key
+        v
+Moonlight cloud instance
+  - server-authoritative workspace journal
+  - authenticated snapshot, pull and push endpoints
+  - SSE change notifications
+```
+
+The desktop application does not embed a second implementation of the CRM. It
+runs the same server code and frontend build as the hosted application, so all
+screens and permissions remain available offline.
+
+## Why Electron
+
+- The target machine needs no separate Bun, Node, WebView2 or WebKit runtime.
+- The existing Bun/Hono server can run as a packaged sidecar without rewriting
+  the backend for Node.
+- Electron's security model, code-signing story and updater support are mature.
+- Fully offline Windows installers for WebView-based shells lose most of their
+  size advantage once an offline webview and runtime are included.
+
+Tauri remains a future option if installer size becomes the dominant constraint,
+but would require an additional Rust toolchain and a second security review.
+
+## Sync model
+
+The cloud workspace is authoritative. Every accepted mutation receives a
+per-workspace monotonically increasing sequence number inside the same database
+transaction as the change. Clients pull changes by sequence, never by timestamp.
+
+Desktop has two local tables:
+
+- `SyncChange` records local business mutations that still need to be pushed.
+- `SyncState` stores the last fully applied cloud sequence and link metadata.
+
+### Protocol
+
+1. **Bootstrap** - the desktop downloads a consistent workspace snapshot and
+   records its watermark sequence.
+2. **Pull** - `/api/sync/changes?since=<seq>` returns ordered changes. The local
+   app applies a complete batch and advances the cursor in one transaction.
+3. **Push** - `/api/sync/push` accepts ordered operations with client-generated
+   operation IDs. The server records receipts so a retry is idempotent.
+4. **Live** - the desktop keeps an SSE connection to `/api/sync/stream`. An SSE
+   event only wakes the puller; the journal remains the source of truth.
+5. **Offline** - local writes enter the desktop journal. When connectivity
+   returns, pending operations are pushed before pulling new cloud changes.
+
+### Conflict policy
+
+- Server sequence order wins when two devices change the same field.
+- Deletes are tombstones and win over stale updates.
+- Append-only records (activities, notes, comments) use client-generated IDs so
+  two offline authors cannot overwrite each other.
+- A client whose cursor is older than journal retention receives a `resync`
+  response and bootstraps again.
+
+### Scope
+
+The synced workspace data is the CRM business data. The following stay local to
+their environment and are never copied through the sync API:
+
+- sessions, password hashes, MFA secrets and API keys
+- mailbox credentials, OAuth tokens and SMTP settings
+- workspace encryption keys and billing secrets
+- raw attachment bytes (metadata can sync; bytes use signed object access)
+- server logs and private operational settings
+
+Desktop users still get the full application offline. Linking adds live sharing
+of the workspace records; it does not export a cloud instance's credentials to a
+laptop.
+
+## Linking and security
+
+- A desktop link uses a workspace API key created in the cloud instance, scoped
+  to the permissions the desktop operator already has.
+- The key is stored encrypted with the OS credential store (Electron
+  `safeStorage`) and is never exposed to renderer JavaScript.
+- Cloud URLs must be HTTPS. Plain HTTP is accepted only for loopback development.
+- The local server binds to `127.0.0.1` and rejects non-loopback Host/Origin
+  requests. The desktop uses an ephemeral port.
+- Every local API route except the health probe requires a random per-launch
+  token, set as an HttpOnly `SameSite=Strict` cookie by the Electron main
+  process. Another local process cannot use the loopback API without it.
+- The auth secret and launch token are sent to the sidecar over stdin, not in
+  argv or the child process environment.
+- The renderer has no Node integration, no raw IPC bridge, a restrictive CSP,
+  no webview tag, and no permission grants.
+- IPC handlers validate the sender origin and expose only named operations.
+- Sync requests always take `workspaceId` from the authenticated token, never
+  from the request body. Every row is checked against the caller's workspace.
+- Disconnecting deletes the encrypted token and stops the worker. Revoking the
+  API key on the cloud immediately stops further sync.
+
+## Packaging and offline delivery
+
+- `electron-builder` produces Linux AppImage and DEB artifacts on this host.
+  The AppImage uses the current runtime toolset so its launcher does not inject
+  `--no-sandbox`.
+- The same configuration defines Windows NSIS and macOS DMG/ZIP targets; those
+  must be built and signed on their native runners.
+- The offline package contains the frontend build, the Bun sidecar and the
+  Prisma engine. No CDN, remote font, analytics or update check is required at
+  startup.
+- Auto-update is optional. A fully air-gapped installation can ignore it and
+  install a newer signed package manually.
+- Signing/notarization credentials are deployment-owned secrets, never committed.
+
+## Delivery phases
+
+1. Desktop shell, local database, offline build and installer.
+2. Journal, bootstrap, pull/push API and tests.
+3. Desktop sync worker, SSE wake-up, reconnect and conflict handling.
+4. Cloud-link settings UI and live status.
+5. End-to-end offline/link/reconnect verification and packaged smoke test.
+6. Documentation, CI packaging matrix and release artifacts.
+
+## Verification
+
+- Typecheck, lint and production web build.
+- Backend tests for sequence allocation, idempotent replay, tenant isolation,
+  tombstones, retention/resync and API-key authorization.
+- Desktop tests for sidecar startup/shutdown, single-instance behavior,
+  encrypted link storage and offline operation.
+- Playwright: create local data offline, link, verify cloud data, edit on both
+  sides, reconnect and confirm no duplicates or lost records.
+- Packaged smoke: launch the AppImage with no Bun installation and verify the
+  app reaches its login screen and local health endpoint.

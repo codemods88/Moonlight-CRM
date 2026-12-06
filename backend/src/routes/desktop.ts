@@ -1,0 +1,75 @@
+import { Hono } from "hono";
+import { handleRouteError, jsonError, requireAdmin, type AppEnv } from "../lib/http";
+import {
+  clearDesktopLink,
+  desktopMode,
+  desktopStatus,
+  linkDesktop,
+  syncDesktopNow,
+} from "../services/desktopBridge";
+
+const desktop = new Hono<AppEnv>();
+
+desktop.use("/desktop/*", async (c, next) => {
+  if (!desktopMode()) return jsonError(c, 404, "Not found");
+  await next();
+});
+
+desktop.get("/desktop/sync/status", async (c) => {
+  try {
+    const session = await requireAdmin(c);
+    c.header("Cache-Control", "no-store");
+    return c.json(await desktopStatus(session.workspaceId));
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+desktop.post("/desktop/sync/link", async (c) => {
+  try {
+    const session = await requireAdmin(c);
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return jsonError(c, 400, "The link request must be valid JSON.");
+    }
+    if (!body || typeof body !== "object") return jsonError(c, 400, "The link request is invalid.");
+    const input = body as Record<string, unknown>;
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      await linkDesktop({
+        workspaceId: session.workspaceId,
+        userId: session.user.id,
+        cloudUrl: input.cloudUrl,
+        token: input.token,
+      }),
+    );
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+desktop.post("/desktop/sync/now", async (c) => {
+  try {
+    const session = await requireAdmin(c);
+    await syncDesktopNow(session.workspaceId);
+    c.header("Cache-Control", "no-store");
+    return c.json(await desktopStatus(session.workspaceId));
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+desktop.delete("/desktop/sync/link", async (c) => {
+  try {
+    const session = await requireAdmin(c);
+    await clearDesktopLink(session.workspaceId);
+    c.header("Cache-Control", "no-store");
+    return c.json(await desktopStatus(session.workspaceId));
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+export default desktop;

@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   Zap,
   Mail,
+  MonitorSmartphone,
   Trash2,
   Users,
 } from "lucide-react";
@@ -51,6 +52,7 @@ import { SecuritySection } from "../components/settings/SecuritySection";
 import { WorkspacePlanSection } from "../components/settings/WorkspacePlanSection";
 import { BillingSection } from "../components/settings/BillingSection";
 import { AutomationSection } from "../components/settings/AutomationSection";
+import { CloudLinkPanel, isDesktopRuntime } from "../components/desktop/CloudLinkPanel";
 
 type SettingsUser = {
   id: string;
@@ -134,6 +136,9 @@ const SECTIONS = [
   { key: "mailboxes", label: "Mailboxes", icon: <Mail size={15} strokeWidth={1.75} /> },
   { key: "backups", label: "Database backups", icon: <DatabaseBackup size={15} strokeWidth={1.75} /> },
   { key: "trash", label: "Trash", icon: <Trash2 size={15} strokeWidth={1.75} /> },
+  ...(isDesktopRuntime()
+    ? [{ key: "desktop", label: "Desktop sync", icon: <MonitorSmartphone size={15} strokeWidth={1.75} /> }]
+    : []),
 ];
 
 function roleLabel(role: string) {
@@ -855,6 +860,7 @@ export default function SettingsPage() {
           {section === "trash" ? <TrashSection isAdmin={isAdmin} /> : null}
 
           {section === "security" ? <SecuritySection /> : null}
+          {section === "desktop" && isDesktopRuntime() ? <CloudLinkPanel canManage={Boolean(isAdmin)} /> : null}
           {section === "api" && data.canManageApiKeys ? <ApiAccessSection /> : null}
           {section === "automation" && data.canManageSettings ? <AutomationSection /> : null}
 

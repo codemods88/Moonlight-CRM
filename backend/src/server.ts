@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { getCookie } from "hono/cookie";
+import { timingSafeEqual } from "node:crypto";
 import { prisma, prismaUnscoped } from "./lib/prisma";
 import { handleRouteError, jsonError } from "./lib/http";
 import { handleAuthRequest } from "./lib/authHandler";
@@ -10,6 +12,7 @@ import { startBackupScheduler } from "./services/instanceBackups";
 import { startAuditAnchorScheduler } from "./services/auditAnchors";
 import { startAutomationScheduler } from "./services/automationRuntime";
 import { startRealtimeFanout } from "./lib/events";
+import { startDesktopBridgeWorker } from "./services/desktopBridge";
 import { activeSchemaPath } from "./lib/database";
 import { logger } from "./lib/logger";
 import { rateLimit } from "./lib/rateLimit";
@@ -85,6 +88,22 @@ export async function startServer() {
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
       );
     }
+  });
+
+  // The desktop sidecar is a loopback HTTP server, so another local process
+  // could otherwise race the user to the open first-workspace bootstrap. The
+  // Electron main process sets this per-launch HttpOnly cookie before loading
+  // the app; only the health probe is exempt.
+  app.use("/api/*", async (c, next) => {
+    const expectedToken = process.env.DESKTOP_ACCESS_TOKEN;
+    if (expectedToken && c.req.path !== "/api/health") {
+      const supplied = Buffer.from(getCookie(c, "moonlight_desktop") ?? "");
+      const expected = Buffer.from(expectedToken);
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+        return jsonError(c, 401, "This API is available only inside the desktop application.", "UNAUTHORIZED");
+      }
+    }
+    await next();
   });
 
   app.use("*", async (c, next) => {
@@ -240,9 +259,10 @@ export async function startServer() {
   app.onError((error, c) => handleRouteError(c, error));
 
   const port = Number(process.env.API_PORT ?? 8787);
+  const hostname = process.env.API_HOST ?? "0.0.0.0";
   const server = Bun.serve({
     port,
-    hostname: "0.0.0.0",
+    hostname,
     fetch: app.fetch,
     maxRequestBodySize: 32 * 1024 * 1024,
   });
@@ -253,6 +273,7 @@ export async function startServer() {
   startAuditAnchorScheduler();
   startAutomationScheduler();
   startRealtimeFanout();
-  console.log(`[api] Moonlight CRM API listening on http://0.0.0.0:${port}`);
+  startDesktopBridgeWorker();
+  console.log(`[api] Moonlight CRM API listening on http://${hostname}:${server.port}`);
   return server;
 }

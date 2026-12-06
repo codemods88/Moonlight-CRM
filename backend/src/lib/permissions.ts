@@ -163,6 +163,7 @@ export function requiredPermission(
   if (normalized.startsWith("/custom-fields") || normalized.startsWith("/customFields")) {
     return read ? "records.read" : "settings.manage";
   }
+  if (normalized.startsWith("/sync")) return read ? "records.read" : "records.write";
   if (normalized.startsWith("/records")) return read ? "records.read" : "records.share";
   if (normalized.startsWith("/trash")) return remove ? "records.delete" : read ? "records.read" : "records.write";
   if (

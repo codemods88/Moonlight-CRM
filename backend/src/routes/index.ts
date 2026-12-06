@@ -37,6 +37,8 @@ import events from "./events";
 import unsubscribe from "./unsubscribe";
 import portal from "./portal";
 import billing from "./billing";
+import sync from "./sync";
+import desktop from "./desktop";
 import { getSessionUser, HttpError, toSafeUser, type AppEnv } from "../lib/http";
 import { authenticateApiKey } from "../lib/apiKeys";
 import {
@@ -357,6 +359,8 @@ api.route("/", attachments);
 api.route("/", unsubscribe);
 api.route("/", portal);
 api.route("/", billing);
+api.route("/", sync);
+api.route("/", desktop);
 api.route("/", events);
 api.route("/", views);
 api.route("/", contacts);

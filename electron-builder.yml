@@ -1,0 +1,56 @@
+appId: com.moonlight.crm.desktop
+productName: Moonlight CRM
+copyright: Copyright © 2026 Moonlight CRM
+
+directories:
+  output: release
+  buildResources: desktop/build-resources
+
+files:
+  - desktop/**
+  - package.json
+  - "!node_modules/**"
+  - "!**/*.map"
+
+asar: true
+npmRebuild: false
+compression: normal
+
+toolsets:
+  # The legacy AppImage toolset injects --no-sandbox into the desktop entry.
+  # Runtime 20251108 keeps Chromium's sandbox enabled.
+  appimage: 1.0.3
+
+extraResources:
+  - from: dist
+    to: web
+  - from: build/desktop/sidecar
+    to: sidecar
+  - from: build/desktop/template
+    to: template
+
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Office
+  executableName: moonlight-crm
+  icon: icon.png
+  syncDesktopName: true
+  synopsis: Offline-capable Moonlight CRM desktop
+  description: Moonlight CRM desktop with a local SQLite workspace and optional cloud linking.
+  artifactName: moonlight-crm-${version}-${arch}.${ext}
+
+win:
+  target:
+    - nsis
+  icon: icon.png
+  artifactName: moonlight-crm-${version}-${arch}.${ext}
+
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.business
+  icon: icon.png
+  artifactName: moonlight-crm-${version}-${arch}.${ext}
