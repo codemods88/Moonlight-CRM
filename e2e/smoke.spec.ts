@@ -47,6 +47,9 @@ test("public signup creates an isolated workspace and the owner sees the audit e
   await passwords.nth(0).fill("e2e-password-123");
   await passwords.nth(1).fill("e2e-password-123");
   await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page).toHaveURL(/\/onboarding(?:\?|$)/);
+  await expect(page.getByLabel("Company or workspace name")).toHaveValue("E2E Workspace");
+  await page.getByRole("button", { name: "Create workspace" }).click();
   await expect(page).toHaveURL(/\/contacts$/);
 
   const me = await page.evaluate(async () => (await (await fetch("/api/me")).json()) as { user: { role: string; workspace: { name: string } | null } });

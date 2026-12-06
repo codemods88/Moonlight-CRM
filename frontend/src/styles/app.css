@@ -291,9 +291,19 @@ ul, ol { margin: 0; padding-left: 20px; }
 }
 .data-table th.sortable { cursor: pointer; user-select: none; }
 .data-table th.sortable:hover { color: var(--heading); background: #eef3f7; }
+.data-table th.sortable-button { padding: 0; cursor: default; }
+.table-sort-button {
+  display: flex; align-items: center; gap: 4px; width: 100%; height: 38px;
+  padding: 0 12px; border: 0; background: transparent; color: inherit;
+  font: inherit; font-weight: inherit; text-align: left; cursor: pointer;
+}
+.table-sort-button:hover { color: var(--heading); }
+.table-sort-button:focus-visible { outline-offset: -2px; }
 .data-table td { height: 44px; padding: 0 12px; border-bottom: 1px solid #edf1f5; vertical-align: middle; white-space: nowrap; }
 .data-table tbody tr { cursor: pointer; }
 .data-table tbody tr:hover td { background: #f8fbfd; }
+.data-table tbody tr:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+.data-table tbody tr:focus-visible td { background: #eef6fb; }
 .data-table tbody tr.selected td { background: #eef6fb; }
 .data-table .cell-strong { font-weight: 500; color: var(--heading); white-space: nowrap; }
 .data-table .cell-muted { color: var(--muted); }
@@ -301,10 +311,13 @@ ul, ol { margin: 0; padding-left: 20px; }
 .table-sort { display: inline-flex; align-items: center; gap: 4px; }
 .th-check { display: flex; align-items: center; gap: 8px; }
 .table-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; flex-wrap: wrap; }
-.pager { display: flex; align-items: center; gap: 6px; }
+.pager { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .pager button { min-width: 40px; height: 40px; padding: 0 8px; border-radius: 3px; border: 1px solid var(--input-border); background: #fff; cursor: pointer; }
 .pager button.active { background: var(--navy); color: #fff; border-color: var(--navy); }
 .pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+.page-position { color: var(--heading); font-weight: 500; white-space: nowrap; }
+.page-jump { display: flex; align-items: center; gap: 6px; margin: 0; }
+.page-jump .input { width: 64px; height: 30px; padding: 0 6px; font-size: 12px; }
 .empty-cell { text-align: center; color: var(--muted); padding: 40px !important; cursor: default; }
 
 /* badges */
@@ -599,6 +612,7 @@ ul, ol { margin: 0; padding-left: 20px; }
 .login-switch { text-align: center; font-size: 13px; color: var(--muted); margin-top: 16px; }
 .login-switch a { font-weight: 500; }
 .login-footer { text-align: center; font-size: 12px; color: var(--muted); margin-top: 24px; }
+.login-footer a { text-decoration: underline; }
 .inline-note { background: #fff8e6; border: 1px solid #f5dfa8; color: #7a5a10; padding: 8px 10px; border-radius: 3px; font-size: 12px; }
 
 /* mobile bottom nav */

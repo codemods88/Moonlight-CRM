@@ -13,7 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronLeft, ChevronRight, Loader2, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Loader2, Search, X } from "lucide-react";
 import { initials } from "../lib/format";
 import { useClickOutside } from "../lib/hooks";
 
@@ -620,24 +620,41 @@ export function Pagination({
   total,
   onPage,
   onPageSize,
+  showJump = false,
 }: {
   page: number;
   pageSize: number;
   total: number;
   onPage: (page: number) => void;
   onPageSize?: (size: number) => void;
+  showJump?: boolean;
 }) {
+  const jumpId = useId();
+  const jumpRef = useRef<HTMLInputElement>(null);
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
   const end = Math.min(total, page * pageSize);
   const visible: number[] = [];
   for (let index = Math.max(1, page - 2); index <= Math.min(pages, page + 2); index += 1) visible.push(index);
+
+  const jumpToPage = () => {
+    const input = jumpRef.current;
+    if (!input || input.value.trim() === "") return;
+    const value = Math.trunc(Number(input.value));
+    if (Number.isFinite(value)) {
+      const target = Math.min(pages, Math.max(1, value));
+      if (target !== page) onPage(target);
+    }
+    input.value = "";
+  };
+
   return (
     <div className="table-footer">
       <div className="inline small muted">
         <span>
           {start}–{end} of {total.toLocaleString("en-US")}
         </span>
+        {showJump ? <span className="page-position" aria-live="polite">Page {page} of {pages}</span> : null}
         {onPageSize ? (
           <>
             <span style={{ margin: "0 4px" }}>·</span>
@@ -655,19 +672,62 @@ export function Pagination({
           </>
         ) : null}
       </div>
-      <div className="pager">
-        <button type="button" onClick={() => onPage(page - 1)} disabled={page <= 1} aria-label="Previous page">
+      <nav className="pager" aria-label="Pagination">
+        {showJump ? (
+          <button type="button" onClick={() => onPage(1)} disabled={page <= 1} aria-label="First page" title="First page">
+            <ChevronsLeft size={15} />
+          </button>
+        ) : null}
+        <button type="button" onClick={() => onPage(page - 1)} disabled={page <= 1} aria-label="Previous page" title="Previous page">
           <ChevronLeft size={15} />
         </button>
         {visible.map((item) => (
-          <button key={item} type="button" className={item === page ? "active" : ""} onClick={() => onPage(item)}>
+          <button
+            key={item}
+            type="button"
+            className={item === page ? "active" : ""}
+            onClick={() => onPage(item)}
+            aria-label={`Page ${item}`}
+            aria-current={item === page ? "page" : undefined}
+          >
             {item}
           </button>
         ))}
-        <button type="button" onClick={() => onPage(page + 1)} disabled={page >= pages} aria-label="Next page">
+        <button type="button" onClick={() => onPage(page + 1)} disabled={page >= pages} aria-label="Next page" title="Next page">
           <ChevronRight size={15} />
         </button>
-      </div>
+        {showJump ? (
+          <>
+            <button type="button" onClick={() => onPage(pages)} disabled={page >= pages} aria-label="Last page" title="Last page">
+              <ChevronsRight size={15} />
+            </button>
+            <form
+              className="page-jump"
+              onSubmit={(event) => {
+                event.preventDefault();
+                jumpToPage();
+              }}
+            >
+              <label className="tiny muted" htmlFor={jumpId}>
+                Go to
+              </label>
+              <input
+                ref={jumpRef}
+                id={jumpId}
+                className="input"
+                type="number"
+                min={1}
+                max={pages}
+                step={1}
+                inputMode="numeric"
+                placeholder={String(page)}
+                aria-label="Jump to page"
+              />
+              <button type="submit">Go</button>
+            </form>
+          </>
+        ) : null}
+      </nav>
     </div>
   );
 }

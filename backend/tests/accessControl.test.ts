@@ -290,6 +290,70 @@ describe("access control", () => {
     await apiJson(dana, `/api/settings/users/${admin.userId}`, { method: "DELETE" });
   });
 
+  it("limits ticket summary counts to the visible team scope", async () => {
+    const owner = await prismaUnscoped.user.findUniqueOrThrow({
+      where: { id: dana.userId },
+      select: { workspaceId: true },
+    });
+    if (!owner.workspaceId) throw new Error("The seeded owner has no workspace.");
+    const original = await prismaUnscoped.user.findUniqueOrThrow({
+      where: { id: memberId },
+      select: { teamId: true, dataScope: true },
+    });
+    const namePrefix = `Summary team scope ${unique}`;
+    const team = await prismaUnscoped.team.create({
+      data: { workspaceId: owner.workspaceId, name: `Summary team ${unique}` },
+    });
+
+    try {
+      const before = await apiJson<{
+        counts: { all: number; mine: number; open: number; closed: number; highPriority: number };
+      }>(member, "/api/tickets/summary");
+      await prismaUnscoped.ticket.createMany({
+        data: [
+          {
+            workspaceId: owner.workspaceId,
+            name: `${namePrefix} member`,
+            status: "New",
+            priority: "High",
+            ownerId: member.userId,
+            source: "Form",
+            category: "General inquiry",
+          },
+          {
+            workspaceId: owner.workspaceId,
+            name: `${namePrefix} owner`,
+            status: "New",
+            priority: "High",
+            ownerId: dana.userId,
+            source: "Form",
+            category: "General inquiry",
+          },
+        ],
+      });
+      await prismaUnscoped.user.update({
+        where: { id: memberId },
+        data: { teamId: team.id, dataScope: "team" },
+      });
+
+      const summary = await apiJson<{
+        counts: { all: number; mine: number; open: number; closed: number; highPriority: number };
+      }>(member, "/api/tickets/summary");
+      expect(summary.counts.all).toBe(before.counts.all + 1);
+      expect(summary.counts.mine).toBe(before.counts.mine + 1);
+      expect(summary.counts.open).toBe(before.counts.open + 1);
+      expect(summary.counts.closed).toBe(before.counts.closed);
+      expect(summary.counts.highPriority).toBe(before.counts.highPriority + 1);
+    } finally {
+      await prismaUnscoped.ticket.deleteMany({ where: { name: { startsWith: namePrefix } } });
+      await prismaUnscoped.user.update({
+        where: { id: memberId },
+        data: { teamId: original.teamId, dataScope: original.dataScope },
+      });
+      await prismaUnscoped.team.delete({ where: { id: team.id } });
+    }
+  });
+
   it("enables TOTP, challenges the next sign-in and accepts a backup code", async () => {
     const secretSession = await login(DANA);
     const enabled = await rawAuth("/api/auth/two-factor/enable", secretSession.cookie, {

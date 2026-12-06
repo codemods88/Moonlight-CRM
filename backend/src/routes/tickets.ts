@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
-import { handleRouteError, jsonError, requireUser } from "../lib/http";
+import { handleRouteError, jsonError, pagination, requireUser } from "../lib/http";
 import {applyIdFilter, buildFilterClauses, getListContext, simple, type FieldHandler } from "../lib/list";
 import { csvResponse, toCsv } from "../lib/csv";
+import { isPostgres } from "../lib/database";
 
 import { audit, ensureCompany, ensureUser, setTicketCompany, setTicketContact } from "../services/recordWrite";
 import { createActivity, getTimeline } from "../services/activity";
@@ -98,41 +99,95 @@ tickets.get("/tickets", async (c) => {
   }
 });
 
+type TicketSummaryCounts = {
+  all: number;
+  unassigned: number;
+  mine: number;
+  open: number;
+  closed: number;
+  following: number;
+  new: number;
+  waitingOnUs: number;
+  highPriority: number;
+};
+
+async function ticketSummaryCounts(
+  db: Pick<Prisma.TransactionClient, "ticket">,
+  userId: string,
+): Promise<TicketSummaryCounts> {
+  const groups = await db.ticket.groupBy({
+    by: ["status", "priority", "ownerId"],
+    where: { deletedAt: null },
+    _count: { _all: true },
+  });
+  const counts: TicketSummaryCounts = {
+    all: 0,
+    unassigned: 0,
+    mine: 0,
+    open: 0,
+    closed: 0,
+    following: 0,
+    new: 0,
+    waitingOnUs: 0,
+    highPriority: 0,
+  };
+  for (const group of groups) {
+    const count = group._count._all;
+    counts.all += count;
+    if (!group.ownerId) counts.unassigned += count;
+    if (group.ownerId === userId) counts.mine += count;
+    if (group.status === "Closed") {
+      counts.closed += count;
+      continue;
+    }
+    counts.open += count;
+    if (group.ownerId === userId) counts.following += count;
+    if (group.priority === "High") counts.highPriority += count;
+    if (group.status === "New") counts.new += count;
+    if (group.status === "Waiting on us") counts.waitingOnUs += count;
+  }
+  return counts;
+}
+
+function summaryTransactionOptions() {
+  return {
+    isolationLevel: (isPostgres() ? "RepeatableRead" : "Serializable") as Prisma.TransactionIsolationLevel,
+  };
+}
+
 tickets.get("/tickets/summary", async (c) => {
   try {
     const { user } = await requireUser(c);
-    const groups = await prisma.ticket.groupBy({
-      by: ["status", "priority", "ownerId"],
-      where: { deletedAt: null },
-      _count: { _all: true },
-    });
-    const counts = {
-      all: 0,
-      unassigned: 0,
-      mine: 0,
-      open: 0,
-      closed: 0,
-      following: 0,
-      new: 0,
-      waitingOnUs: 0,
-      highPriority: 0,
-    };
-    for (const group of groups) {
-      const count = group._count._all;
-      counts.all += count;
-      if (!group.ownerId) counts.unassigned += count;
-      if (group.ownerId === user.id) counts.mine += count;
-      if (group.status === "Closed") {
-        counts.closed += count;
-        continue;
-      }
-      counts.open += count;
-      if (group.ownerId === user.id) counts.following += count;
-      if (group.priority === "High") counts.highPriority += count;
-      if (group.status === "New") counts.new += count;
-      if (group.status === "Waiting on us") counts.waitingOnUs += count;
+    const includeRows = c.req.query("include") === "rows";
+    if (!includeRows) {
+      return c.json({ counts: await ticketSummaryCounts(prisma, user.id) });
     }
-    return c.json({ counts });
+
+    // The Help Desk summary is always the unfiltered workspace view. Read the
+    // grouped counts and the requested page in one snapshot so the KPI counts,
+    // total, pager and rows cannot describe different moments.
+    const { page, pageSize, skip, take } = pagination(c);
+    const sort = c.req.query("sort") ?? "createDate";
+    const dir = c.req.query("dir") === "asc" ? "asc" : "desc";
+    const snapshot = await prisma.$transaction(
+      async (tx) => {
+        const counts = await ticketSummaryCounts(tx, user.id);
+        const rows = await tx.ticket.findMany({
+          where: { deletedAt: null },
+          include,
+          orderBy: sortClause(sort, dir) as Prisma.TicketOrderByWithRelationInput[],
+          skip,
+          take,
+        });
+        return { counts, rows, total: counts.all, page, pageSize, sort, dir };
+      },
+      summaryTransactionOptions(),
+    );
+    const withAge = snapshot.rows.map((row) => ({
+      ...row,
+      daysInStatus: Math.max(0, Math.floor((Date.now() - row.updatedAt.getTime()) / 86400000)),
+    }));
+    return c.json({ ...snapshot, rows: withAge });
   } catch (error) {
     return handleRouteError(c, error);
   }

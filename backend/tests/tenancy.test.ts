@@ -212,6 +212,23 @@ describe("workspace isolation", () => {
     expect((await request(a, `/api/tickets/${ticket.record.id}`)).status).toBe(404);
     expect((await request(a, `/api/tickets/${ticket.record.id}`, { method: "DELETE" })).status).toBe(404);
 
+    const [aSummary, bSummary] = await Promise.all([
+      apiJson<{ counts: { all: number }; total: number; rows: { id: string }[] }>(
+        a,
+        "/api/tickets/summary?include=rows&page=1&pageSize=25",
+      ),
+      apiJson<{ counts: { all: number }; total: number; rows: { id: string }[] }>(
+        b,
+        "/api/tickets/summary?include=rows&page=1&pageSize=25",
+      ),
+    ]);
+    expect(aSummary.counts.all).toBe(0);
+    expect(aSummary.total).toBe(0);
+    expect(aSummary.rows).toEqual([]);
+    expect(bSummary.counts.all).toBe(1);
+    expect(bSummary.total).toBe(1);
+    expect(bSummary.rows.map((row) => row.id)).toEqual([ticket.record.id]);
+
     const view = await apiJson<{ view: { id: string } }>(b, "/api/saved-views", {
       method: "POST",
       json: { objectType: "contact", name: `Isolated View ${run}`, filters: [] },

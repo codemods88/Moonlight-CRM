@@ -50,6 +50,9 @@ test.describe("workspace onboarding and team access", () => {
     try {
       await admin.goto("/signup");
       await fillSignup(admin, { name: "UI Admin", email: adminEmail, workspace });
+      await admin.waitForURL(/\/onboarding(?:\?|$)/, { timeout: 15_000 });
+      await expect(admin.getByLabel("Company or workspace name")).toHaveValue(workspace);
+      await admin.getByRole("button", { name: "Create workspace" }).click();
       await admin.waitForURL(/\/contacts$/, { timeout: 15_000 });
       const adminMe = await admin.evaluate(async () => (await (await fetch("/api/me")).json()) as {
         user: { role: string; workspace: { name: string } | null };
@@ -73,18 +76,28 @@ test.describe("workspace onboarding and team access", () => {
 
       await admin.getByRole("button", { name: "Workspace & access", exact: true }).click();
       await admin.getByLabel("Invite email address").fill(memberEmail);
-      await admin.getByRole("button", { name: "Create invite" }).click();
-      await expect(admin.getByText(memberEmail, { exact: true })).toBeVisible();
-      const invites = await admin.evaluate(async () => (await (await fetch("/api/workspaces/invites")).json()) as {
-        invites: { email: string; token: string }[];
-      });
-      inviteToken = invites.invites.find((invite) => invite.email === memberEmail)?.token ?? "";
+      const [inviteResponse] = await Promise.all([
+        admin.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === "/api/workspaces/invites" &&
+            response.request().method() === "POST",
+        ),
+        admin.getByRole("button", { name: "Create invite" }).click(),
+      ]);
+      expect(inviteResponse.status()).toBe(201);
+      const inviteBody = (await inviteResponse.json()) as {
+        invite: { email: string };
+        token: string;
+      };
+      expect(inviteBody.invite.email).toBe(memberEmail);
+      inviteToken = inviteBody.token;
       expect(inviteToken.length).toBeGreaterThan(10);
+      await expect(admin.getByRole("dialog").getByText(memberEmail, { exact: true })).toBeVisible();
 
       const adminContactStatus = await admin.evaluate(async (email) => {
         const response = await fetch("/api/contacts", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-Moonlight-CSRF": "1" },
           body: JSON.stringify({ firstName: "Admin", lastName: "Owned", email }),
         });
         return response.status;
@@ -94,6 +107,8 @@ test.describe("workspace onboarding and team access", () => {
       await member.goto(`/signup?invite=${encodeURIComponent(inviteToken)}`);
       await expect(member.getByText(/You are joining/)).toBeVisible();
       await fillSignup(member, { name: memberName, email: memberEmail });
+      await member.waitForURL(/\/onboarding(?:\?|$)/, { timeout: 15_000 });
+      await member.getByRole("button", { name: "Join workspace" }).click();
       await member.waitForURL(/\/contacts$/, { timeout: 15_000 });
       const memberMe = await member.evaluate(async () => (await (await fetch("/api/me")).json()) as {
         user: { role: string; workspace: { name: string } | null };
@@ -104,7 +119,7 @@ test.describe("workspace onboarding and team access", () => {
       const memberContactStatus = await member.evaluate(async (email) => {
         const response = await fetch("/api/contacts", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-Moonlight-CSRF": "1" },
           body: JSON.stringify({ firstName: "Member", lastName: "Owned", email }),
         });
         return response.status;
@@ -165,9 +180,11 @@ test.describe("workspace onboarding and team access", () => {
       expect(adminContactTotal).toBe(2);
 
       await member.goto("/settings#workspace");
-      await expect(member.getByText("Only administrators can invite teammates.")).toBeVisible();
+      await expect(member.getByText("You do not have permission to invite teammates.")).toBeVisible();
       await member.getByRole("button", { name: "Users & Teams", exact: true }).click();
-      await expect(member.getByText(/Sign in as a Super Admin or Admin to change roles/)).toBeVisible();
+      await expect(
+        member.getByText("You do not have permission to change roles, record scope or user access."),
+      ).toBeVisible();
 
       await admin.goto("/settings#teams");
       await admin.getByRole("button", { name: `Edit ${teamName}`, exact: true }).click();

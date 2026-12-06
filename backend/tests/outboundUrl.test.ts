@@ -6,8 +6,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetchWithSafeRedirects } from "../src/lib/outboundUrl";
 
+type ReceivedRequest = {
+  method: string;
+  path: string;
+  host: string | null;
+  body: string;
+  headers?: Record<string, string>;
+};
+
 let receiver: ReturnType<typeof Bun.serve>;
-const received: { method: string; path: string; host: string | null; body: string }[] = [];
+const received: ReceivedRequest[] = [];
 
 beforeAll(() => {
   receiver = Bun.serve({
@@ -20,12 +28,41 @@ beforeAll(() => {
           headers: { Location: "/final" },
         });
       }
-      received.push({
+      if (url.pathname === "/see-other") {
+        return new Response(null, {
+          status: 303,
+          headers: { Location: "/final-303" },
+        });
+      }
+      if (url.pathname === "/large") {
+        return new Response("x".repeat(2048), {
+          headers: { "Content-Type": "text/plain" },
+        });
+      }
+      if (url.pathname === "/large-stream") {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              const encoder = new TextEncoder();
+              for (let index = 0; index < 8; index += 1) {
+                controller.enqueue(encoder.encode("x".repeat(256)));
+              }
+              controller.close();
+            },
+          }),
+          { headers: { "Content-Type": "text/plain" } },
+        );
+      }
+      const entry: ReceivedRequest = {
         method: request.method,
         path: `${url.pathname}${url.search}`,
         host: request.headers.get("host"),
         body: await request.text(),
-      });
+      };
+      if (url.pathname === "/final-303") {
+        entry.headers = Object.fromEntries(request.headers.entries());
+      }
+      received.push(entry);
       return new Response("ok");
     },
   });
@@ -71,6 +108,64 @@ describe("outbound webhook requests", () => {
       host: `${hostname}:${receiver.port}`,
       body: '{"ok":true}',
     });
+  });
+
+  it("aborts a destination response that exceeds the size limit", async () => {
+    const hostname = "large.moonlight.test";
+    const lookup = async (): Promise<string[]> => ["127.0.0.1"];
+
+    await expect(
+      fetchWithSafeRedirects(
+        `http://${hostname}:${receiver.port}/large`,
+        {},
+        { allowLoopback: true, lookup, maxResponseBytes: 128 },
+      ),
+    ).rejects.toThrow(/exceeded the allowed size/i);
+  });
+
+  it("aborts a response stream once its buffered body crosses the limit", async () => {
+    const hostname = "streaming-large.moonlight.test";
+    const lookup = async (): Promise<string[]> => ["127.0.0.1"];
+
+    await expect(
+      fetchWithSafeRedirects(
+        `http://${hostname}:${receiver.port}/large-stream`,
+        {},
+        { allowLoopback: true, lookup, maxResponseBytes: 128 },
+      ),
+    ).rejects.toThrow(/exceeded the allowed size/i);
+  });
+
+  it("follows 303 redirects as a bodyless GET without signed-payload headers", async () => {
+    const hostname = "see-other.moonlight.test";
+    const lookup = async (): Promise<string[]> => ["127.0.0.1"];
+    received.length = 0;
+
+    const response = await fetchWithSafeRedirects(
+      `http://${hostname}:${receiver.port}/see-other`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Moonlight-Signature": "signed",
+          "X-Moonlight-Timestamp": "123",
+        },
+        body: '{"event":"signed"}',
+      },
+      { allowLoopback: true, lookup },
+    );
+
+    expect(response.status).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      method: "GET",
+      path: "/final-303",
+      body: "",
+    });
+    expect(received[0].headers?.["content-type"]).toBeUndefined();
+    expect(received[0].headers?.["content-length"]).toBeUndefined();
+    expect(received[0].headers?.["x-moonlight-signature"]).toBeUndefined();
+    expect(received[0].headers?.["x-moonlight-timestamp"]).toBeUndefined();
   });
 
   it("resolves and pins every redirect hop without falling back to native DNS", async () => {
@@ -138,6 +233,11 @@ describe("outbound webhook requests", () => {
       const hosts: (string | undefined)[] = [];
       const server = https.createServer({ key, cert }, (request, response) => {
         hosts.push(request.headers.host);
+        if (request.url === "/downgrade") {
+          response.writeHead(302, { Location: `http://${hostname}:${receiver.port}/final` });
+          response.end();
+          return;
+        }
         response.end("secure");
       });
       server.on("secureConnection", (socket) => serverNames.push(socket.servername));
@@ -182,6 +282,16 @@ describe("outbound webhook requests", () => {
             { allowLoopback: true, lookup, ca: cert },
           ),
         ).rejects.toThrow(/certificate|altnames|hostname|SSL|TLS/i);
+
+        const deliveredBefore = received.length;
+        await expect(
+          fetchWithSafeRedirects(
+            `https://${hostname}:${port}/downgrade`,
+            {},
+            { allowLoopback: true, lookup, ca: cert },
+          ),
+        ).rejects.toThrow(/downgrade|HTTPS.*HTTP/i);
+        expect(received).toHaveLength(deliveredBefore);
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }

@@ -18,7 +18,6 @@
     "db:migrate": "bun scripts/prisma-cli.ts migrate dev --schema backend/prisma/schema.prisma",
     "db:migrate:postgres": "bun scripts/sync-postgres-schema.ts && bun scripts/prisma-cli.ts migrate dev --schema backend/prisma/postgresql/schema.prisma",
     "db:push": "bun scripts/prisma-cli.ts db push --schema backend/prisma/schema.prisma",
-    "db:seed": "bun backend/src/seed/run.ts",
     "test": "bun test --isolate --timeout 30000 backend/tests",
     "test:postgres": "bun scripts/sync-postgres-schema.ts && bun scripts/prisma-cli.ts generate --schema backend/prisma/postgresql/schema.prisma && bun scripts/test-postgres.ts",
     "lint": "oxlint frontend/src backend/src",

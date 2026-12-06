@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useMemo } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowDown, ArrowUp, ArrowUpDown, Inbox, RefreshCw, Tags } from "lucide-react";
 import { Avatar, Badge, Button, ErrorState, LoadingState, Pagination, priorityTone, statusTone } from "../components/ui";
 import { qs } from "../lib/api";
@@ -28,6 +28,12 @@ type TicketSummaryResponse = {
     waitingOnUs: number;
     highPriority: number;
   };
+  rows?: Ticket[];
+  total?: number;
+  page?: number;
+  pageSize?: number;
+  sort?: string;
+  dir?: string;
 };
 
 const EMPTY_COUNTS: TicketSummaryResponse["counts"] = {
@@ -44,6 +50,18 @@ const EMPTY_COUNTS: TicketSummaryResponse["counts"] = {
 
 type TabKey = "summary" | "unassigned" | "mine" | "myOpen" | "allOpen" | "highOpen" | "following" | "allClosed";
 
+const TAB_KEYS = new Set<string>([
+  "summary",
+  "unassigned",
+  "mine",
+  "myOpen",
+  "allOpen",
+  "highOpen",
+  "following",
+  "allClosed",
+]);
+const PAGE_SIZES = [25, 50, 100];
+
 const SORT_KEYS: Record<string, string> = {
   name: "name",
   status: "status",
@@ -54,6 +72,17 @@ const SORT_KEYS: Record<string, string> = {
   contact: "contact",
   category: "category",
 };
+const SORT_VALUES = new Set(Object.values(SORT_KEYS));
+
+function pageFromParam(value: string | null): number {
+  if (!value || !/^\d+$/.test(value)) return 1;
+  const page = Number(value);
+  return Number.isSafeInteger(page) && page > 0 ? page : 1;
+}
+
+function pageSizeFromParam(value: string | null): number {
+  return value !== null && PAGE_SIZES.includes(Number(value)) ? Number(value) : 25;
+}
 
 function filtersFor(tab: TabKey, userId: string | undefined): StoredFilter[] | null {
   // Tickets always have an owner in the schema. This view is an explanatory
@@ -84,42 +113,95 @@ export default function HelpDeskPage() {
   useTitle("Help Desk");
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<TabKey>("summary");
-  const [sort, setSort] = useState("createDate");
-  const [dir, setDir] = useState<"asc" | "desc">("desc");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-
-  const summaryQuery = useApi<TicketSummaryResponse>("/tickets/summary", [user?.id]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const requestedSort = searchParams.get("sort");
+  const tab: TabKey = requestedTab && TAB_KEYS.has(requestedTab) ? (requestedTab as TabKey) : "summary";
+  const sort = requestedSort && SORT_VALUES.has(requestedSort) ? requestedSort : "createDate";
+  const dir = searchParams.get("dir") === "asc" ? "asc" : "desc";
+  const page = pageFromParam(searchParams.get("page"));
+  const pageSize = pageSizeFromParam(searchParams.get("pageSize"));
 
   const filters = useMemo(() => filtersFor(tab, user?.id), [tab, user?.id]);
-  const summaryListPath =
+  const summaryPath =
     tab === "summary"
-      ? `/tickets${qs({ page, pageSize, filters: "[]", sort, dir })}`
-      : null;
-  const summaryList = useApi<TicketListResponse>(summaryListPath, [sort, dir, page, pageSize]);
+      ? `/tickets/summary${qs({ include: "rows", page, pageSize, sort, dir })}`
+      : "/tickets/summary";
+  const summarySnapshot = useApi<TicketSummaryResponse>(summaryPath, [user?.id]);
   const listPath =
     tab === "summary" || filters === null
       ? null
       : `/tickets${qs({ page, pageSize, filters: JSON.stringify(filters), sort, dir })}`;
   const list = useApi<TicketListResponse>(listPath, [sort, dir, page, pageSize]);
 
-  const activeQuery = tab === "summary" ? summaryList : list;
-  const rows = activeQuery.data?.rows ?? [];
-  const total = activeQuery.data?.total ?? 0;
-  const loading = activeQuery.loading || (tab === "summary" && summaryQuery.loading);
-  const error = activeQuery.error ?? (tab === "summary" ? summaryQuery.error : null);
+  const activeQuery = tab === "summary" ? summarySnapshot : list;
+  const rows = tab === "summary" ? summarySnapshot.data?.rows ?? [] : list.data?.rows ?? [];
+  const total = tab === "summary" ? summarySnapshot.data?.total ?? 0 : list.data?.total ?? 0;
+  const loading = summarySnapshot.loading || list.loading;
+  const error = list.error ?? summarySnapshot.error;
   const reload = () => {
-    summaryQuery.reload();
-    activeQuery.reload();
+    summarySnapshot.reload();
+    if (tab !== "summary") list.reload();
   };
-  const counts = summaryQuery.data?.counts ?? EMPTY_COUNTS;
+  const counts = summarySnapshot.data?.counts ?? EMPTY_COUNTS;
+
+  const applyView = (patch: {
+    tab?: TabKey;
+    sort?: string;
+    dir?: "asc" | "desc";
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const next = new URLSearchParams();
+    next.set("tab", patch.tab ?? tab);
+    next.set("sort", patch.sort ?? sort);
+    next.set("dir", patch.dir ?? dir);
+    next.set("page", String(patch.page ?? page));
+    next.set("pageSize", String(patch.pageSize ?? pageSize));
+    setSearchParams(next);
+  };
 
   useEffect(() => {
-    if (!activeQuery.data) return;
-    const lastPage = Math.max(1, Math.ceil(activeQuery.data.total / pageSize));
-    if (page > lastPage) setPage(lastPage);
-  }, [activeQuery.data, page, pageSize]);
+    const next = new URLSearchParams(searchParams);
+    let changed = false;
+    if (searchParams.has("tab") && tab !== searchParams.get("tab")) {
+      next.set("tab", tab);
+      changed = true;
+    }
+    if (searchParams.has("sort") && sort !== searchParams.get("sort")) {
+      next.set("sort", sort);
+      changed = true;
+    }
+    if (searchParams.has("dir") && dir !== searchParams.get("dir")) {
+      next.set("dir", dir);
+      changed = true;
+    }
+    if (searchParams.has("page") && String(page) !== searchParams.get("page")) {
+      next.set("page", String(page));
+      changed = true;
+    }
+    if (searchParams.has("pageSize") && String(pageSize) !== searchParams.get("pageSize")) {
+      next.set("pageSize", String(pageSize));
+      changed = true;
+    }
+    if (filters === null && page !== 1) {
+      next.set("page", "1");
+      changed = true;
+    }
+
+    if (!loading) {
+      const snapshotTotal = activeQuery.data?.total;
+      if (snapshotTotal !== undefined) {
+        const lastPage = Math.max(1, Math.ceil(snapshotTotal / pageSize));
+        if (page > lastPage) {
+          next.set("page", String(lastPage));
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) setSearchParams(next, { replace: true });
+  }, [activeQuery.data, dir, filters, loading, page, pageSize, searchParams, setSearchParams, sort, tab]);
 
   const TABS: { key: TabKey; label: string; count?: number }[] = [
     { key: "summary", label: "Summary" },
@@ -133,24 +215,19 @@ export default function HelpDeskPage() {
   ];
 
   const selectTab = (nextTab: TabKey) => {
-    setTab(nextTab);
-    setPage(1);
+    applyView({ tab: nextTab, page: 1 });
   };
 
   const changeSort = (field: string) => {
     const key = SORT_KEYS[field] ?? field;
-    setPage(1);
-    if (sort === key) setDir((value) => (value === "asc" ? "desc" : "asc"));
-    else {
-      setSort(key);
-      setDir("asc");
-    }
+    if (sort === key) applyView({ page: 1, dir: dir === "asc" ? "desc" : "asc" });
+    else applyView({ page: 1, sort: key, dir: "asc" });
   };
 
   const sortIcon = (field: string) => {
     const key = SORT_KEYS[field] ?? field;
-    if (sort !== key) return <ArrowUpDown size={12} style={{ opacity: 0.45 }} />;
-    return dir === "asc" ? <ArrowUp size={12} /> : <ArrowDown size={12} />;
+    if (sort !== key) return <ArrowUpDown size={12} style={{ opacity: 0.45 }} aria-hidden="true" />;
+    return dir === "asc" ? <ArrowUp size={12} aria-hidden="true" /> : <ArrowDown size={12} aria-hidden="true" />;
   };
 
   const emptyFor = (key: TabKey) => {
@@ -172,7 +249,7 @@ export default function HelpDeskPage() {
             <h1 className="page-title">
               <Inbox size={22} strokeWidth={1.75} style={{ color: "var(--muted)" }} /> Help Desk
             </h1>
-            <Badge tone="neutral">{summaryQuery.data ? `${counts.all} tickets` : "…"}</Badge>
+            <Badge tone="neutral">{summarySnapshot.data ? `${counts.all} tickets` : "…"}</Badge>
             <Badge tone="warning">{counts.waitingOnUs} waiting on us</Badge>
           </div>
           <p className="page-subtitle">Support pipeline for your workspace. Every number is calculated from saved tickets.</p>
@@ -281,6 +358,9 @@ export default function HelpDeskPage() {
           <>
             <div className="table-wrap short">
               <table className="data-table">
+                <caption className="sr-only">
+                  {TABS.find((item) => item.key === tab)?.label ?? "Tickets"} table. Use the column headers to sort; focus a row and press Enter to open it.
+                </caption>
                 <thead>
                   <tr>
                     {[
@@ -292,19 +372,43 @@ export default function HelpDeskPage() {
                       { key: "source", label: "Source" },
                       { key: "contact", label: "Associated contact" },
                       { key: "category", label: "Category" },
-                    ].map((column) => (
-                      <th key={column.key} className="sortable" onClick={() => changeSort(column.key)}>
-                        <span className="table-sort">
-                          {column.label}
-                          {sortIcon(column.key)}
-                        </span>
-                      </th>
-                    ))}
+                    ].map((column) => {
+                      const key = SORT_KEYS[column.key] ?? column.key;
+                      return (
+                        <th
+                          key={column.key}
+                          scope="col"
+                          className="sortable sortable-button"
+                          aria-sort={sort === key ? (dir === "asc" ? "ascending" : "descending") : "none"}
+                        >
+                          <button
+                            type="button"
+                            className="table-sort-button"
+                            onClick={() => changeSort(column.key)}
+                            aria-label={`Sort by ${column.label}`}
+                          >
+                            {column.label}
+                            {sortIcon(column.key)}
+                          </button>
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((ticket) => (
-                    <tr key={ticket.id} onClick={() => navigate(`/tickets/${ticket.id}`)}>
+                    <tr
+                      key={ticket.id}
+                      tabIndex={0}
+                      onClick={() => navigate(`/tickets/${ticket.id}`)}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          navigate(`/tickets/${ticket.id}`);
+                        }
+                      }}
+                    >
                       <td>
                         <Link to={`/tickets/${ticket.id}`} className="cell-strong" onClick={(event) => event.stopPropagation()}>
                           {ticket.name}
@@ -362,11 +466,9 @@ export default function HelpDeskPage() {
             page={page}
             pageSize={pageSize}
             total={total}
-            onPage={setPage}
-            onPageSize={(size) => {
-              setPageSize(size);
-              setPage(1);
-            }}
+            onPage={(nextPage) => applyView({ page: nextPage })}
+            onPageSize={(size) => applyView({ pageSize: size, page: 1 })}
+            showJump
           />
         ) : null}
       </div>

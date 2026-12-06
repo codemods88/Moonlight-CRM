@@ -183,6 +183,28 @@ export async function assertOutboundUrl(
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+const DEFAULT_MAX_OUTBOUND_RESPONSE_BYTES = 64 * 1024;
+const RESPONSE_TOO_LARGE = "Destination response exceeded the allowed size.";
+const REDIRECT_BODY_HEADERS = new Set([
+  "content-length",
+  "content-type",
+  "content-encoding",
+  "transfer-encoding",
+  "x-moonlight-signature",
+  "x-moonlight-timestamp",
+]);
+
+/**
+ * A 303 redirect changes the follow-up request to a bodyless GET. 301, 302,
+ * 307 and 308 keep the original webhook POST and signed body.
+ */
+function redirectInit(status: number, init: OutboundRequestInit): OutboundRequestInit {
+  if (status !== 303) return init;
+  const headers = Object.fromEntries(
+    Object.entries(init.headers ?? {}).filter(([name]) => !REDIRECT_BODY_HEADERS.has(name.toLowerCase())),
+  );
+  return { method: "GET", headers };
+}
 
 function responseHeaders(raw: http.IncomingHttpHeaders): Headers {
   const headers = new Headers();
@@ -205,6 +227,7 @@ function requestPinned(
   address: string,
   init: OutboundRequestInit,
   timeoutMs: number,
+  maxResponseBytes: number,
   ca?: string | Buffer,
 ): Promise<Response> {
   const body = init.body === undefined ? null : Buffer.from(init.body);
@@ -243,18 +266,44 @@ function requestPinned(
 
   return new Promise((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let request: http.ClientRequest | undefined;
+    let settled = false;
     const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
       if (timer) clearTimeout(timer);
+      request?.destroy();
       reject(error);
     };
-    const request = transport.request(
+    request = transport.request(
       requestOptions,
       (response) => {
         const chunks: Buffer[] = [];
-        response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        let received = 0;
         response.on("error", fail);
+        if (settled) {
+          response.destroy();
+          return;
+        }
+        const declaredLength = Number(response.headers["content-length"]);
+        if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
+          fail(new Error(RESPONSE_TOO_LARGE));
+          return;
+        }
+        response.on("data", (chunk) => {
+          if (settled) return;
+          const buffer = Buffer.from(chunk);
+          received += buffer.length;
+          if (received > maxResponseBytes) {
+            fail(new Error(RESPONSE_TOO_LARGE));
+            return;
+          }
+          chunks.push(buffer);
+        });
         response.on("end", () => {
-          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
           const status = response.statusCode ?? 502;
           const responseBody = NULL_BODY_STATUSES.has(status) ? null : Buffer.concat(chunks);
           resolve(
@@ -267,9 +316,7 @@ function requestPinned(
         });
       },
     );
-    timer = setTimeout(() => {
-      request.destroy(new Error("Destination request timed out."));
-    }, Math.max(1, timeoutMs));
+    timer = setTimeout(() => fail(new Error("Destination request timed out.")), Math.max(1, timeoutMs));
     request.on("error", fail);
     if (body) request.write(body);
     request.end();
@@ -278,8 +325,8 @@ function requestPinned(
 
 /**
  * POSTs to a validated destination and follows redirects manually so every hop
- * is checked and pinned before the request is sent. Redirects keep the POST
- * body, which is what webhook receivers expect from a moved endpoint.
+ * is checked and pinned before the request is sent. 301/302/307/308 redirects
+ * keep the POST body, while 303 becomes a bodyless GET as required by HTTP.
  */
 export async function fetchWithSafeRedirects(
   url: string,
@@ -288,6 +335,8 @@ export async function fetchWithSafeRedirects(
     allowLoopback?: boolean;
     maxRedirects?: number;
     timeoutMs?: number;
+    /** Maximum bytes buffered from a destination response. */
+    maxResponseBytes?: number;
     lookup?: OutboundLookup;
     /** Optional CA bundle; production normally uses the system trust store. */
     ca?: string | Buffer;
@@ -295,13 +344,22 @@ export async function fetchWithSafeRedirects(
 ): Promise<Response> {
   const allowLoopback = options.allowLoopback ?? loopbackDestinationsAllowed();
   const maxRedirects = options.maxRedirects ?? 3;
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_OUTBOUND_RESPONSE_BYTES;
   const deadline = Date.now() + (options.timeoutMs ?? 10_000);
   let current = await resolveOutboundUrl(url, { allowLoopback, lookup: options.lookup });
+  let requestInit = init;
 
   for (let redirects = 0; ; redirects += 1) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error("Destination request timed out.");
-    const response = await requestPinned(current.url, current.address, init, remaining, options.ca);
+    const response = await requestPinned(
+      current.url,
+      current.address,
+      requestInit,
+      remaining,
+      maxResponseBytes,
+      options.ca,
+    );
     if (!REDIRECT_STATUSES.has(response.status)) return response;
 
     const location = response.headers.get("location");
@@ -314,6 +372,10 @@ export async function fetchWithSafeRedirects(
     } catch {
       throw new Error("Destination returned an invalid redirect.");
     }
+    if (current.url.protocol === "https:" && next.protocol === "http:") {
+      throw new Error("Webhook redirects cannot downgrade from HTTPS to HTTP.");
+    }
+    requestInit = redirectInit(response.status, requestInit);
     current = await resolveOutboundUrl(next.toString(), {
       allowLoopback,
       lookup: options.lookup,

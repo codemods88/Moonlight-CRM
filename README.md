@@ -27,19 +27,43 @@ Moonlight CRM is a multi-tenant CRM for companies and teams. Each company gets a
 - PostgreSQL 16 for a multi-instance production deployment (optional; SQLite remains supported)
 - Node-compatible tooling is not required at runtime
 
-## Local setup
+## First-time installation
 
-```bash
-bun install
-cp .env.example backend/.env
-# Set BETTER_AUTH_SECRET to a random value of at least 32 characters:
-# openssl rand -base64 32
-bun run db:generate
-bun run db:deploy
-bun run dev
-```
+The repository ships with an empty database and no demo workspace, demo login or seed command. `backend/src/seed` is a deterministic fixture used only by the automated tests; do not load it into a real instance. The first migration creates the local SQLite database at `backend/prisma/dev.db`.
 
-`bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`. Open the app, choose **Create an account**, enter a company name, and the first account becomes the workspace Super Admin. There are no built-in credentials.
+1. Install [Bun](https://bun.sh) 1.2 or newer, then install dependencies:
+
+   ```bash
+   bun install
+   ```
+
+2. Create the backend environment file and replace `BETTER_AUTH_SECRET` with a random value of at least 32 characters:
+
+   ```bash
+   cp .env.example backend/.env
+   openssl rand -base64 32
+   ```
+
+3. Generate the Prisma client and apply the committed migrations to the empty database:
+
+   ```bash
+   bun run db:generate
+   bun run db:deploy
+   ```
+
+4. Start the API and web app:
+
+   ```bash
+   bun run dev
+   ```
+
+`bun run dev` starts the Hono API on `http://localhost:8787` and the Vite app on `http://localhost:3000`.
+
+## First-run onboarding
+
+Open `http://localhost:3000` and choose **Create an account**. Enter your name, email and password, then enter a company or workspace name on the onboarding screen. There are no built-in credentials. The first account creates the first workspace and becomes its Super Admin. Later teammates join through a one-time invitation link from **Settings → Workspace & access**.
+
+For a production first run, set `APP_ORIGIN`, `BETTER_AUTH_URL`, a random `BETTER_AUTH_SECRET`, a random `SETUP_TOKEN` of at least 16 characters and the real owner's `BOOTSTRAP_ADMIN_EMAIL` before starting the server. A fresh production instance refuses to start without the setup token unless `ALLOW_OPEN_BOOTSTRAP=true` is set deliberately. Run `bun run bootstrap:status` to confirm the empty claim state before exposing the instance.
 
 A fresh install has no mail sender, but only its first workspace can be created without email verification. The first workspace is protected by a one-shot, database-backed claim, so concurrent verified or unverified requests cannot create two bootstrap workspaces. Once that workspace exists, later unverified signups are blocked until `SMTP_URL` is configured. Set `SETUP_TOKEN` (at least 16 random characters) to require a one-time setup secret for the first workspace, including when the creator's email is already verified. Set `BOOTSTRAP_ADMIN_EMAIL` to the real owner's email: the first workspace can only be claimed by that account, and the resulting Super Admin must enroll an authenticator before any CRM route unlocks. The consumed setup token and the bound admin are recorded in the bootstrap row. `REQUIRE_EMAIL_VERIFICATION=false` is the explicit unsafe opt-out for open, unverified signups. In production a fresh instance with no workspace and no `SETUP_TOKEN` refuses to start; when `SETUP_TOKEN` is set it also requires a valid `BOOTSTRAP_ADMIN_EMAIL`. Set `ALLOW_OPEN_BOOTSTRAP=true` only when the first public signup becoming Super Admin is intentional. The API logs startup warnings, and admins see Settings warnings, for an open bootstrap, a weak setup token, an outbox-only sender, missing mail delivery, or disabled verification. After the workspace exists, an administrator can use **Settings → Send test email** to confirm delivery to their own inbox or the configured outbox.
 
@@ -344,7 +368,7 @@ The backend suite creates a disposable database from the committed migrations an
 backend/src/routes        HTTP endpoints (Hono)
 backend/src/lib/prisma.ts tenant scoping + AsyncLocalStorage context
 backend/src/services      audit, activities, sequences, outbox, scheduler
-backend/prisma            SQLite schema/migrations and the empty SQLite database
+backend/prisma            SQLite schema/migrations (db:deploy creates the local database)
 backend/prisma/postgresql PostgreSQL schema and migration history
 frontend/src              React/Vite application
 e2e                       Playwright smoke, accessibility, keyboard and visual checks

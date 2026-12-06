@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { prismaUnscoped } from "../src/lib/prisma";
+import { prisma, prismaUnscoped } from "../src/lib/prisma";
+import { isPostgres } from "../src/lib/database";
 import { apiJson, filtersParam, login, request, type Session } from "./helpers";
 
 type Row = Record<string, unknown> & { id: string; name?: string; firstName?: string; lastName?: string };
@@ -16,6 +17,12 @@ type SummaryBody = {
     waitingOnUs: number;
     highPriority: number;
   };
+};
+type SummarySnapshotBody = SummaryBody & {
+  rows: Row[];
+  total: number;
+  page: number;
+  pageSize: number;
 };
 
 let dana: Session;
@@ -140,6 +147,59 @@ describe("list API", () => {
       await prismaUnscoped.ticket.deleteMany({
         where: { name: { startsWith: namePrefix } },
       });
+    }
+  });
+
+  it("reads Help Desk counts and paged rows from one transaction snapshot", async () => {
+    const originalTransaction = prisma.$transaction;
+    const transactionOptions: unknown[] = [];
+    const transactionCalls: string[] = [];
+    (prisma as any).$transaction = (callback: (tx: any) => unknown, options: unknown) => {
+      transactionOptions.push(options);
+      return (originalTransaction as any).call(
+        prisma,
+        (tx: any) => {
+          const ticket = new Proxy(tx.ticket, {
+            get(target, property) {
+              const value = Reflect.get(target, property);
+              if (typeof value !== "function") return value;
+              return (...args: unknown[]) => {
+                if (property === "groupBy" || property === "findMany") {
+                  transactionCalls.push(property);
+                }
+                return value.apply(target, args);
+              };
+            },
+          });
+          return callback(new Proxy(tx, {
+            get(target, property) {
+              if (property === "ticket") return ticket;
+              const value = Reflect.get(target, property);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          }));
+        },
+        options,
+      );
+    };
+
+    try {
+      const body = await apiJson<SummarySnapshotBody>(
+        dana,
+        "/api/tickets/summary?include=rows&page=1&pageSize=25",
+      );
+      expect(transactionOptions).toHaveLength(1);
+      expect(transactionOptions[0]).toEqual({
+        isolationLevel: isPostgres() ? "RepeatableRead" : "Serializable",
+      });
+      expect(transactionCalls).toEqual(["groupBy", "findMany"]);
+      expect(body.total).toBe(body.counts.all);
+      expect(body.page).toBe(1);
+      expect(body.pageSize).toBe(25);
+      expect(body.rows).toHaveLength(Math.min(body.pageSize, body.total));
+      expect(new Set(body.rows.map((row) => row.id)).size).toBe(body.rows.length);
+    } finally {
+      (prisma as any).$transaction = originalTransaction;
     }
   });
 
