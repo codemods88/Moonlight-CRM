@@ -9,6 +9,31 @@ import { formatDate } from "../lib/format";
 import type { StoredFilter, Ticket } from "../types";
 
 type TicketListResponse = { rows: Ticket[]; total: number; sort?: string; dir?: string };
+type TicketSummaryResponse = {
+  counts: {
+    all: number;
+    unassigned: number;
+    mine: number;
+    open: number;
+    closed: number;
+    following: number;
+    new: number;
+    waitingOnUs: number;
+    highPriority: number;
+  };
+};
+
+const EMPTY_COUNTS: TicketSummaryResponse["counts"] = {
+  all: 0,
+  unassigned: 0,
+  mine: 0,
+  open: 0,
+  closed: 0,
+  following: 0,
+  new: 0,
+  waitingOnUs: 0,
+  highPriority: 0,
+};
 
 type TabKey = "summary" | "unassigned" | "mine" | "myOpen" | "allOpen" | "highOpen" | "following" | "allClosed";
 
@@ -56,33 +81,29 @@ export default function HelpDeskPage() {
   const [sort, setSort] = useState("createDate");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
 
-  const countsPath = `/tickets${qs({ pageSize: 1000, filters: "[]", sort, dir })}`;
-  const countsQuery = useApi<TicketListResponse>(countsPath, [sort, dir]);
+  const summaryQuery = useApi<TicketSummaryResponse>("/tickets/summary", [user?.id]);
 
   const filters = useMemo(() => filtersFor(tab, user?.id), [tab, user?.id]);
+  const summaryListPath =
+    tab === "summary"
+      ? `/tickets${qs({ pageSize: 25, filters: "[]", sort, dir })}`
+      : null;
+  const summaryList = useApi<TicketListResponse>(summaryListPath, [sort, dir]);
   const listPath =
     tab === "summary" || filters === null
       ? null
       : `/tickets${qs({ pageSize: 1000, filters: JSON.stringify(filters), sort, dir })}`;
   const list = useApi<TicketListResponse>(listPath, [sort, dir]);
 
-  const activeQuery = tab === "summary" ? countsQuery : list;
+  const activeQuery = tab === "summary" ? summaryList : list;
   const rows = activeQuery.data?.rows ?? [];
-  const { loading, error, reload } = activeQuery;
-
-  const allRows = countsQuery.data?.rows ?? [];
-  const openRows = allRows.filter((row) => row.status !== "Closed");
-  const counts = {
-    all: allRows.length,
-    unassigned: allRows.filter((row) => !row.ownerId).length,
-    mine: allRows.filter((row) => row.ownerId === user?.id).length,
-    open: openRows.length,
-    closed: allRows.filter((row) => row.status === "Closed").length,
-    following: openRows.filter((row) => row.ownerId === user?.id).length,
-    new: allRows.filter((row) => row.status === "New").length,
-    waitingOnUs: allRows.filter((row) => row.status === "Waiting on us").length,
-    highPriority: openRows.filter((row) => row.priority === "High").length,
+  const loading = activeQuery.loading || (tab === "summary" && summaryQuery.loading);
+  const error = activeQuery.error ?? (tab === "summary" ? summaryQuery.error : null);
+  const reload = () => {
+    summaryQuery.reload();
+    activeQuery.reload();
   };
+  const counts = summaryQuery.data?.counts ?? EMPTY_COUNTS;
 
   const TABS: { key: TabKey; label: string; count?: number }[] = [
     { key: "summary", label: "Summary" },
@@ -129,13 +150,13 @@ export default function HelpDeskPage() {
             <h1 className="page-title">
               <Inbox size={22} strokeWidth={1.75} style={{ color: "var(--muted)" }} /> Help Desk
             </h1>
-            <Badge tone="neutral">{countsQuery.data ? `${counts.all} tickets` : "…"}</Badge>
+            <Badge tone="neutral">{summaryQuery.data ? `${counts.all} tickets` : "…"}</Badge>
             <Badge tone="warning">{counts.waitingOnUs} waiting on us</Badge>
           </div>
           <p className="page-subtitle">Support pipeline for your workspace. Every number is calculated from saved tickets.</p>
         </div>
         <div className="page-actions">
-          <Button variant="outline" icon={<RefreshCw size={15} />} onClick={() => { countsQuery.reload(); if (listPath) list.reload(); }}>
+          <Button variant="outline" icon={<RefreshCw size={15} />} onClick={reload}>
             Refresh
           </Button>
           <Link to="/tickets" className="btn btn-primary">

@@ -10,8 +10,7 @@ const search = new Hono();
 
 search.get("/search", async (c) => {
   try {
-    const { workspaceId } = await requireWorkspace(c);
-    const { user } = await requireWorkspace(c);
+    const { user, workspaceId } = await requireWorkspace(c);
     const behavior = await getWorkspaceBehavior(workspaceId);
     const q = (c.req.query("q") ?? "").trim();
     if (q.length < 1) {

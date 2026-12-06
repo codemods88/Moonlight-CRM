@@ -113,15 +113,26 @@ settings.get("/settings", async (c) => {
       prisma.ticket.count({ where: { deletedAt: null } }),
       getWorkspaceSettings(workspaceId),
     ]);
-    const canManage = hasPermission(viewer, "users.manage");
-    const canInvite = hasPermission(viewer, "users.invite");
-    const canManageSettings = hasPermission(viewer, "settings.manage");
-    const canAudit = hasPermission(viewer, "audit.read");
-    const canManageApiKeys = hasPermission(viewer, "api_keys.manage");
-    const canManageBackups = await canManageInstanceBackups(viewer.role, viewer.email);
-    const setupWarnings = isAdminRole(viewer.role)
-      ? emailVerificationWarnings(await prismaUnscoped.workspace.count())
-      : undefined;
+    // GET /settings is MFA-exempt so an administrator can reach the Security
+    // section and enroll. Until they do, return the same member-safe shell:
+    // directory, workspace settings, and no administrative data.
+    const mfaPending = Boolean(
+      workspace?.requireMfaForAdmins &&
+        isAdminRole(viewer.role) &&
+        !viewer.twoFactorEnabled,
+    );
+    const canManage = !mfaPending && hasPermission(viewer, "users.manage");
+    const canInvite = !mfaPending && hasPermission(viewer, "users.invite");
+    const canManageSettings = !mfaPending && hasPermission(viewer, "settings.manage");
+    const canAudit = !mfaPending && hasPermission(viewer, "audit.read");
+    const canManageApiKeys = !mfaPending && hasPermission(viewer, "api_keys.manage");
+    const canManageBackups = mfaPending
+      ? false
+      : await canManageInstanceBackups(viewer.role, viewer.email);
+    const setupWarnings =
+      isAdminRole(viewer.role) && !mfaPending
+        ? emailVerificationWarnings(await prismaUnscoped.workspace.count())
+        : undefined;
     const auditLogs = canAudit
       ? await prisma.auditLog.findMany({
           orderBy: { createdAt: "desc" },
@@ -130,21 +141,30 @@ settings.get("/settings", async (c) => {
         })
       : undefined;
     return c.json({
-      users: users.map((user) => ({
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        image: user.image,
-        role: user.role,
-        jobTitle: user.jobTitle,
-        team: user.team,
-        lastActiveAt: user.lastActiveAt,
-        disabledAt: user.disabledAt,
-        permissions: parsePermissionList(user.permissions),
-        effectivePermissions: [...effectivePermissions(user)],
-        dataScope: user.dataScope,
-        twoFactorEnabled: user.twoFactorEnabled,
-      })),
+      users: users.map((user) => {
+        const directory = {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          image: user.image,
+          role: user.role,
+          jobTitle: user.jobTitle,
+          team: user.team,
+        };
+        // A member without users.manage only needs the directory. Account
+        // activity and authorization details stay on the server for managers.
+        return canManage
+          ? {
+              ...directory,
+              lastActiveAt: user.lastActiveAt,
+              disabledAt: user.disabledAt,
+              twoFactorEnabled: user.twoFactorEnabled,
+              permissions: parsePermissionList(user.permissions),
+              effectivePermissions: [...effectivePermissions(user)],
+              dataScope: user.dataScope,
+            }
+          : directory;
+      }),
       teams,
       pipelines,
       counts: { contacts, companies, deals, tickets },
@@ -156,7 +176,7 @@ settings.get("/settings", async (c) => {
       canManageApiKeys,
       canManageBackups,
       setupWarnings,
-      permissionCatalog: PERMISSIONS,
+      permissionCatalog: canManage ? PERMISSIONS : undefined,
       workspace,
     });
   } catch (error) {

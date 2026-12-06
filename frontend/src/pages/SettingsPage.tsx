@@ -60,12 +60,12 @@ type SettingsUser = {
   role: string;
   jobTitle: string | null;
   team: { id: string; name: string } | null;
-  lastActiveAt: string | null;
-  disabledAt: string | null;
-  permissions: string[] | null;
-  effectivePermissions: string[];
-  dataScope: string;
-  twoFactorEnabled: boolean;
+  lastActiveAt?: string | null;
+  disabledAt?: string | null;
+  permissions?: string[] | null;
+  effectivePermissions?: string[];
+  dataScope?: string;
+  twoFactorEnabled?: boolean;
 };
 
 type SettingsTeam = { id: string; name: string; description: string | null; lead: { id: string; name: string } | null };
@@ -410,7 +410,7 @@ export default function SettingsPage() {
     setAccessRole(user.role);
     setAccessTeamId(user.team?.id ?? "");
     setAccessDataScope(user.dataScope || "workspace");
-    setAccessPermissions(user.permissions ?? user.effectivePermissions);
+    setAccessPermissions(user.permissions ?? user.effectivePermissions ?? []);
   };
 
   const saveAccess = async () => {
@@ -598,8 +598,14 @@ export default function SettingsPage() {
                       <span className="tiny muted">{user.jobTitle ?? "Team member"}</span>
                       {user.team ? <Badge tone="outline">{user.team.name}</Badge> : null}
                       {user.twoFactorEnabled ? <Badge tone="success">MFA</Badge> : null}
-                      <span className="tiny muted">Last active {user.lastActiveAt ? formatDateTime(user.lastActiveAt) : "--"}</span>
-                      <span className="tiny muted">{user.effectivePermissions.length} permissions</span>
+                      {user.lastActiveAt !== undefined ? (
+                        <span className="tiny muted">
+                          Last active {user.lastActiveAt ? formatDateTime(user.lastActiveAt) : "--"}
+                        </span>
+                      ) : null}
+                      {user.effectivePermissions ? (
+                        <span className="tiny muted">{user.effectivePermissions.length} permissions</span>
+                      ) : null}
                     </div>
                   </div>
                   <div className="inline" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>

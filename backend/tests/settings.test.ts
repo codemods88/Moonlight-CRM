@@ -50,6 +50,51 @@ describe("settings administration", () => {
     expect(exported.status).toBe(403);
   });
 
+  it("limits the member settings payload to directory and workspace data", async () => {
+    type SettingsPayload = {
+      users: Record<string, unknown>[];
+      teams: unknown[];
+      workspace: Record<string, unknown> | null;
+      permissionCatalog?: unknown;
+      canManage?: boolean;
+    };
+
+    const payload = await apiJson<SettingsPayload>(member, "/api/settings");
+    expect(payload.canManage).toBe(false);
+    expect(payload.permissionCatalog).toBeUndefined();
+    expect(Array.isArray(payload.teams)).toBe(true);
+    expect(payload.workspace).toMatchObject({
+      id: expect.any(String),
+      name: expect.any(String),
+      slug: expect.any(String),
+    });
+
+    const row = payload.users.find((user) => user.id === member.userId);
+    expect(row).toBeDefined();
+    expect(Object.keys(row!).sort()).toEqual(
+      ["email", "id", "image", "jobTitle", "name", "role", "team"].sort(),
+    );
+    expect(row).toMatchObject({ email: memberEmail, role: "member" });
+    expect(
+      payload.users.every(
+        (user) =>
+          !("permissions" in user) &&
+          !("effectivePermissions" in user) &&
+          !("dataScope" in user),
+      ),
+    ).toBe(true);
+
+    const adminPayload = await apiJson<SettingsPayload & { permissionCatalog?: unknown[] }>(dana, "/api/settings");
+    const managed = adminPayload.users.find((user) => user.id === member.userId);
+    expect(managed).toHaveProperty("permissions");
+    expect(managed).toHaveProperty("effectivePermissions");
+    expect(managed).toHaveProperty("dataScope");
+    expect(managed).toHaveProperty("lastActiveAt");
+    expect(managed).toHaveProperty("disabledAt");
+    expect(managed).toHaveProperty("twoFactorEnabled");
+    expect(adminPayload.permissionCatalog?.length).toBeGreaterThan(0);
+  });
+
   it("filters and paginates the audit log for admins", async () => {
     const filtered = await apiJson<{
       rows: { action: string; summary: string; actor: { name: string } | null; metadata: Record<string, unknown> | null }[];

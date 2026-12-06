@@ -247,6 +247,25 @@ describe("access control", () => {
     expect(me.user.mfaRequired).toBe(true);
     const settings = await request(admin, "/api/settings");
     expect(settings.status).toBe(200);
+    const settingsPayload = (await settings.json()) as {
+      auditLogs?: unknown;
+      permissionCatalog?: unknown;
+      canManage?: boolean;
+      canAudit?: boolean;
+      users: Record<string, unknown>[];
+    };
+    expect(settingsPayload.auditLogs).toBeUndefined();
+    expect(settingsPayload.permissionCatalog).toBeUndefined();
+    expect(settingsPayload.canManage).toBe(false);
+    expect(settingsPayload.canAudit).toBe(false);
+    expect(
+      settingsPayload.users.every(
+        (user) =>
+          !("permissions" in user) &&
+          !("effectivePermissions" in user) &&
+          !("dataScope" in user),
+      ),
+    ).toBe(true);
 
     await prismaUnscoped.workspace.update({
       where: { id: owner.workspaceId! },

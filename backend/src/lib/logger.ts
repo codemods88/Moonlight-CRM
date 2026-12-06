@@ -12,7 +12,7 @@ const SAFE_KEYS = new Set(["apiKeyId", "apiKeyPrefix", "keyId", "sessionId", "re
 function redactText(value: string): string {
   return value
     .replace(/(postgres(?:ql)?:\/\/)([^@\s]+)@/gi, "$1[redacted]@")
-    .replace(/\b(bearer)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [redacted]")
+    .replace(/\b(bearer)\s+[A-Za-z0-9._~+/-]+=*/gi, "$1 [redacted]")
     .replace(
       /\b(password|passwd|secret|token|api[-_]?key|authorization)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
       "$1$2[redacted]",
@@ -26,9 +26,9 @@ function configuredLevel(): LogLevel {
 }
 
 /**
- * Deep-copies a value for logging while removing credential-shaped fields.
- * Strings are truncated rather than pattern-matched: callers decide which
- * fields are safe, and this only guarantees obvious secret keys never escape.
+ * Deep-copies a value for logging while removing credential-shaped fields and
+ * values. Strings are redacted and truncated so an accidental secret in a log
+ * message or stack cannot escape verbatim.
  */
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 6) return "[truncated]";
@@ -39,7 +39,11 @@ export function redact(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
   if (typeof value !== "object") return value;
   if (value instanceof Error) {
-    return { name: value.name, message: value.message, stack: value.stack };
+    return {
+      name: value.name,
+      message: redactText(value.message),
+      stack: value.stack ? redactText(value.stack) : undefined,
+    };
   }
   if (Array.isArray(value)) return value.slice(0, 50).map((entry) => redact(entry, depth + 1));
   const output: Record<string, unknown> = {};

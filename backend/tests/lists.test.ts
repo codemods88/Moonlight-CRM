@@ -1,8 +1,22 @@
 import { beforeAll, describe, expect, it } from "bun:test";
+import { prismaUnscoped } from "../src/lib/prisma";
 import { apiJson, filtersParam, login, request, type Session } from "./helpers";
 
 type Row = Record<string, unknown> & { id: string; name?: string; firstName?: string; lastName?: string };
 type ListBody = { rows: Row[]; total: number; page: number; pageSize: number; sort: string; dir: string };
+type SummaryBody = {
+  counts: {
+    all: number;
+    unassigned: number;
+    mine: number;
+    open: number;
+    closed: number;
+    following: number;
+    new: number;
+    waitingOnUs: number;
+    highPriority: number;
+  };
+};
 
 let dana: Session;
 
@@ -85,6 +99,48 @@ describe("list API", () => {
     const body = await apiJson<ListBody>(dana, `/api/contacts?view=${all!.id}&q=silverado&pageSize=100`);
     expect(body.total).toBeGreaterThan(0);
     expect(body.total).toBeLessThan(400);
+  });
+
+  it("counts tickets server-side beyond the list page cap", async () => {
+    const user = await prismaUnscoped.user.findUniqueOrThrow({
+      where: { email: "dana.whitfield@brightwavesolar.example" },
+      select: { workspaceId: true },
+    });
+    const namePrefix = "Help Desk summary count test";
+    const before = await apiJson<SummaryBody>(dana, "/api/tickets/summary");
+
+    try {
+      await prismaUnscoped.ticket.createMany({
+        data: Array.from({ length: 1001 }, (_, index) => ({
+          workspaceId: user.workspaceId,
+          name: `${namePrefix} ${index}`,
+          status: "New",
+          priority: "Low",
+          ownerId: dana.userId,
+          source: "Form",
+          category: "General inquiry",
+        })),
+      });
+
+      const [summary, list] = await Promise.all([
+        apiJson<SummaryBody>(dana, "/api/tickets/summary"),
+        apiJson<ListBody>(dana, "/api/tickets?pageSize=1000"),
+      ]);
+
+      expect(list.rows).toHaveLength(1000);
+      expect(list.total).toBe(before.counts.all + 1001);
+      expect(summary.counts.all).toBe(list.total);
+      expect(summary.counts.new).toBe(before.counts.new + 1001);
+      expect(summary.counts.mine).toBe(before.counts.mine + 1001);
+      expect(summary.counts.open).toBe(before.counts.open + 1001);
+      expect(summary.counts.following).toBe(before.counts.following + 1001);
+      expect(summary.counts.closed).toBe(before.counts.closed);
+      expect(summary.counts.highPriority).toBe(before.counts.highPriority);
+    } finally {
+      await prismaUnscoped.ticket.deleteMany({
+        where: { name: { startsWith: namePrefix } },
+      });
+    }
   });
 
   it("creates, renames, duplicates and deletes saved views persistently", async () => {

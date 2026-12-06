@@ -98,6 +98,46 @@ tickets.get("/tickets", async (c) => {
   }
 });
 
+tickets.get("/tickets/summary", async (c) => {
+  try {
+    const { user } = await requireUser(c);
+    const groups = await prisma.ticket.groupBy({
+      by: ["status", "priority", "ownerId"],
+      where: { deletedAt: null },
+      _count: { _all: true },
+    });
+    const counts = {
+      all: 0,
+      unassigned: 0,
+      mine: 0,
+      open: 0,
+      closed: 0,
+      following: 0,
+      new: 0,
+      waitingOnUs: 0,
+      highPriority: 0,
+    };
+    for (const group of groups) {
+      const count = group._count._all;
+      counts.all += count;
+      if (!group.ownerId) counts.unassigned += count;
+      if (group.ownerId === user.id) counts.mine += count;
+      if (group.status === "Closed") {
+        counts.closed += count;
+        continue;
+      }
+      counts.open += count;
+      if (group.ownerId === user.id) counts.following += count;
+      if (group.priority === "High") counts.highPriority += count;
+      if (group.status === "New") counts.new += count;
+      if (group.status === "Waiting on us") counts.waitingOnUs += count;
+    }
+    return c.json({ counts });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 tickets.get("/tickets/board", async (c) => {
   try {
     await requireUser(c);
