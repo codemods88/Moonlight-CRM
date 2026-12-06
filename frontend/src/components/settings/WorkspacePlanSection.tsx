@@ -23,7 +23,7 @@ type Plan = {
 
 type CurrentPlan = {
   plan: Pick<Plan, "id" | "name" | "description">;
-  source: "default" | "manual";
+  source: "default" | "manual" | "stripe";
   assignedAt: string | null;
   notes: string | null;
   modules: { id: string; name: string }[];
@@ -33,6 +33,7 @@ type CurrentPlan = {
 type PlanResponse = {
   current: CurrentPlan;
   plans: Plan[];
+  canManagePlan: boolean;
 };
 
 export function WorkspacePlanSection() {
@@ -83,7 +84,9 @@ export function WorkspacePlanSection() {
   const sourceLabel =
     current.source === "manual"
       ? `Manually assigned${current.assignedAt ? ` ${formatDateTime(current.assignedAt)}` : ""}`
-      : "Default plan for this workspace";
+      : current.source === "stripe"
+        ? "Managed by billing"
+        : "Default plan for this workspace";
 
   return (
     <div className="settings-card">
@@ -94,7 +97,9 @@ export function WorkspacePlanSection() {
             The plan controls feature entitlements and monthly limits for everyone in this workspace.
           </p>
         </div>
-        <Badge tone={current.source === "manual" ? "info" : "outline"}>{sourceLabel}</Badge>
+        <Badge tone={current.source === "stripe" ? "success" : current.source === "manual" ? "info" : "outline"}>
+          {sourceLabel}
+        </Badge>
       </div>
 
       <div className="detail-grid" style={{ marginTop: 16 }}>
@@ -127,32 +132,40 @@ export function WorkspacePlanSection() {
         ))}
       </div>
 
-      <div className="inline wrap" style={{ gap: 10, alignItems: "flex-end", marginTop: 16 }}>
-        <Field label="Assign plan" hint="Changes apply immediately.">
-          <Select
-            value={selected}
-            onChange={(event) => setSelected(event.target.value)}
-            style={{ minWidth: 220 }}
-            aria-label="Workspace plan"
-          >
-            {data.plans.map((plan) => (
-              <option key={plan.id} value={plan.id}>
-                {plan.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Button variant="primary" loading={saving} disabled={!changed} onClick={() => void savePlan()}>
-          Save plan
-        </Button>
-      </div>
+      {data.canManagePlan ? (
+        <>
+          <div className="inline wrap" style={{ gap: 10, alignItems: "flex-end", marginTop: 16 }}>
+            <Field label="Assign plan" hint="Changes apply immediately.">
+              <Select
+                value={selected}
+                onChange={(event) => setSelected(event.target.value)}
+                style={{ minWidth: 220 }}
+                aria-label="Workspace plan"
+              >
+                {data.plans.map((plan) => (
+                  <option key={plan.id} value={plan.id}>
+                    {plan.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Button variant="primary" loading={saving} disabled={!changed} onClick={() => void savePlan()}>
+              Save plan
+            </Button>
+          </div>
 
-      {selectedPlan ? <p className="small muted" style={{ marginTop: 8 }}>{selectedPlan.description}</p> : null}
-      {changed ? (
-        <div className="info-box" style={{ marginTop: 10 }}>
-          Saving will change entitlements for this workspace immediately.
+          {selectedPlan ? <p className="small muted" style={{ marginTop: 8 }}>{selectedPlan.description}</p> : null}
+          {changed ? (
+            <div className="info-box" style={{ marginTop: 10 }}>
+              Saving will change entitlements for this workspace immediately.
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <div className="info-box" style={{ marginTop: 16 }}>
+          This workspace is billed automatically. Change the plan from <strong>Billing &amp; subscription</strong>.
         </div>
-      ) : null}
+      )}
       {current.notes ? <p className="tiny muted" style={{ marginTop: 10 }}>Note: {current.notes}</p> : null}
     </div>
   );

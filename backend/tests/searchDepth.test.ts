@@ -11,6 +11,8 @@ let accessibleMailboxId: string;
 let hiddenMailboxId: string;
 let accessibleConversationId: string;
 let hiddenConversationId: string;
+let memberNullConversationId: string;
+let otherNullConversationId: string;
 
 async function createMailbox(label: string) {
   const local = `search-${label}-${run}`;
@@ -52,6 +54,10 @@ beforeAll(async () => {
   await apiJson(superAdmin, `/api/mailboxes/${accessibleMailboxId}/access`, {
     method: "PUT",
     json: { users: [{ userId: member.userId, accessLevel: "reply" }] },
+  });
+  await apiJson(superAdmin, `/api/settings/users/${member.userId}`, {
+    method: "PATCH",
+    json: { dataScope: "own" },
   });
 
   const contact = await prismaUnscoped.contact.findFirstOrThrow({ where: { workspaceId } });
@@ -105,6 +111,66 @@ beforeAll(async () => {
   });
   hiddenConversationId = hiddenConversation.id;
 
+  // Non-mailbox conversations must follow the same owner scope as the rest of
+  // the CRM. The member owns one and the Super Admin owns another.
+  const memberNullConversation = await prismaUnscoped.conversation.create({
+    data: {
+      workspaceId,
+      subject: "Member null-mailbox thread",
+      channel: "email",
+      contactId: contact.id,
+      mailboxId: null,
+      assigneeId: member.userId,
+      lastMessageAt: new Date(),
+    },
+  });
+  memberNullConversationId = memberNullConversation.id;
+  await prismaUnscoped.message.create({
+    data: {
+      workspaceId,
+      conversationId: memberNullConversation.id,
+      direction: "inbound",
+      kind: "email",
+      body: `nullownmarker${run}`,
+      subject: "Member null thread",
+      authorName: "Member Buyer",
+    },
+  });
+
+  const otherNullConversation = await prismaUnscoped.conversation.create({
+    data: {
+      workspaceId,
+      subject: "Other user null-mailbox thread",
+      channel: "email",
+      contactId: contact.id,
+      mailboxId: null,
+      assigneeId: superAdmin.userId,
+      lastMessageAt: new Date(),
+    },
+  });
+  otherNullConversationId = otherNullConversation.id;
+  const otherNullMessage = await prismaUnscoped.message.create({
+    data: {
+      workspaceId,
+      conversationId: otherNullConversation.id,
+      direction: "inbound",
+      kind: "email",
+      body: `nullhiddenmarker${run}`,
+      subject: "Other null thread",
+      authorName: "Other Buyer",
+    },
+  });
+  await prismaUnscoped.mailboxAttachment.create({
+    data: {
+      workspaceId,
+      messageId: otherNullMessage.id,
+      filename: `hiddenscope${run}.pdf`,
+      contentType: "application/pdf",
+      size: 4,
+      content: Buffer.from("%PDF"),
+    },
+  });
+
   const attachmentMessage = await prismaUnscoped.message.create({
     data: {
       workspaceId,
@@ -128,7 +194,7 @@ beforeAll(async () => {
     },
   });
 
-  await apiJson(superAdmin, "/api/outbox", {
+  await apiJson(member, "/api/outbox", {
     method: "POST",
     json: {
       mailboxId: accessibleMailboxId,
@@ -162,6 +228,26 @@ describe("search depth", () => {
     );
     expect(results.messages.some((row) => row.href.includes(accessibleConversationId))).toBe(true);
     expect(results.messages.every((row) => !row.href.includes(hiddenConversationId))).toBe(true);
+  }, 30_000);
+
+  it("keeps non-mailbox conversations inside the member's owner scope", async () => {
+    const visible = await apiJson<SearchResponse>(
+      member,
+      `/api/search?q=${encodeURIComponent(`nullownmarker${run}`)}`,
+    );
+    expect(visible.messages.some((row) => row.href.includes(memberNullConversationId))).toBe(true);
+
+    const hidden = await apiJson<SearchResponse>(
+      member,
+      `/api/search?q=${encodeURIComponent(`nullhiddenmarker${run}`)}`,
+    );
+    expect(hidden.messages).toHaveLength(0);
+
+    const hiddenAttachment = await apiJson<SearchResponse>(
+      member,
+      `/api/search?q=${encodeURIComponent(`hiddenscope${run}.pdf`)}`,
+    );
+    expect(hiddenAttachment.messages.some((row) => row.href.includes(otherNullConversationId))).toBe(false);
   }, 30_000);
 
   it("matches attachment filenames against their message", async () => {

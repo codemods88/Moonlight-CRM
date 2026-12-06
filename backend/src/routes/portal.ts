@@ -68,7 +68,11 @@ portal.get("/portal/invoices/:token", async (c) => {
 portal.get("/portal/invoices/:token/pdf", async (c) => {
   try {
     const invoice = await invoiceForPortal(c.req.param("token"));
-    return sendPdf(c, renderInvoicePdf(invoice), pdfFilename("invoice", invoice.number));
+    return sendPdf(
+      c,
+      renderInvoicePdf(invoice, invoice.creditsMinor),
+      pdfFilename("invoice", invoice.number),
+    );
   } catch (error) {
     return portalError(c, error);
   }

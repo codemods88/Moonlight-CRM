@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { renderDocumentPdf } from "../lib/documentPdf";
+import { creditAdjustedOutstanding } from "./commercialDocuments";
 import { invoiceWorkspaceInclude, quoteWorkspaceInclude } from "./revenue";
 
 export const quotePdfInclude = quoteWorkspaceInclude;
@@ -34,7 +35,7 @@ export function renderQuotePdf(quote: QuotePdfRecord): Uint8Array {
   });
 }
 
-export function renderInvoicePdf(invoice: InvoicePdfRecord): Uint8Array {
+export function renderInvoicePdf(invoice: InvoicePdfRecord, creditsMinor = 0): Uint8Array {
   return renderDocumentPdf({
     title: "Invoice",
     number: invoice.number,
@@ -51,7 +52,13 @@ export function renderInvoicePdf(invoice: InvoicePdfRecord): Uint8Array {
     discountMinor: invoice.discountMinor,
     taxMinor: invoice.taxMinor,
     totalMinor: invoice.totalMinor,
+    creditsMinor,
     amountPaidMinor: invoice.amountPaidMinor,
+    outstandingMinor: creditAdjustedOutstanding(
+      invoice.totalMinor,
+      creditsMinor,
+      invoice.amountPaidMinor,
+    ),
     notes: invoice.notes,
   });
 }

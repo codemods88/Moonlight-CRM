@@ -5,6 +5,7 @@ import { MoneyError } from "../lib/money";
 import {
   CommercialDocumentError,
   createInvoiceDocument,
+  creditAdjustedOutstanding,
   invoiceActiveCreditsMinor,
   type CommercialLineInput,
 } from "./commercialDocuments";
@@ -283,7 +284,11 @@ export async function invoiceForPortal(token: string): Promise<PortalInvoice> {
   return {
     ...invoice,
     creditsMinor,
-    outstandingMinor: invoice.totalMinor + creditsMinor - invoice.amountPaidMinor,
+    outstandingMinor: creditAdjustedOutstanding(
+      invoice.totalMinor,
+      creditsMinor,
+      invoice.amountPaidMinor,
+    ),
   };
 }
 
@@ -321,7 +326,11 @@ export async function recordInvoicePayment(input: RecordPaymentInput) {
       _sum: { totalMinor: true },
     });
     const creditsMinor = credit._sum.totalMinor ?? 0;
-    const outstandingMinor = invoice.totalMinor + creditsMinor - invoice.amountPaidMinor;
+    const outstandingMinor = creditAdjustedOutstanding(
+      invoice.totalMinor,
+      creditsMinor,
+      invoice.amountPaidMinor,
+    );
     if (input.amountMinor > outstandingMinor) {
       throw new MoneyError("Payment amount cannot exceed the invoice balance.");
     }

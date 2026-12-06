@@ -17,7 +17,7 @@ import {
   type PlanLimits,
 } from "../lib/plans";
 
-export type PlanSource = "default" | "manual";
+export type PlanSource = "default" | "manual" | "stripe";
 
 export type WorkspacePlanAssignment = {
   planId: PlanId;
@@ -67,7 +67,7 @@ export async function getWorkspacePlanAssignment(workspaceId: string): Promise<W
   if (!row || row.status !== "active" || !isPlanId(row.planId)) return { ...DEFAULT_ASSIGNMENT };
   return {
     planId: row.planId,
-    source: row.source === "manual" ? "manual" : "default",
+    source: row.source === "manual" ? "manual" : row.source === "stripe" ? "stripe" : "default",
     assignedAt: row.assignedAt,
     assignedById: row.assignedById,
     notes: row.notes,
@@ -116,6 +116,12 @@ export async function setWorkspacePlan(options: {
       notes: options.notes ?? null,
       assignedById: options.assignedById,
       assignedAt: now,
+      provider: null,
+      providerCustomerId: null,
+      providerSubscriptionId: null,
+      trialEndsAt: null,
+      currentPeriodEnd: null,
+      cancelAtPeriodEnd: false,
     },
   });
   return getWorkspaceEntitlements(options.workspaceId);

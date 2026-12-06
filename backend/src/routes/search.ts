@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../lib/prisma";
+import { currentWorkspaceScope, prisma } from "../lib/prisma";
 import { isPostgres } from "../lib/database";
 import { handleRouteError, requireWorkspace } from "../lib/http";
 import { formatWorkspaceMoney, getWorkspaceBehavior } from "../lib/workspaceBehavior";
@@ -18,6 +18,7 @@ search.get("/search", async (c) => {
       return c.json({ contacts: [], companies: [], deals: [], tickets: [], messages: [], outbox: [], total: 0 });
     }
     const allowedMailboxes = await accessibleMailboxIds(user);
+    const visibleOwnerIds = currentWorkspaceScope()?.visibleOwnerIds;
 
     let contactIds: string[] | null = null;
     try {
@@ -73,12 +74,25 @@ search.get("/search", async (c) => {
     // Mailbox access is applied inside the index query. Filtering after LIMIT
     // lets unfiltered rows consume the page and hide matches a restricted user
     // is allowed to see.
-    const mailboxClause =
-      allowedMailboxes === null
-        ? ""
-        : allowedMailboxes.length
-          ? `AND (c."mailboxId" IS NULL OR c."mailboxId" IN (${allowedMailboxes.map((_, index) => (isPostgres() ? `$${index + 3}` : "?")).join(", ")}))`
-          : 'AND c."mailboxId" IS NULL';
+    // Non-mailbox conversations are owner/team scoped, exactly like the
+    // Prisma extension. Without the assignee half of this predicate, a
+    // restricted member could search another user's non-mailbox conversation.
+    const messageParams = [...(allowedMailboxes ?? [])];
+    const placeholder = (index: number) => (isPostgres() ? `$${index + 3}` : "?");
+    let mailboxClause = "";
+    if (allowedMailboxes !== null) {
+      const nullMailboxClause =
+        visibleOwnerIds === undefined
+          ? 'c."mailboxId" IS NULL'
+          : `(c."mailboxId" IS NULL AND c."assigneeId" IN (${visibleOwnerIds
+              .map((_, index) => placeholder(messageParams.length + index))
+              .join(", ")}))`;
+      const mailboxOnlyClause = allowedMailboxes.length
+        ? `c."mailboxId" IN (${allowedMailboxes.map((_, index) => placeholder(index)).join(", ")})`
+        : "";
+      mailboxClause = `AND (${[mailboxOnlyClause, nullMailboxClause].filter(Boolean).join(" OR ")})`;
+      if (visibleOwnerIds !== undefined) messageParams.push(...visibleOwnerIds);
+    }
     try {
       if (isPostgres()) {
         const hits = await prisma.$queryRawUnsafe<{ conversationId: string; id: string }[]>(
@@ -94,7 +108,7 @@ search.get("/search", async (c) => {
            LIMIT 40`,
           workspaceId,
           q,
-          ...(allowedMailboxes ?? []),
+          ...messageParams,
         );
         messageRows = (await prisma.message.findMany({
           where: { id: { in: hits.map((hit) => hit.id) } },
@@ -126,7 +140,7 @@ search.get("/search", async (c) => {
              LIMIT 40`,
             match,
             workspaceId,
-            ...(allowedMailboxes ?? []),
+            ...messageParams,
           );
           messageRows = (await prisma.message.findMany({
             where: { id: { in: hits.map((hit) => hit.messageId) } },
@@ -153,10 +167,15 @@ search.get("/search", async (c) => {
         filename: { contains: q },
         message: {
           spamStatus: { not: "quarantined" },
-          ...(allowedMailboxes
+          ...(allowedMailboxes !== null
             ? {
                 conversation: {
-                  OR: [{ mailboxId: null }, { mailboxId: { in: allowedMailboxes } }],
+                  OR: [
+                    ...(allowedMailboxes.length ? [{ mailboxId: { in: allowedMailboxes } }] : []),
+                    visibleOwnerIds === undefined
+                      ? { mailboxId: null }
+                      : { mailboxId: null, assigneeId: { in: visibleOwnerIds } },
+                  ],
                 },
               }
             : {}),

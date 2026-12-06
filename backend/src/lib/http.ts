@@ -3,6 +3,7 @@ import type { User as DbUser } from "@prisma/client";
 import { auth } from "./auth";
 import { prismaUnscoped } from "./prisma";
 import { errorFields, logger } from "./logger";
+import { errorCodeForStatus } from "./errorCodes";
 import { requestLogPath } from "./requestLog";
 import { sessionIdlePolicy } from "./sessionPolicy";
 
@@ -32,6 +33,7 @@ export type AppEnv = {
   Variables: {
     user: SafeUser;
     sessionId: string;
+    requestId: string;
     sessionUser: SessionUser | null;
     apiKey: { id: string; scopes: string[]; serviceAccountId: string | null } | null;
   };
@@ -58,14 +60,35 @@ export function toSafeUser(user: DbUser): SafeUser {
 
 export class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  errorCode?: string;
+  constructor(status: number, message: string, errorCode?: string) {
     super(message);
     this.status = status;
+    this.errorCode = errorCode;
   }
 }
 
-export function jsonError(c: Context, status: number, message: string) {
-  return c.json({ error: message }, status as 400);
+function requestIdFor(c: Context): string | undefined {
+  const getter = (c as unknown as { get?: (key: string) => unknown }).get;
+  const value = getter?.call(c, "requestId");
+  return typeof value === "string" && value ? value : undefined;
+}
+
+/**
+ * One error envelope for the API. `requestId` is also returned in the
+ * X-Request-Id response header and is the first thing to search in JSON logs.
+ */
+export function jsonError(c: Context, status: number, message: string, code?: string) {
+  const resolved = code ?? errorCodeForStatus(status);
+  c.header("X-Error-Code", resolved);
+  return c.json(
+    {
+      error: message,
+      code: resolved,
+      requestId: requestIdFor(c) ?? null,
+    },
+    status as 400,
+  );
 }
 
 /**
@@ -166,20 +189,19 @@ export function jsonBody<T>(value: unknown): T {
 
 export function handleRouteError(c: Context, error: unknown) {
   if (error instanceof HttpError) {
-    return jsonError(c, error.status, error.message);
+    return jsonError(c, error.status, error.message, error.errorCode);
   }
   const message = error instanceof Error ? error.message : "Something went wrong.";
   if (/Unique constraint/i.test(message)) {
-    return jsonError(c, 409, "That value is already in use.");
+    return jsonError(c, 409, "That value is already in use.", "CONFLICT");
   }
-  const requestId = (c as unknown as { get: (key: string) => unknown }).get("requestId") as
-    | string
-    | undefined;
+  const requestId = requestIdFor(c);
   logger.error("http.error", {
     requestId,
+    errorCode: "INTERNAL_ERROR",
     method: c.req.method,
     path: requestLogPath(c.req.path),
     ...errorFields(error),
   });
-  return jsonError(c, 500, "Something went wrong on our end. Please try again.");
+  return jsonError(c, 500, "Something went wrong on our end. Please try again.", "INTERNAL_ERROR");
 }

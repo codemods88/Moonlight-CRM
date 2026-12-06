@@ -77,6 +77,12 @@ beforeAll(async () => {
     json: { token: created.invite.token },
   });
   memberId = member.userId;
+  // Keep share permission but only own-record scope, so the read-only
+  // re-share guard is tested instead of the route permission gate.
+  await apiJson(dana, `/api/settings/users/${memberId}`, {
+    method: "PATCH",
+    json: { permissions: ["records.read", "records.share", "api_keys.manage"] },
+  });
 
   const danaContact = await apiJson<{ record: { id: string } }>(dana, "/api/contacts", {
     method: "POST",
@@ -138,6 +144,12 @@ describe("access control", () => {
     });
     const after = await request(member, `/api/contacts/${danaContactId}`);
     expect(after.status).toBe(200);
+
+    const reshare = await request(member, `/api/records/contact/${danaContactId}/shares`, {
+      method: "POST",
+      json: { userId: dana.userId, level: "read" },
+    });
+    expect(reshare.status).toBe(403);
 
     await apiJson(dana, `/api/records/contact/${danaContactId}/shares/${share.share.id}`, { method: "DELETE" });
     const revoked = await request(member, `/api/contacts/${danaContactId}`);

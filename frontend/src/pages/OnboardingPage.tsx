@@ -25,6 +25,7 @@ export default function OnboardingPage() {
   const toast = useToast();
   useTitle("Set up your workspace");
   const [params] = useSearchParams();
+  const requestedPlan = params.get("plan") === "growth" || params.get("plan") === "scale" ? params.get("plan")! : "";
   const [name, setName] = useState(() => {
     const fromQuery = params.get("name");
     if (fromQuery) return fromQuery;
@@ -53,7 +54,9 @@ export default function OnboardingPage() {
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
   if (user.bootstrapSetupRequired) return <Navigate to="/setup" replace />;
-  if (user.workspace) return <Navigate to="/contacts" replace />;
+  if (user.workspace) {
+    return <Navigate to={requestedPlan ? `/pricing?plan=${encodeURIComponent(requestedPlan)}` : "/contacts"} replace />;
+  }
 
   const createWorkspace = async () => {
     setError(null);
@@ -79,7 +82,7 @@ export default function OnboardingPage() {
       }
       await refresh();
       toast.success("Workspace created.");
-      navigate("/contacts", { replace: true });
+      navigate(requestedPlan ? `/pricing?plan=${encodeURIComponent(requestedPlan)}` : "/contacts", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the workspace.");
       // The winning request may have completed while this one waited. Refresh

@@ -101,6 +101,38 @@ describe("workspace entitlements and manual overrides", () => {
     expect(((await response.json()) as { error: string }).error).toContain("Super Admin");
   });
 
+  it("does not let a customer assign a paid plan when billing is configured", async () => {
+    const previousSecret = process.env.STRIPE_SECRET_KEY;
+    const previousOrigin = process.env.APP_ORIGIN;
+    const previousOperators = process.env.INSTANCE_ADMIN_EMAILS;
+    const previousPrice = process.env.STRIPE_PRICE_GROWTH;
+    process.env.STRIPE_SECRET_KEY = "sk_test_configured";
+    process.env.APP_ORIGIN = "https://app.moonlight.example";
+    process.env.STRIPE_PRICE_GROWTH = "price_growth";
+    delete process.env.INSTANCE_ADMIN_EMAILS;
+    try {
+      const admin = await login(ADMIN_EMAIL);
+      const response = await request(admin, "/api/settings/plan", {
+        method: "PUT",
+        json: { planId: "scale" },
+      });
+      expect(response.status).toBe(403);
+      expect(((await response.json()) as { error: string }).error).toContain("billed automatically");
+      const view = await request(admin, "/api/settings/plan");
+      expect(view.status).toBe(200);
+      expect(((await view.json()) as { canManagePlan: boolean }).canManagePlan).toBe(false);
+    } finally {
+      if (previousSecret === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = previousSecret;
+      if (previousOrigin === undefined) delete process.env.APP_ORIGIN;
+      else process.env.APP_ORIGIN = previousOrigin;
+      if (previousOperators === undefined) delete process.env.INSTANCE_ADMIN_EMAILS;
+      else process.env.INSTANCE_ADMIN_EMAILS = previousOperators;
+      if (previousPrice === undefined) delete process.env.STRIPE_PRICE_GROWTH;
+      else process.env.STRIPE_PRICE_GROWTH = previousPrice;
+    }
+  });
+
   it("enforces module access at the route middleware", async () => {
     const admin = await login(ADMIN_EMAIL);
     const workspaceId = await workspaceIdFor(admin);

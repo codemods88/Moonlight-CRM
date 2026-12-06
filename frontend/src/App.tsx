@@ -37,6 +37,9 @@ const ImportsPage = lazyWithRetry(() => import("./pages/imports/ImportsPage"));
 const ImportNewPage = lazyWithRetry(() => import("./pages/imports/ImportNewPage"));
 const RevenuePage = lazyWithRetry(() => import("./pages/revenue/RevenuePage"));
 const PortalPage = lazyWithRetry(() => import("./pages/portal/PortalPage"));
+const PricingPage = lazyWithRetry(() => import("./pages/PricingPage"));
+const LegalPage = lazyWithRetry(() => import("./pages/LegalPage"));
+const TroubleshootingPage = lazyWithRetry(() => import("./pages/TroubleshootingPage"));
 
 function Splash() {
   return (
@@ -115,6 +118,30 @@ export default function App() {
               element={
                 <Suspense fallback={<Splash />}>
                   <PortalPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/pricing"
+              element={
+                <Suspense fallback={<Splash />}>
+                  <PricingPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/legal/:doc"
+              element={
+                <Suspense fallback={<Splash />}>
+                  <LegalPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/help/troubleshooting"
+              element={
+                <Suspense fallback={<Splash />}>
+                  <TroubleshootingPage />
                 </Suspense>
               }
             />

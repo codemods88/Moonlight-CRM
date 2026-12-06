@@ -9,6 +9,7 @@ import {
   type Session,
 } from "./helpers";
 import { prismaUnscoped } from "../src/lib/prisma";
+import { createCreditNote } from "../src/services/commercialDocuments";
 import { setWorkspacePlan } from "../src/services/entitlements";
 
 const run = Date.now().toString(36);
@@ -336,6 +337,137 @@ describe("revenue quote-to-invoice flow", () => {
       expect((await request(null, `/api/portal/quotes/${oldToken}`)).status).toBe(404);
     } finally {
       if (quoteId) await prismaUnscoped.quote.deleteMany({ where: { id: quoteId } });
+    }
+  });
+
+  it("allows only one invoice for a quote under concurrent conversion", async () => {
+    const workspace = await prismaUnscoped.workspace.findFirstOrThrow({
+      where: { users: { some: { id: admin.userId } } },
+    });
+    const deal = await prismaUnscoped.deal.findFirstOrThrow({ where: { workspaceId: workspace.id } });
+    const suffix = `${run}-${crypto.randomUUID().slice(0, 6)}`;
+    let quoteId: string | undefined;
+
+    try {
+      const quote = await apiJson<{ record: QuoteRecord }>(admin, "/api/quotes", {
+        method: "POST",
+        json: {
+          dealId: deal.id,
+          number: `Q-RACE-${suffix}`,
+          status: "accepted",
+          currency: "GBP",
+          currencyDecimals: 2,
+          lines: [{ description: "Concurrent conversion scope", quantityMilli: 1_000, unitPriceMinor: 10_000 }],
+        },
+      });
+      quoteId = quote.record.id;
+
+      const responses = await Promise.all([
+        request(admin, `/api/quotes/${quote.record.id}/convert`, {
+          method: "POST",
+          json: { number: `INV-RACE-A-${suffix}` },
+        }),
+        request(admin, `/api/quotes/${quote.record.id}/convert`, {
+          method: "POST",
+          json: { number: `INV-RACE-B-${suffix}` },
+        }),
+      ]);
+      const statuses = responses.map((response) => response.status).sort((a, b) => a - b);
+      expect(statuses[0]).toBe(201);
+      expect([400, 409]).toContain(statuses[1] as number);
+
+      const invoices = await prismaUnscoped.invoice.findMany({ where: { quoteId } });
+      expect(invoices).toHaveLength(1);
+      expect([`INV-RACE-A-${suffix}`, `INV-RACE-B-${suffix}`]).toContain(invoices[0]?.number);
+
+      await expect(
+        (async () => {
+          await prismaUnscoped.invoice.create({
+            data: {
+              workspaceId: workspace.id,
+              quoteId,
+              number: `INV-RACE-DUPLICATE-${suffix}`,
+              currency: "GBP",
+            },
+          });
+        })(),
+      ).rejects.toThrow(/Unique constraint/i);
+    } finally {
+      if (quoteId) await prismaUnscoped.invoice.deleteMany({ where: { quoteId } });
+      if (quoteId) await prismaUnscoped.quote.deleteMany({ where: { id: quoteId } });
+    }
+  });
+
+  it("shows the same credit-adjusted balance in invoice lists and PDFs as the portal", async () => {
+    const workspace = await prismaUnscoped.workspace.findFirstOrThrow({
+      where: { users: { some: { id: admin.userId } } },
+    });
+    const suffix = `${run}-${crypto.randomUUID().slice(0, 6)}`;
+    let invoiceId: string | undefined;
+    let creditNoteId: string | undefined;
+
+    try {
+      const invoice = await apiJson<{ record: InvoiceRecord & { publicToken: string } }>(
+        admin,
+        "/api/invoices",
+        {
+          method: "POST",
+          json: {
+            number: `INV-CREDIT-${suffix}`,
+            currency: "GBP",
+            currencyDecimals: 2,
+            amountPaidMinor: 5_000,
+            lines: [
+              {
+                description: "Credit-adjusted invoice",
+                quantityMilli: 1_000,
+                unitPriceMinor: 36_000,
+              },
+            ],
+          },
+        },
+      );
+      invoiceId = invoice.record.id;
+      const credit = await createCreditNote({
+        workspaceId: workspace.id,
+        invoiceId,
+        number: `CN-${suffix}`,
+        currency: "GBP",
+        lines: [
+          {
+            description: "Service credit",
+            quantityMilli: 1_000,
+            unitPriceMinor: -1_200,
+          },
+        ],
+      });
+      creditNoteId = credit.id;
+      expect(credit.totalMinor).toBe(-1_200);
+
+      const list = await apiJson<{
+        rows: (InvoiceRecord & { creditsMinor: number; outstandingMinor: number })[];
+      }>(admin, "/api/invoices");
+      const listed = list.rows.find((row) => row.id === invoice.record.id);
+      expect(listed).toMatchObject({
+        amountPaidMinor: 5_000,
+        creditsMinor: -1_200,
+        outstandingMinor: 29_800,
+      });
+
+      const portal = await apiJson<{
+        record: { creditsMinor: number; outstandingMinor: number };
+      }>(null, `/api/portal/invoices/${invoice.record.publicToken}`);
+      expect(portal.record).toMatchObject({ creditsMinor: -1_200, outstandingMinor: 29_800 });
+      expect(listed?.outstandingMinor).toBe(portal.record.outstandingMinor);
+
+      const pdf = await request(admin, `/api/invoices/${invoice.record.id}/pdf`);
+      expect(pdf.status).toBe(200);
+      const pdfText = await pdf.text();
+      expect(pdfText).toContain("Credits");
+      expect(pdfText).toContain("GBP 298.00");
+    } finally {
+      if (creditNoteId) await prismaUnscoped.creditNote.deleteMany({ where: { id: creditNoteId } });
+      if (invoiceId) await prismaUnscoped.invoice.deleteMany({ where: { id: invoiceId } });
     }
   });
 

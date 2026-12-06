@@ -94,12 +94,24 @@ test("quote-to-invoice UI flow with portal acceptance, payment and PDFs", async 
 
   const invoiceRow = page.locator("tbody tr").filter({ hasText: invoice!.number });
   await expect(invoiceRow).toBeVisible();
-  await invoiceRow.getByRole("button", { name: "Payment" }).click();
+  await invoiceRow.getByRole("button", { name: "Payment", exact: true }).click();
   const paymentDialog = page.getByRole("dialog");
   await expect(paymentDialog).toContainText("Record payment");
+  const paymentReference = `E2E-PAY-${quoteNumber}`;
+  await paymentDialog.getByLabel("Reference").fill(paymentReference);
   await paymentDialog.getByRole("button", { name: "Record payment" }).click();
   await expect(page.getByText("Payment recorded.")).toBeVisible();
-  await expect(page.locator("tbody tr").filter({ hasText: invoice!.number })).toContainText("paid");
+  const paidInvoiceRow = page.locator("tbody tr").filter({ hasText: invoice!.number });
+  await expect(paidInvoiceRow).toContainText("paid");
+
+  await paidInvoiceRow.getByRole("button", { name: `Payment history for ${invoice!.number}` }).click();
+  const historyDialog = page.getByRole("dialog");
+  await expect(historyDialog).toContainText("Payment history");
+  await expect(historyDialog).toContainText("Bank transfer");
+  await expect(historyDialog).toContainText(paymentReference);
+  await expect(historyDialog).toContainText("$9,500");
+  await historyDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(historyDialog).not.toBeVisible();
 
   const invoicePdf = await page.request.get(`/api/invoices/${invoice!.id}/pdf`);
   expect(invoicePdf.status()).toBe(200);

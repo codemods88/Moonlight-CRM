@@ -83,8 +83,10 @@ recordShares.post("/records/:type/:id/shares", async (c) => {
     const userId = typeof body.userId === "string" ? body.userId : null;
     const teamId = typeof body.teamId === "string" ? body.teamId : null;
     const level = body.level === "write" ? "write" : "read";
-    if (level === "write" && !canWriteRecord(type, id, record.ownerId)) {
-      return jsonError(c, 403, "You can only re-share this record for reading.");
+    // A read-only share recipient must not be able to widen access by
+    // re-sharing the record, even at read level.
+    if (!canWriteRecord(type, id, record.ownerId)) {
+      return jsonError(c, 403, "You need write access to share this record.");
     }
     if (Boolean(userId) === Boolean(teamId)) {
       return jsonError(c, 400, "Choose one user or one team to share with.");

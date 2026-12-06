@@ -36,6 +36,7 @@ import mailboxExport from "./mailboxExport";
 import events from "./events";
 import unsubscribe from "./unsubscribe";
 import portal from "./portal";
+import billing from "./billing";
 import { getSessionUser, HttpError, toSafeUser, type AppEnv } from "../lib/http";
 import { authenticateApiKey } from "../lib/apiKeys";
 import {
@@ -100,6 +101,7 @@ api.use("*", async (c, next) => {
     (path === "/settings" ||
       (path.startsWith("/settings/") && !apiKeyCanReadAudit) ||
       path.startsWith("/account") ||
+      (path.startsWith("/billing") && path !== "/billing/catalog") ||
       (path.startsWith("/workspaces") && !apiKeyCanInvite))
   ) {
     return c.json({ error: "API keys cannot access account or workspace administration routes." }, 403);
@@ -354,6 +356,7 @@ api.route("/", quarantine);
 api.route("/", attachments);
 api.route("/", unsubscribe);
 api.route("/", portal);
+api.route("/", billing);
 api.route("/", events);
 api.route("/", views);
 api.route("/", contacts);

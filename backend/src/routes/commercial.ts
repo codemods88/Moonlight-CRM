@@ -22,6 +22,8 @@ import {
   CommercialDocumentError,
   createInvoiceDocument,
   createQuoteDocument,
+  creditAdjustedOutstanding,
+  invoiceActiveCreditsMinor,
   updateInvoiceDocument,
   updateQuoteDocument,
   type CommercialLineInput,
@@ -457,7 +459,12 @@ commercial.get("/invoices/:id/pdf", async (c) => {
       include: invoicePdfInclude,
     });
     if (!invoice) return jsonError(c, 404, "That invoice could not be found.");
-    return sendPdf(c, renderInvoicePdf(invoice), pdfFilename("invoice", invoice.number));
+    const creditsMinor = await invoiceActiveCreditsMinor(invoice.id, workspaceId);
+    return sendPdf(
+      c,
+      renderInvoicePdf(invoice, creditsMinor),
+      pdfFilename("invoice", invoice.number),
+    );
   } catch (error) {
     return handleRouteError(c, error);
   }
@@ -481,13 +488,37 @@ commercial.delete("/quotes/:id", async (c) => {
 
 commercial.get("/invoices", async (c) => {
   try {
-    await requireWorkspace(c);
+    const { workspaceId } = await requireWorkspace(c);
     const rows = await prisma.invoice.findMany({
       include: invoiceCustomerInclude,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 500,
     });
-    return c.json({ rows });
+    const invoiceIds = rows.map((invoice) => invoice.id);
+    const creditGroups = invoiceIds.length
+      ? await prismaUnscoped.creditNote.groupBy({
+          by: ["invoiceId"],
+          where: { workspaceId, invoiceId: { in: invoiceIds }, status: { not: "void" } },
+          _sum: { totalMinor: true },
+        })
+      : [];
+    const creditsByInvoice = new Map(
+      creditGroups.map((group) => [group.invoiceId, group._sum.totalMinor ?? 0]),
+    );
+    return c.json({
+      rows: rows.map((invoice) => {
+        const creditsMinor = creditsByInvoice.get(invoice.id) ?? 0;
+        return {
+          ...invoice,
+          creditsMinor,
+          outstandingMinor: creditAdjustedOutstanding(
+            invoice.totalMinor,
+            creditsMinor,
+            invoice.amountPaidMinor,
+          ),
+        };
+      }),
+    });
   } catch (error) {
     return handleRouteError(c, error);
   }

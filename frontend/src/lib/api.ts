@@ -1,10 +1,20 @@
 export class ApiError extends Error {
   status: number;
+  code: string | null;
+  requestId: string | null;
   details?: unknown;
-  constructor(message: string, status = 500, details?: unknown) {
+  constructor(
+    message: string,
+    status = 500,
+    details?: unknown,
+    code: string | null = null,
+    requestId: string | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
+    this.requestId = requestId;
     this.details = details;
   }
 }
@@ -47,18 +57,27 @@ async function request<T>(method: string, path: string, body?: unknown, options:
   if (!response.ok) {
     let message = "Something went wrong. Please try again.";
     let details: unknown;
+    let code: string | null = null;
+    let requestId: string | null = response.headers.get("x-request-id");
     try {
       const data = await response.json();
       if (typeof data?.error === "string") message = data.error;
       else if (typeof data?.message === "string") message = data.message;
+      if (typeof data?.code === "string") code = data.code;
+      if (typeof data?.requestId === "string") requestId = data.requestId;
       details = data;
     } catch {
       /* non-JSON error */
     }
+    // 5xx responses are the ones support needs to trace. Keep the reference
+    // visible wherever the existing toast or error state renders the message.
+    if (response.status >= 500 && requestId && !message.includes(requestId)) {
+      message = `${message} (Reference: ${requestId})`;
+    }
     if (response.status === 401) {
       window.dispatchEvent(new CustomEvent("auth:expired"));
     }
-    throw new ApiError(message, response.status, details);
+    throw new ApiError(message, response.status, details, code, requestId);
   }
 
   if (options.raw) return response as unknown as T;

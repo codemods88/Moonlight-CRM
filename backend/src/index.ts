@@ -1,10 +1,25 @@
 import { ensureAuthSecret } from "./lib/authSecret";
+import { errorFields, logger } from "./lib/logger";
 
 // The secret must exist before Better Auth (and anything importing it) loads.
 ensureAuthSecret();
 
+function fatal(code: string, error: unknown): void {
+  logger.error("process.fatal", { errorCode: code, ...errorFields(error) });
+  process.exit(1);
+}
+
+process.on("uncaughtException", (error) => fatal("PROCESS_UNCAUGHT_EXCEPTION", error));
+process.on("unhandledRejection", (reason) => fatal("PROCESS_UNHANDLED_REJECTION", reason));
+
 const { startServer } = await import("./server");
-const server = await startServer();
+let server: Awaited<ReturnType<typeof startServer>>;
+try {
+  server = await startServer();
+} catch (error) {
+  fatal("PROCESS_STARTUP_FAILED", error);
+  throw error;
+}
 
 let shuttingDown = false;
 

@@ -73,6 +73,24 @@ export const PLAN_CATALOG: readonly PlanDefinition[] = [
   },
 ];
 
+export type PlanPricing = {
+  currency: string;
+  currencyDecimals: number;
+  monthlyMinor: number;
+};
+
+/**
+ * Published list prices. Stripe price IDs remain deployment configuration;
+ * these values are only used for the public pricing page and sales copy.
+ */
+export const PLAN_PRICING: Record<PlanId, PlanPricing> = {
+  core: { currency: "GBP", currencyDecimals: 2, monthlyMinor: 0 },
+  growth: { currency: "GBP", currencyDecimals: 2, monthlyMinor: 4_900 },
+  scale: { currency: "GBP", currencyDecimals: 2, monthlyMinor: 14_900 },
+};
+
+export const BILLING_TRIAL_DAYS = 14;
+
 export const DEFAULT_PLAN_ID: PlanId = "core";
 export const PLAN_BY_ID = new Map<PlanId, PlanDefinition>(PLAN_CATALOG.map((plan) => [plan.id, plan]));
 

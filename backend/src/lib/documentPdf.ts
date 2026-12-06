@@ -29,7 +29,9 @@ export type PdfDocumentInput = {
   discountMinor: number;
   taxMinor: number;
   totalMinor: number;
+  creditsMinor?: number;
   amountPaidMinor?: number;
+  outstandingMinor?: number;
   notes?: string | null;
 };
 
@@ -150,11 +152,18 @@ export function renderDocumentPdf(input: PdfDocumentInput): Uint8Array {
   }
   totalRow("Tax", money(input.taxMinor, input.currency, input.currencyDecimals));
   totalRow("Total", money(input.totalMinor, input.currency, input.currencyDecimals), true);
+  if (input.creditsMinor) {
+    totalRow("Credits", money(input.creditsMinor, input.currency, input.currencyDecimals));
+  }
   if (input.amountPaidMinor !== undefined) {
     totalRow("Paid", money(input.amountPaidMinor, input.currency, input.currencyDecimals));
     totalRow(
       "Balance due",
-      money(input.totalMinor - input.amountPaidMinor, input.currency, input.currencyDecimals),
+      money(
+        input.outstandingMinor ?? input.totalMinor - input.amountPaidMinor,
+        input.currency,
+        input.currencyDecimals,
+      ),
       true,
     );
   }

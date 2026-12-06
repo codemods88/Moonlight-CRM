@@ -9,6 +9,16 @@ const SECRET_KEY =
 // key's database id, must stay visible for correlation.
 const SAFE_KEYS = new Set(["apiKeyId", "apiKeyPrefix", "keyId", "sessionId", "requestId"]);
 
+function redactText(value: string): string {
+  return value
+    .replace(/(postgres(?:ql)?:\/\/)([^@\s]+)@/gi, "$1[redacted]@")
+    .replace(/\b(bearer)\s+[A-Za-z0-9._~+\/-]+=*/gi, "$1 [redacted]")
+    .replace(
+      /\b(password|passwd|secret|token|api[-_]?key|authorization)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      "$1$2[redacted]",
+    );
+}
+
 function configuredLevel(): LogLevel {
   const value = (process.env.LOG_LEVEL ?? "").toLowerCase();
   if (value === "debug" || value === "info" || value === "warn" || value === "error") return value;
@@ -22,7 +32,10 @@ function configuredLevel(): LogLevel {
  */
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 6) return "[truncated]";
-  if (typeof value === "string") return value.length > 2000 ? `${value.slice(0, 2000)}…` : value;
+  if (typeof value === "string") {
+    const safe = redactText(value);
+    return safe.length > 2000 ? `${safe.slice(0, 2000)}…` : safe;
+  }
   if (value === null || value === undefined) return value;
   if (typeof value !== "object") return value;
   if (value instanceof Error) {
@@ -75,7 +88,11 @@ export const logger: BoundLogger = bind({});
 /** Normalises an unknown error into log-safe fields. */
 export function errorFields(error: unknown): LogFields {
   if (error instanceof Error) {
-    return { errorName: error.name, errorMessage: error.message, stack: error.stack };
+    return {
+      errorName: error.name,
+      errorMessage: redactText(error.message),
+      stack: error.stack ? redactText(error.stack) : undefined,
+    };
   }
-  return { errorMessage: String(error) };
+  return { errorMessage: redactText(String(error)) };
 }

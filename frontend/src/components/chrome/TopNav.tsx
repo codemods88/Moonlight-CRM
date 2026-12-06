@@ -10,6 +10,7 @@ import {
   Contact,
   Handshake,
   Inbox,
+  LifeBuoy,
   LogOut,
   Mail,
   Phone,
@@ -188,10 +189,10 @@ export function TopNav() {
     }
   };
 
-  const openNotifications = async (toggle: () => void) => {
-    toggle();
-    setNotifOpen(true);
-    await loadNotifications();
+  const toggleNotifications = async () => {
+    const next = !notifOpen;
+    setNotifOpen(next);
+    if (next) await loadNotifications();
   };
 
   if (!user) return null;
@@ -390,7 +391,15 @@ export function TopNav() {
                 ))}
               </div>
               <div className="popover-footer">
-                <div className="tiny muted">
+                <Link
+                  to="/help/troubleshooting"
+                  className="menu-item"
+                  onClick={() => setHelpOpen(false)}
+                  style={{ padding: "8px 10px" }}
+                >
+                  <LifeBuoy size={15} strokeWidth={1.75} /> Troubleshooting &amp; recovery
+                </Link>
+                <div className="tiny muted" style={{ marginTop: 4 }}>
                   Emails and sequences are recorded in the workspace outbox, never delivered.
                 </div>
               </div>
@@ -408,7 +417,7 @@ export function TopNav() {
             className="icon-btn"
             aria-label={overdueCount > 0 ? `Notifications, ${overdueCount > 9 ? "9+" : overdueCount} overdue` : "Notifications"}
             title="Notifications"
-            onClick={() => void openNotifications(() => setNotifOpen((value) => !value))}
+            onClick={() => void toggleNotifications()}
           >
             <Bell size={17} strokeWidth={1.75} />
             {overdueCount > 0 ? <span className="dot-badge">{overdueCount > 9 ? "9+" : overdueCount}</span> : null}

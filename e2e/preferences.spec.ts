@@ -13,11 +13,12 @@ async function login(page: Page) {
 
 async function restoreDefaults(page: Page) {
   await page.evaluate(async () => {
-    await fetch("/api/settings/workspace", {
+    const response = await fetch("/api/settings/workspace", {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Moonlight-CSRF": "1" },
       body: JSON.stringify({ currency: "USD", brandColor: "#FF7A59" }),
     });
+    if (!response.ok) throw new Error(`Preference cleanup failed: ${response.status}`);
   });
 }
 

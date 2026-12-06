@@ -6,6 +6,7 @@ import {
   CreditCard,
   Download,
   FileText,
+  History,
   Plus,
   ReceiptText,
   Send,
@@ -29,7 +30,7 @@ import { api } from "../../lib/api";
 import { useApi, useTitle } from "../../lib/hooks";
 import { useAuth } from "../../lib/auth";
 import { useToast } from "../../lib/toast";
-import { formatDate } from "../../lib/format";
+import { formatDate, formatDateTime } from "../../lib/format";
 
 type CustomerDeal = {
   id: string;
@@ -86,6 +87,8 @@ type Invoice = {
   taxMinor: number;
   totalMinor: number;
   amountPaidMinor: number;
+  creditsMinor: number;
+  outstandingMinor: number;
   notes: string | null;
   issuedAt: string;
   dueAt: string | null;
@@ -106,6 +109,30 @@ type Product = {
   taxRateBasisPoints: number;
   active: boolean;
 };
+
+type InvoicePayment = {
+  id: string;
+  amountMinor: number;
+  currency: string;
+  currencyDecimals: number;
+  method: string;
+  reference: string | null;
+  notes: string | null;
+  receivedAt: string;
+  createdAt: string;
+};
+
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  bank_transfer: "Bank transfer",
+  card: "Card",
+  cash: "Cash",
+  cheque: "Cheque",
+  other: "Other",
+};
+
+function paymentMethodLabel(method: string): string {
+  return PAYMENT_METHOD_LABELS[method] ?? method.replace(/_/g, " ");
+}
 
 type DealLite = { id: string; name: string; company?: { name: string } | null };
 
@@ -186,6 +213,7 @@ export default function RevenuePage() {
   const [tab, setTab] = useState<Tab>("quotes");
   const [quoteEditor, setQuoteEditor] = useState<Quote | null | undefined>(undefined);
   const [paymentInvoice, setPaymentInvoice] = useState<Invoice | null>(null);
+  const [historyInvoice, setHistoryInvoice] = useState<Invoice | null>(null);
   const [productEditor, setProductEditor] = useState<Product | null | undefined>(undefined);
 
   const quotes = useApi<{ rows: Quote[] }>(canUseRevenue ? "/quotes" : null);
@@ -384,6 +412,7 @@ export default function RevenuePage() {
                       <th>Status</th>
                       <th>Total</th>
                       <th>Paid</th>
+                      <th>Credits</th>
                       <th>Balance</th>
                       <th>Due</th>
                       <th aria-label="Actions" />
@@ -391,7 +420,6 @@ export default function RevenuePage() {
                   </thead>
                   <tbody>
                     {allInvoices.map((invoice) => {
-                      const balance = invoice.totalMinor - invoice.amountPaidMinor;
                       return (
                         <tr key={invoice.id}>
                           <td>
@@ -408,8 +436,11 @@ export default function RevenuePage() {
                           <td className="mono">
                             {formatMoney(invoice.amountPaidMinor, invoice.currency, invoice.currencyDecimals)}
                           </td>
+                          <td className="mono">
+                            {formatMoney(invoice.creditsMinor, invoice.currency, invoice.currencyDecimals)}
+                          </td>
                           <td className="mono cell-strong">
-                            {formatMoney(balance, invoice.currency, invoice.currencyDecimals)}
+                            {formatMoney(invoice.outstandingMinor, invoice.currency, invoice.currencyDecimals)}
                           </td>
                           <td className="muted">{invoice.dueAt ? formatDate(invoice.dueAt) : "—"}</td>
                           <td>
@@ -417,6 +448,12 @@ export default function RevenuePage() {
                               <Button size="sm" variant="outline" onClick={() => setPaymentInvoice(invoice)}>
                                 <CreditCard size={14} /> Payment
                               </Button>
+                              <IconButton
+                                label={`Payment history for ${invoice.number}`}
+                                onClick={() => setHistoryInvoice(invoice)}
+                              >
+                                <History size={15} />
+                              </IconButton>
                               <IconButton
                                 label={`Download invoice ${invoice.number} PDF`}
                                 onClick={() =>
@@ -535,6 +572,10 @@ export default function RevenuePage() {
             invoices.reload();
           }}
         />
+      ) : null}
+
+      {historyInvoice ? (
+        <PaymentHistoryModal invoice={historyInvoice} onClose={() => setHistoryInvoice(null)} />
       ) : null}
 
       {productEditor !== undefined ? (
@@ -974,6 +1015,73 @@ function QuoteEditor({
   );
 }
 
+function PaymentHistoryModal({ invoice, onClose }: { invoice: Invoice; onClose: () => void }) {
+  const history = useApi<{ rows: InvoicePayment[] }>(`/invoices/${invoice.id}/payments`);
+  const rows = history.data?.rows ?? [];
+  const totalMinor = rows.reduce((sum, payment) => sum + payment.amountMinor, 0);
+
+  return (
+    <Modal
+      open
+      size="lg"
+      title={`Payment history · ${invoice.number}`}
+      subtitle={
+        rows.length
+          ? `${rows.length} ${rows.length === 1 ? "receipt" : "receipts"} · ${formatMoney(
+              totalMinor,
+              invoice.currency,
+              invoice.currencyDecimals,
+            )} received`
+          : "No receipts recorded yet."
+      }
+      onClose={onClose}
+      footer={
+        <Button variant="outline" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
+      {history.error ? (
+        <ErrorState message={history.error} onRetry={history.reload} />
+      ) : history.loading && !history.data ? (
+        <LoadingState label="Loading payment history" />
+      ) : rows.length === 0 ? (
+        <div className="empty-state">
+          <h3>No payments recorded</h3>
+          <p>Receipts recorded against this invoice will appear here.</p>
+        </div>
+      ) : (
+        <div className="table-wrap short">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Method</th>
+                <th>Reference</th>
+                <th>Notes</th>
+                <th>Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((payment) => (
+                <tr key={payment.id}>
+                  <td className="muted">{formatDateTime(payment.receivedAt)}</td>
+                  <td>{paymentMethodLabel(payment.method)}</td>
+                  <td className="muted">{payment.reference ?? "—"}</td>
+                  <td className="muted">{payment.notes ?? "—"}</td>
+                  <td className="mono cell-strong">
+                    {formatMoney(payment.amountMinor, payment.currency, payment.currencyDecimals)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 function PaymentModal({
   invoice,
   onClose,
@@ -984,7 +1092,7 @@ function PaymentModal({
   onSaved: () => void;
 }) {
   const toast = useToast();
-  const outstanding = Math.max(0, invoice.totalMinor - invoice.amountPaidMinor);
+  const outstanding = Math.max(0, invoice.outstandingMinor);
   const [amount, setAmount] = useState((outstanding / 10 ** invoice.currencyDecimals).toFixed(invoice.currencyDecimals));
   const [method, setMethod] = useState("bank_transfer");
   const [reference, setReference] = useState("");
@@ -1030,11 +1138,11 @@ function PaymentModal({
         </Field>
         <Field label="Method">
           <Select value={method} onChange={(event) => setMethod(event.target.value)}>
-            <option value="bank_transfer">Bank transfer</option>
-            <option value="card">Card</option>
-            <option value="cash">Cash</option>
-            <option value="cheque">Cheque</option>
-            <option value="other">Other</option>
+            {Object.entries(PAYMENT_METHOD_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </Select>
         </Field>
         <Field label="Reference">

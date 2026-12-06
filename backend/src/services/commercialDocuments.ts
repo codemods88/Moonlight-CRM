@@ -344,6 +344,15 @@ export async function invoiceActiveCreditsMinor(
   return result._sum.totalMinor ?? 0;
 }
 
+/** One balance calculation for the invoice list, PDFs, portal and payments. */
+export function creditAdjustedOutstanding(
+  invoiceTotalMinor: number,
+  creditsMinor: number,
+  amountPaidMinor: number,
+): number {
+  return invoiceTotalMinor + creditsMinor - amountPaidMinor;
+}
+
 export type InvoiceReconciliation = {
   invoiceTotalMinor: number;
   creditsMinor: number;
@@ -366,7 +375,11 @@ export async function invoiceReconciliation(
     invoiceTotalMinor: invoice.totalMinor,
     creditsMinor,
     amountPaidMinor: invoice.amountPaidMinor,
-    outstandingMinor: invoice.totalMinor + creditsMinor - invoice.amountPaidMinor,
+    outstandingMinor: creditAdjustedOutstanding(
+      invoice.totalMinor,
+      creditsMinor,
+      invoice.amountPaidMinor,
+    ),
   };
 }
 

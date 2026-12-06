@@ -83,7 +83,16 @@ export function rateLimit(name: string, limit: number, windowMs: number) {
     if (!result.ok) {
       c.header("Retry-After", String(result.retryAfter));
       c.header("Cache-Control", "no-store");
-      return c.json({ error: "Too many requests. Please try again shortly." }, 429);
+      const requestId = (c as unknown as { get: (key: string) => unknown }).get("requestId");
+      c.header("X-Error-Code", "RATE_LIMITED");
+      return c.json(
+        {
+          error: "Too many requests. Please try again shortly.",
+          code: "RATE_LIMITED",
+          requestId: typeof requestId === "string" ? requestId : null,
+        },
+        429,
+      );
     }
     return next();
   };

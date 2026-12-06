@@ -117,7 +117,7 @@ Open **Settings → API access** to create a service account and issue a key. Th
 | `BACKUP_DIR` | Backup output directory (default `backups/`; Docker uses `/data/backups`) |
 | `BACKUP_REMOTE_DIR` | Optional mounted offsite/remote directory for a second copy |
 | `BACKUP_ENCRYPTION_KEY` | Optional AES-256-GCM key for encrypted backups (at least 16 characters) |
-| `INSTANCE_ADMIN_EMAILS` | Comma-separated Super Admin emails allowed to manage backups on a multi-workspace instance |
+| `INSTANCE_ADMIN_EMAILS` | Comma-separated Super Admin emails allowed to manage backups on a multi-workspace instance, and to override plans manually when billing is configured |
 | `AUDIT_RETENTION_DAYS` | Delete audit entries older than this many days; unset or `0` keeps them forever |
 | `LOG_LEVEL` | `debug`, `info`, `warn` or `error`; defaults to `info` in production and `debug` elsewhere |
 | `METRICS_TOKEN` | Optional bearer token for `/api/metrics`; without it a Super Admin session is required |
@@ -220,6 +220,35 @@ docker compose -f docker-compose.postgres.yml exec -T db \
 ```
 
 The app can also run scheduled backups for PostgreSQL when the image includes the client tools (it does). Backups are written to `BACKUP_DIR`; in the PostgreSQL Compose file that is the `moonlight-backups` volume, separate from the database volume so a damaged database volume does not take the only backup with it.
+
+### Billing
+
+Billing is optional. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
+`STRIPE_PRICE_GROWTH`, `STRIPE_PRICE_SCALE` and `APP_ORIGIN` to enable
+self-serve subscriptions. `STRIPE_TRIAL_DAYS` defaults to `14`; the catalog
+publishes Growth and Scale in GBP and leaves Core free. Create monthly recurring
+prices in Stripe, point a webhook at `POST /api/billing/webhook` for
+`checkout.session.completed` and `customer.subscription.*`, and enable Stripe
+Tax and the customer portal in the Stripe dashboard.
+
+Card subscriptions use Stripe Checkout with automatic tax, a billing address,
+tax-ID collection and promotion codes. Customers that need to pay by invoice can
+start a `send_invoice` subscription with 30 days until due from the pricing page;
+their plan activates once Stripe accepts the subscription and returns to Core if
+it is cancelled. Manual plan assignment is restricted to an operator listed in
+`INSTANCE_ADMIN_EMAILS` when billing is configured, so a customer cannot grant
+itself a paid entitlement by editing the plan selector.
+
+Public pages: `/pricing`, `/legal/eula`, `/legal/dpa` and `/legal/privacy`.
+
+### Recovery and incident response
+
+Use `docs/MOONLIGHT_DISASTER_RECOVERY.md` when the API crashes, a deployment fails, the database is
+unavailable or a restore is required. The runbook includes the error-code lookup, request-ID log search,
+severity levels, rollback/restore commands, first-admin recovery, billing webhook checks, restore drills and
+the handover template for the next developer or administrator. The browser crash screen and
+`/help/troubleshooting` preserve a local error reference and diagnostic report; neither uploads customer data
+automatically.
 
 ### Concurrency limits
 

@@ -165,3 +165,11 @@ Then sign in, create a workspace, add a contact and confirm the audit log record
 - Data: stop the API, restore the pre-deploy backup, restart. Never restore over a live database.
 - The UK-default change affects only newly created workspaces; rolling back the application does not require touching existing data.
 - The audit chain starts at sequence 1 for new entries; pre-chain rows remain readable as legacy entries.
+
+## 11. Incident and disaster recovery
+
+Use `docs/MOONLIGHT_DISASTER_RECOVERY.md` for crash recovery, error-code lookup, log/request-ID searches,
+database restore, rollback, auth lockout, billing webhook failures and the post-incident handover. The browser
+crash screen shows a `MOON-...` reference and the public `/help/troubleshooting` page keeps the last 20
+browser-side reports locally for copying into a support ticket. Fill in the runbook's owner/contact table and
+approve its RTO/RPO targets before launch.

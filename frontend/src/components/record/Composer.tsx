@@ -289,6 +289,16 @@ export function ActivityComposer({
                 aria-label="Note body"
                 data-placeholder="Write a note about this record…"
                 onInput={(event) => setNote((event.target as HTMLDivElement).innerHTML)}
+                onPaste={(event) => {
+                  const html = event.clipboardData.getData("text/html");
+                  const text = event.clipboardData.getData("text/plain");
+                  if (!html && !text) return;
+                  event.preventDefault();
+                  // Pasting untrusted HTML into a live contenteditable can fire
+                  // handlers before the save-time sanitizer runs.
+                  if (html) document.execCommand("insertHTML", false, sanitizeHtml(html));
+                  else document.execCommand("insertText", false, text);
+                }}
               />
             </div>
             <label className="inline" style={{ gap: 8, cursor: "pointer" }}>

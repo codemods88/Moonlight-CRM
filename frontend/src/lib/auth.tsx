@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "./api";
+import { clearClientErrors } from "./errorContext";
 import { configureWorkspaceFormat } from "./format";
 import type { AuthUser } from "../types";
 
@@ -135,6 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const handler = () => {
+      clearClientErrors();
       setUser(null);
       setSessionPolicy(null);
       setEntitlements([]);
@@ -191,6 +193,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await api.post("/auth/sign-out", {});
     } finally {
       clearOnboardingDrafts();
+      // Browser diagnostics are per-account. Never expose one user's error text
+      // (which can contain record data) to the next user of a shared browser.
+      clearClientErrors();
       setUser(null);
       setSessionPolicy(null);
       setEntitlements([]);

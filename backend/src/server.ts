@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { prisma, prismaUnscoped } from "./lib/prisma";
-import { handleRouteError } from "./lib/http";
+import { handleRouteError, jsonError } from "./lib/http";
 import { handleAuthRequest } from "./lib/authHandler";
 import api from "./routes";
 import { startSequenceScheduler } from "./services/sequenceScheduler";
@@ -87,43 +87,6 @@ export async function startServer() {
     }
   });
 
-  app.use("/api/*", async (c, next) => {
-    const method = c.req.method.toUpperCase();
-    if (!["GET", "HEAD", "OPTIONS"].includes(method) && !c.req.path.startsWith("/api/auth/")) {
-      const origin = c.req.header("origin");
-      const site = c.req.header("sec-fetch-site");
-      const allowed = new Set(
-        [
-          process.env.APP_ORIGIN,
-          process.env.BETTER_AUTH_URL,
-          ...(process.env.TRUSTED_ORIGINS ?? "").split(","),
-        ]
-          .map((value) => value?.trim().replace(/\/+$/, ""))
-          .filter((value): value is string => Boolean(value)),
-      );
-      const host = c.req.header("host");
-      if (host) {
-        // A TLS-terminating proxy may forward the public Host without an
-        // x-forwarded-proto header. Both schemes for that same host are safe.
-        allowed.add(`http://${host}`);
-        allowed.add(`https://${host}`);
-      }
-      if (site === "cross-site" || (origin && !allowed.has(origin.replace(/\/+$/, "")))) {
-        return c.json({ error: "Request origin is not allowed." }, 403);
-      }
-      // Cookie-authenticated mutations also need a header a cross-site form
-      // cannot set. Bearer API keys are not ambient credentials and are exempt.
-      const bearer = c.req.header("authorization")?.trim() ?? "";
-      if (!bearer.startsWith("Bearer mk_") && c.req.header("x-moonlight-csrf") !== "1") {
-        return c.json(
-          { error: "This request is missing its CSRF protection header.", code: "CSRF_REQUIRED" },
-          403,
-        );
-      }
-    }
-    await next();
-  });
-
   app.use("*", async (c, next) => {
     const supplied = c.req.header("x-request-id");
     const requestId =
@@ -145,11 +108,13 @@ export async function startServer() {
         | { user?: { id?: string; workspaceId?: string | null; role?: string } }
         | null;
       const apiKey = vars.get("apiKey") as { id?: string } | null;
+      const errorCode = c.res.headers.get("x-error-code") ?? undefined;
       const fields = {
         requestId,
         method: c.req.method,
         path: requestLogPath(c.req.path),
         status,
+        errorCode,
         durationMs,
         userId: sessionUser?.user?.id,
         workspaceId: sessionUser?.user?.workspaceId ?? undefined,
@@ -160,6 +125,51 @@ export async function startServer() {
       else if (status >= 400) logger.warn("http.request", fields);
       else logger.info("http.request", fields);
     }
+  });
+
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    const signatureVerifiedWebhook = c.req.path === "/api/billing/webhook";
+    // The token is the capability for RFC 8058 one-click unsubscribe; mail
+    // clients POST it without a browser CSRF header or Origin.
+    const tokenVerifiedUnsubscribe =
+      method === "POST" && /^\/api\/unsubscribe\/[^/]+$/.test(c.req.path);
+    if (
+      !["GET", "HEAD", "OPTIONS"].includes(method) &&
+      !c.req.path.startsWith("/api/auth/") &&
+      !signatureVerifiedWebhook &&
+      !tokenVerifiedUnsubscribe
+    ) {
+      const origin = c.req.header("origin");
+      const site = c.req.header("sec-fetch-site");
+      const allowed = new Set(
+        [
+          process.env.APP_ORIGIN,
+          process.env.BETTER_AUTH_URL,
+          ...(process.env.TRUSTED_ORIGINS ?? "").split(","),
+        ]
+          .map((value) => value?.trim().replace(/\/+$/, ""))
+          .filter((value): value is string => Boolean(value)),
+      );
+      const host = c.req.header("host");
+      if (host) {
+        // A TLS-terminating proxy may forward the public Host without an
+        // x-forwarded-proto header. Both schemes for that same host are safe.
+        allowed.add(`http://${host}`);
+        allowed.add(`https://${host}`);
+      }
+      if (site === "cross-site" || (origin && !allowed.has(origin.replace(/\/+$/, "")))) {
+        return jsonError(c, 403, "Request origin is not allowed.", "FORBIDDEN");
+      }
+      // Cookie-authenticated mutations also need a header a cross-site form
+      // cannot set. Bearer API keys are not ambient credentials and are exempt.
+      // Stripe signs webhooks, so they authenticate with their signature instead.
+      const bearer = c.req.header("authorization")?.trim() ?? "";
+      if (!bearer.startsWith("Bearer mk_") && c.req.header("x-moonlight-csrf") !== "1") {
+        return jsonError(c, 403, "This request is missing its CSRF protection header.", "CSRF_REQUIRED");
+      }
+    }
+    await next();
   });
 
   // Sensitive unauthenticated or credential-handling routes get a local burst
@@ -188,7 +198,18 @@ export async function startServer() {
       return c.json({ ok: true, app: "Moonlight CRM", db: "ok" });
     } catch (error) {
       console.error("[health] database check failed", error);
-      return c.json({ ok: false, app: "Moonlight CRM", db: "down" }, 503);
+      const requestId = (c as unknown as { get: (key: string) => unknown }).get("requestId");
+      c.header("X-Error-Code", "DB_UNAVAILABLE");
+      return c.json(
+        {
+          ok: false,
+          app: "Moonlight CRM",
+          db: "down",
+          code: "DB_UNAVAILABLE",
+          requestId: typeof requestId === "string" ? requestId : null,
+        },
+        503,
+      );
     }
   });
 
@@ -197,25 +218,25 @@ export async function startServer() {
   app.route("/api", api);
 
   app.get("*", async (c) => {
-    if (c.req.path.startsWith("/api/")) return c.json({ error: "Not found" }, 404);
+    if (c.req.path.startsWith("/api/")) return jsonError(c, 404, "Not found");
     let requested = c.req.path === "/" ? "/index.html" : c.req.path;
     try {
       requested = decodeURIComponent(requested);
     } catch {
-      return c.json({ error: "Not found" }, 404);
+      return jsonError(c, 404, "Not found");
     }
     if (requested.includes("..") || requested.includes("\\") || requested.includes("\0")) {
-      return c.json({ error: "Not found" }, 404);
+      return jsonError(c, 404, "Not found");
     }
     const root = frontendDistRoot();
     const candidate = Bun.file(`${root}${requested}`);
     if (await candidate.exists()) return withPortalPageHeaders(new Response(candidate), c.req.path);
     const index = Bun.file(`${root}/index.html`);
     if (await index.exists()) return withPortalPageHeaders(new Response(index), c.req.path);
-    return c.json({ error: "Not found" }, 404);
+    return jsonError(c, 404, "Not found");
   });
 
-  app.notFound((c) => c.json({ error: "Not found" }, 404));
+  app.notFound((c) => jsonError(c, 404, "Not found"));
   app.onError((error, c) => handleRouteError(c, error));
 
   const port = Number(process.env.API_PORT ?? 8787);

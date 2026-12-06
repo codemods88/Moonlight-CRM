@@ -1,6 +1,6 @@
 {
   "name": "moonlight-crm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Moonlight CRM \u2014 multi-tenant CRM for teams and companies",

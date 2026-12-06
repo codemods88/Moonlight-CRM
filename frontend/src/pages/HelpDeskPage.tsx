@@ -10,7 +10,7 @@ import type { StoredFilter, Ticket } from "../types";
 
 type TicketListResponse = { rows: Ticket[]; total: number; sort?: string; dir?: string };
 
-type TabKey = "summary" | "unassigned" | "mine" | "myOpen" | "allOpen" | "following" | "allClosed";
+type TabKey = "summary" | "unassigned" | "mine" | "myOpen" | "allOpen" | "highOpen" | "following" | "allClosed";
 
 const SORT_KEYS: Record<string, string> = {
   name: "name",
@@ -24,6 +24,8 @@ const SORT_KEYS: Record<string, string> = {
 };
 
 function filtersFor(tab: TabKey, userId: string | undefined): StoredFilter[] | null {
+  // Tickets always have an owner in the schema. This view is an explanatory
+  // zero-state; it must not fall through to an unfiltered ticket list.
   if (tab === "unassigned") return null;
   if (tab === "mine") return [{ field: "ownerId", op: "eq", value: userId ?? "" }];
   if (tab === "myOpen")
@@ -37,6 +39,11 @@ function filtersFor(tab: TabKey, userId: string | undefined): StoredFilter[] | n
       { field: "status", op: "neq", value: "Closed" },
     ];
   if (tab === "allOpen") return [{ field: "status", op: "neq", value: "Closed" }];
+  if (tab === "highOpen")
+    return [
+      { field: "status", op: "neq", value: "Closed" },
+      { field: "priority", op: "eq", value: "High" },
+    ];
   if (tab === "allClosed") return [{ field: "status", op: "eq", value: "Closed" }];
   return [];
 }
@@ -49,20 +56,20 @@ export default function HelpDeskPage() {
   const [sort, setSort] = useState("createDate");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
 
-  const countsPath = `/tickets${qs({ pageSize: 100, filters: "[]", sort, dir })}`;
+  const countsPath = `/tickets${qs({ pageSize: 1000, filters: "[]", sort, dir })}`;
   const countsQuery = useApi<TicketListResponse>(countsPath, [sort, dir]);
 
   const filters = useMemo(() => filtersFor(tab, user?.id), [tab, user?.id]);
   const listPath =
     tab === "summary" || filters === null
       ? null
-      : `/tickets${qs({ pageSize: 100, filters: JSON.stringify(filters), sort, dir })}`;
+      : `/tickets${qs({ pageSize: 1000, filters: JSON.stringify(filters), sort, dir })}`;
   const list = useApi<TicketListResponse>(listPath, [sort, dir]);
 
-  const rows = tab === "summary" || tab === "unassigned" ? countsQuery.data?.rows ?? [] : list.data?.rows ?? [];
-  const loading = tab === "summary" || tab === "unassigned" ? countsQuery.loading : list.loading;
-  const error = tab === "summary" || tab === "unassigned" ? countsQuery.error : list.error;
-  const reload = tab === "summary" || tab === "unassigned" ? countsQuery.reload : list.reload;
+  const rows = tab === "summary" ? countsQuery.data?.rows ?? [] : list.data?.rows ?? [];
+  const loading = tab === "summary" ? countsQuery.loading : list.loading;
+  const error = tab === "summary" ? countsQuery.error : list.error;
+  const reload = tab === "summary" ? countsQuery.reload : list.reload;
 
   const allRows = countsQuery.data?.rows ?? [];
   const openRows = allRows.filter((row) => row.status !== "Closed");
@@ -84,6 +91,7 @@ export default function HelpDeskPage() {
     { key: "mine", label: "Assigned to me", count: counts.mine },
     { key: "myOpen", label: "My open", count: counts.following },
     { key: "allOpen", label: "All open", count: counts.open },
+    { key: "highOpen", label: "High priority", count: counts.highPriority },
     { key: "following", label: "Following", count: counts.following },
     { key: "allClosed", label: "All closed", count: counts.closed },
   ];
@@ -106,6 +114,7 @@ export default function HelpDeskPage() {
   const emptyFor = (key: TabKey) => {
     if (key === "unassigned") return { title: "No unassigned tickets", message: "Every ticket in this portal currently has an owner. New conversations are triaged from the Inbox." };
     if (key === "allClosed") return { title: "No closed tickets", message: "Tickets appear here once support closes them." };
+    if (key === "highOpen") return { title: "No high-priority open tickets", message: "High-priority tickets that are not closed will appear here." };
     if (key === "mine" || key === "myOpen" || key === "following")
       return { title: "Nothing assigned to you", message: "Tickets assigned to you will appear here with their current status." };
     return { title: "No open tickets", message: "There are no tickets matching this view right now." };
@@ -168,7 +177,7 @@ export default function HelpDeskPage() {
               <div className="kpi-value">{counts.following}</div>
               <div className="kpi-note">Open tickets you own</div>
             </button>
-            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => setTab("allOpen")}>
+            <button type="button" className="kpi" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => setTab("highOpen")}>
               <div className="kpi-label">High priority open</div>
               <div className="kpi-value">{counts.highPriority}</div>
               <div className="kpi-note">Prioritise these first</div>

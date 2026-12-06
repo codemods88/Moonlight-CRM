@@ -562,7 +562,7 @@ model Invoice {
   workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   dealId           String?
   deal             Deal?     @relation(fields: [dealId], references: [id], onDelete: SetNull)
-  quoteId          String?
+  quoteId          String?   @unique
   quote            Quote?    @relation(fields: [quoteId], references: [id], onDelete: SetNull)
   number           String
   status           String    @default("draft")
@@ -588,7 +588,6 @@ model Invoice {
   @@unique([workspaceId, number])
   @@index([workspaceId, status])
   @@index([dealId])
-  @@index([quoteId])
 }
 
 /// A catalog item. Prices are copied into quote and invoice line snapshots,
@@ -1226,10 +1225,17 @@ model WorkspacePlan {
   notes       String?
   assignedById String?
   assignedAt  DateTime @default(now())
+  provider    String?
+  providerCustomerId String?
+  providerSubscriptionId String? @unique
+  trialEndsAt DateTime?
+  currentPeriodEnd DateTime?
+  cancelAtPeriodEnd Boolean @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([planId])
+  @@index([providerCustomerId])
 }
 
 /// A workspace-owned credential for a first-party module or integration. The

@@ -2,6 +2,69 @@
 
 All notable changes made during the audit/development programme. This file records what actually changed, not what is planned.
 
+## 2026-12-06 — v0.2.0 release
+
+### Added
+
+1. **Revenue** — quote creation, approval, customer-portal acceptance, invoice conversion, payment ledger and PDFs. Quote and invoice numbers are unique, every document is workspace-scoped, and public links expose only the customer's document.
+2. **Subscription billing** — Stripe Checkout and invoice subscriptions, webhook-driven entitlements, customer portal access and plan administration, with pricing, EULA, DPA and privacy pages.
+3. **Crash recovery** — stable API error codes and request IDs, process-failure logging, a browser crash screen that keeps local `MOON-...` context, `/help/troubleshooting`, and the disaster-recovery runbook.
+
+### Security
+
+1. Message and attachment search now respects visible owner and mailbox scope, closing cross-user conversation search.
+2. Read-only record recipients can no longer re-share records; every share requires write access.
+3. One-click unsubscribe works without CSRF/origin headers while browser mutations remain protected.
+4. Credential-shaped log values and database userinfo are redacted; crash URLs drop query strings and tokens and are cleared on logout.
+5. Pasted note HTML is sanitized before insertion.
+
+### Fixed
+
+1. Help Desk “Unassigned” is an accurate zero-state, “High priority open” opens the correct filtered tab, and counts cover the full ticket list.
+2. The notification bell toggles closed, and preference cleanup sends the required CSRF header.
+
+### Verified
+
+- Backend: **414 passed, 1 skipped, 0 failed**; targeted list tests re-ran **9 passed, 0 failed** after the final Help Desk change.
+- `bun run typecheck`, `bun run lint` (0 errors) and `bun run build` passed.
+- Real-browser smoke covered every route and Settings section, contact create/note/delete, signup and onboarding, Help Desk filters, and the full quote-to-invoice payment and portal flow.
+- The local Playwright runner could not launch Chromium because the host lacks `libglib-2.0.so.0`; the same flows were exercised in the Cloud browser instead.
+
+## 2026-12-06 — Crash recovery and error context
+
+### Added
+
+1. **Stable API error envelope** — handled API errors now include `code` and `requestId` alongside the existing `error` message. Unknown exceptions return `INTERNAL_ERROR` without exposing the internal message; unique conflicts return `CONFLICT`; the health check returns `DB_UNAVAILABLE` on a failed database probe.
+2. **Process fatality context** — the API logs `PROCESS_UNCAUGHT_EXCEPTION`, `PROCESS_UNHANDLED_REJECTION` or `PROCESS_STARTUP_FAILED` before exiting, so the supervisor log names the failure class.
+3. **Browser crash context** — the route error boundary records a `MOON-...` reference, route, timestamp, user agent, stack and component stack, and offers Copy diagnostics, reload and a recovery link. Global listeners keep the last 20 unhandled browser errors locally in `moonlight:error-context`; nothing is uploaded automatically.
+4. **Recovery page** — public `/help/troubleshooting` shows API health, first-response steps, an error-code catalogue, browser error history and copyable support/handover guidance. Linked from the Help popover and the crash screen.
+5. **Disaster recovery runbook** — `docs/MOONLIGHT_DISASTER_RECOVERY.md` covers severity, the first 15 minutes, request-ID log lookup, crash/database/migration/bad-deploy/restore/auth/billing/mail/audit playbooks, restore drills and post-incident handover.
+
+### Verified
+
+- `bun test --isolate --timeout 30000 backend/tests/errorContext.test.ts backend/tests/ops.test.ts` — 8 passed, 0 failed (error envelope, no internal-message leak, status mapping, health shape/request IDs).
+- `bun run typecheck` passes.
+
+## 2026-12-06 — Billing and launch
+
+### Added
+
+1. **Subscription billing** — Stripe Checkout subscriptions with automatic tax, required billing addresses, tax-ID collection, promotion codes and a configurable trial (`STRIPE_TRIAL_DAYS`, default 14). The public catalog never exposes Stripe price IDs.
+2. **Invoice billing** — a customer can create a 30-day `send_invoice` subscription from the pricing page without an operator editing the database. The plan is applied when Stripe accepts the subscription and reverts to Core when it is cancelled.
+3. **Customer portal** — Super Admins can open the Stripe billing portal for payment methods, invoices and cancellation.
+4. **Webhook sync** — signature-verified `checkout.session.completed` and `customer.subscription.*` events update entitlements. Late events from a replaced subscription are ignored.
+5. **Public launch pages** — `/pricing`, `/legal/eula`, `/legal/dpa` and `/legal/privacy`, with pricing/legal links on login and signup.
+6. **Billing settings** — a Billing & subscription section shows plan source, trial and renewal dates, portal access and webhook configuration warnings.
+
+### Changed
+
+1. **Manual plan assignment** — when billing is configured, only operators in `INSTANCE_ADMIN_EMAILS` can change a workspace plan manually. Self-hosted installations without billing keep the existing Super Admin control.
+2. **Schema** — SQLite and PostgreSQL migrations add provider, customer, subscription, trial and renewal fields to `WorkspacePlan`.
+
+### Verified
+
+- `bun test --isolate --timeout 30000 backend/tests/billing.test.ts` — 7 passed, 0 failed (catalog, checkout parameters, invoice subscription, unconfigured checkout, signed webhook downgrade, price-derived plan changes and stale-event handling).
+
 ## 2026-12-06 — v0.1.0 release security hardening
 
 ### Changed

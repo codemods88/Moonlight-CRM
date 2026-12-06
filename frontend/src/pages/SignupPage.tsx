@@ -18,6 +18,7 @@ export default function SignupPage() {
   const toast = useToast();
   const [params] = useSearchParams();
   const inviteToken = params.get("invite") ?? "";
+  const requestedPlan = params.get("plan") === "growth" || params.get("plan") === "scale" ? params.get("plan")! : "";
   useTitle("Sign up");
 
   const [name, setName] = useState("");
@@ -100,6 +101,7 @@ export default function SignupPage() {
           }
         } else if (workspaceName.trim()) {
           query.set("name", workspaceName.trim());
+          if (requestedPlan) query.set("plan", requestedPlan);
           try {
             sessionStorage.setItem("moonlight:onboarding-workspace-name", workspaceName.trim());
           } catch {
@@ -120,7 +122,7 @@ export default function SignupPage() {
       // ProtectedLayout does not bounce the new user back to onboarding.
       await refresh();
       toast.success(inviteToken ? "You joined the workspace." : "Workspace created.");
-      navigate("/contacts", { replace: true });
+      navigate(requestedPlan ? `/pricing?plan=${encodeURIComponent(requestedPlan)}` : "/contacts", { replace: true });
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
       if (/already exists|user_already_exists/i.test(message)) {
@@ -273,7 +275,13 @@ export default function SignupPage() {
           Already have an account? <Link to="/login">Log in</Link>
         </div>
 
-        <div className="login-footer">Moonlight CRM · secure workspace access</div>
+        <div className="login-footer">
+          By creating an account you agree to the <Link to="/legal/eula">End User Licence Agreement</Link> and{" "}
+          <Link to="/legal/dpa">Data Processing Addendum</Link>.
+          <div style={{ marginTop: 6 }}>
+            Moonlight CRM · <Link to="/pricing">Pricing</Link>
+          </div>
+        </div>
       </div>
     </div>
   );

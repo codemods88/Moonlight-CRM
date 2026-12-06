@@ -119,6 +119,17 @@ describe("suppression and outbound safety", () => {
     expect(suppression?.reason).toBe("unsubscribe");
     expect(suppression?.scope).toBe("marketing");
 
+    const oneClickEmail = `one-click-${run}@example.com`;
+    const oneClickToken = unsubscribeToken(workspaceId, oneClickEmail);
+    const oneClick = await request(null, `/api/unsubscribe/${encodeURIComponent(oneClickToken)}`, {
+      method: "POST",
+    });
+    expect(oneClick.status).toBe(204);
+    const oneClickSuppression = await prismaUnscoped.emailSuppression.findFirst({
+      where: { workspaceId, email: oneClickEmail },
+    });
+    expect(oneClickSuppression?.reason).toBe("unsubscribe");
+
     const mailbox = await createMailbox();
     // A support reply is transactional, so an opt-out from marketing must not block it.
     const reply = await request(superAdmin, "/api/outbox", {

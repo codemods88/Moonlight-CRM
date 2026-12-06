@@ -213,7 +213,9 @@ export default function LoginPage() {
           New to Moonlight CRM? <Link to="/signup">Create an account</Link>
         </div>
 
-        <div className="login-footer">Moonlight CRM · secure workspace access</div>
+        <div className="login-footer">
+          Moonlight CRM · <Link to="/pricing">Pricing</Link> · <Link to="/legal/eula">Terms</Link>
+        </div>
       </div>
     </div>
   );

@@ -13,6 +13,7 @@ import {
   Pencil,
   PlayCircle,
   Plus,
+  ReceiptText,
   Save,
   Settings,
   ShieldAlert,
@@ -48,6 +49,7 @@ import { BackupsSection } from "../components/settings/BackupsSection";
 import { ApiAccessSection } from "../components/settings/ApiAccessSection";
 import { SecuritySection } from "../components/settings/SecuritySection";
 import { WorkspacePlanSection } from "../components/settings/WorkspacePlanSection";
+import { BillingSection } from "../components/settings/BillingSection";
 import { AutomationSection } from "../components/settings/AutomationSection";
 
 type SettingsUser = {
@@ -121,6 +123,7 @@ const SECTIONS = [
   { key: "teams", label: "Teams", icon: <Building2 size={15} strokeWidth={1.75} /> },
   { key: "pipelines", label: "Deal pipelines", icon: <GitBranch size={15} strokeWidth={1.75} /> },
   { key: "workspace", label: "Workspace & access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
+  { key: "billing", label: "Billing & subscription", icon: <ReceiptText size={15} strokeWidth={1.75} /> },
   { key: "plan", label: "Workspace plan", icon: <CreditCard size={15} strokeWidth={1.75} /> },
   { key: "security", label: "Security", icon: <ShieldCheck size={15} strokeWidth={1.75} /> },
   { key: "api", label: "API access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
@@ -175,7 +178,7 @@ export default function SettingsPage() {
   const isAdmin = isSuperAdmin || currentUser?.role === "admin";
   const visibleSections = SECTIONS.filter(
     (item) =>
-      ((item.key !== "mailboxes" && item.key !== "plan") || isSuperAdmin) &&
+      ((item.key !== "mailboxes" && item.key !== "plan" && item.key !== "billing") || isSuperAdmin) &&
       (item.key !== "api" || Boolean(data?.canManageApiKeys)) &&
       (item.key !== "backups" || Boolean(data?.canManageBackups)),
   );
@@ -839,6 +842,7 @@ export default function SettingsPage() {
 
           {section === "fields" ? <CustomFieldsSection isAdmin={isAdmin} /> : null}
           {section === "outbox" ? <OutboxSection isAdmin={isAdmin} /> : null}
+          {section === "billing" && isSuperAdmin ? <BillingSection /> : null}
           {section === "plan" && isSuperAdmin ? <WorkspacePlanSection /> : null}
           {section === "mailboxes" && isSuperAdmin ? <MailboxesSection /> : null}
           {section === "backups" && data.canManageBackups ? <BackupsSection /> : null}
