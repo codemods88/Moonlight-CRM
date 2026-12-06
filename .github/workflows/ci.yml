@@ -13,7 +13,7 @@ jobs:
       BETTER_AUTH_URL: http://localhost:3000
       BETTER_AUTH_SECRET: ci-secret-ci-secret-ci-secret-1234
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -48,7 +48,7 @@ jobs:
       TEST_POSTGRES_BACKUP_URL: postgresql://moonlight:moonlight@localhost:5432/moonlight?schema=public
       BETTER_AUTH_SECRET: pg-secret-pg-secret-pg-secret-1234
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -65,7 +65,7 @@ jobs:
     env:
       BETTER_AUTH_SECRET: e2e-secret-e2e-secret-e2e-secret-1234
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -83,7 +83,7 @@ jobs:
       BOOTSTRAP_ADMIN_EMAIL: owner@example.com
       POSTGRES_PASSWORD: docker-ci-postgres-password
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v3
       - name: Validate Compose files
         run: |
