@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Cloud, CloudOff, Link2, RefreshCw, Unlink } from "lucide-react";
+import { Cloud, CloudOff, HardDrive, Link2, RefreshCw, Unlink } from "lucide-react";
 import { Badge, Button, ConfirmDialog, Field, LoadingState, TextInput } from "../ui";
 import { ApiError, api } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
@@ -11,6 +11,7 @@ export type DesktopSyncStatus = {
   online: boolean;
   lastSyncAt: string | null;
   pending: number;
+  localRecords: number;
   lastError: string | null;
 };
 
@@ -44,8 +45,14 @@ function errorMessage(error: unknown, fallback: string): string {
     if (error.status === 401 || error.status === 403) {
       return "The cloud API key was rejected. Create a new key in the cloud workspace and try again.";
     }
+    if (error.code === "DESKTOP_CLOUD_NOT_EMPTY") {
+      return "That cloud workspace already has records. Create a new, empty cloud workspace for this desktop's first connection.";
+    }
+    if (error.code === "DESKTOP_ADOPTION_FAILED") {
+      return error.message || "The cloud workspace rejected part of the local data. No local records were removed.";
+    }
     if (error.status === 409) {
-      return error.message || "This desktop already has local data and cannot be linked to that cloud workspace.";
+      return error.message || "This desktop cannot be linked to that cloud workspace.";
     }
     return error.message || fallback;
   }
@@ -53,7 +60,7 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 function syncLabel(status: DesktopSyncStatus | null): { label: string; tone: "success" | "danger" | "neutral" } {
-  if (!status?.linked) return { label: "Not linked", tone: "neutral" };
+  if (!status?.linked) return { label: "Local only", tone: "neutral" };
   return status.online
     ? { label: "Connected", tone: "success" }
     : { label: "Offline — changes queued", tone: "danger" };
@@ -71,6 +78,9 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
   const [syncBusy, setSyncBusy] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [disconnectBusy, setDisconnectBusy] = useState(false);
+  const [adoptOpen, setAdoptOpen] = useState(false);
+  const [adoptBusy, setAdoptBusy] = useState(false);
+  const [pendingLink, setPendingLink] = useState<{ cloudUrl: string; token: string } | null>(null);
   const requestSequence = useRef(0);
   const mounted = useRef(true);
 
@@ -100,6 +110,39 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
     };
   }, [refresh]);
 
+  const sendLink = async (target: { cloudUrl: string; token: string }, adoptLocal: boolean) => {
+    setFormError(null);
+    if (adoptLocal) setAdoptBusy(true);
+    else setLinkBusy(true);
+    try {
+      await api.post("/desktop/sync/link", {
+        cloudUrl: target.cloudUrl,
+        token: target.token,
+        adoptLocal,
+      });
+      setToken("");
+      setAdoptOpen(false);
+      setPendingLink(null);
+      toast.success(
+        adoptLocal
+          ? "This local workspace is now connected to the cloud and its records were uploaded."
+          : "This desktop is linked to the cloud workspace.",
+      );
+      await refresh();
+    } catch (error) {
+      if (!adoptLocal && error instanceof ApiError && error.code === "DESKTOP_LOCAL_DATA") {
+        setPendingLink(target);
+        setAdoptOpen(true);
+        return;
+      }
+      if (adoptLocal) setAdoptOpen(false);
+      setFormError(errorMessage(error, "Could not link this desktop. Check the address and API key."));
+    } finally {
+      setLinkBusy(false);
+      setAdoptBusy(false);
+    }
+  };
+
   const link = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
@@ -112,20 +155,12 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
       setFormError("Paste a cloud workspace API key.");
       return;
     }
-    setLinkBusy(true);
-    try {
-      await api.post("/desktop/sync/link", {
-        cloudUrl: normalised.url,
-        token: token.trim(),
-      });
-      setToken("");
-      toast.success("This desktop is linked to the cloud workspace.");
-      await refresh();
-    } catch (error) {
-      setFormError(errorMessage(error, "Could not link this desktop. Check the address and API key."));
-    } finally {
-      setLinkBusy(false);
-    }
+    await sendLink({ cloudUrl: normalised.url, token: token.trim() }, false);
+  };
+
+  const connectPending = async () => {
+    if (!pendingLink) return;
+    await sendLink(pendingLink, true);
   };
 
   const syncNow = async () => {
@@ -163,10 +198,11 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
       <div className="settings-card">
         <div className="row-between" style={{ gap: 12, flexWrap: "wrap" }}>
           <div>
-            <h2 className="section-title">Desktop sync</h2>
+            <h2 className="section-title">Desktop data</h2>
             <p className="small muted" style={{ marginTop: 4 }}>
-              Keep this offline desktop and a Moonlight cloud workspace in step. Business records sync; credentials and
-              sessions stay on their own instance.
+              {status?.linked
+                ? "This desktop has its own local database and shares business records with the cloud workspace. Credentials and sessions stay on their own instance."
+                : "This desktop is independent. All CRM data stays in a local database on this computer, and no internet connection is required."}
             </p>
           </div>
           <Badge tone={state.tone}>
@@ -177,7 +213,7 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
                 <CloudOff size={12} />
               )
             ) : (
-              <Unlink size={12} />
+              <HardDrive size={12} />
             )}
             {state.label}
           </Badge>
@@ -195,9 +231,21 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
           <>
             <div className="desktop-sync-status" style={{ marginTop: 18 }}>
               <div className="desktop-sync-metric">
+                <span className="desktop-sync-metric-label">Data storage</span>
+                <span className="desktop-sync-metric-value">
+                  {status.linked ? "This computer + cloud" : "This computer only"}
+                </span>
+              </div>
+              <div className="desktop-sync-metric">
                 <span className="desktop-sync-metric-label">Cloud workspace</span>
                 <span className="desktop-sync-metric-value">
-                  {status.linked && status.cloudUrl ? status.cloudUrl : "Not linked"}
+                  {status.linked && status.cloudUrl ? status.cloudUrl : "Not connected"}
+                </span>
+              </div>
+              <div className="desktop-sync-metric">
+                <span className="desktop-sync-metric-label">Local records</span>
+                <span className="desktop-sync-metric-value">
+                  {status.localRecords.toLocaleString("en-US")}
                 </span>
               </div>
               <div className="desktop-sync-metric">
@@ -207,7 +255,7 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
                     className={`desktop-sync-dot ${status.linked && status.online ? "is-online" : "is-offline"}`}
                     aria-hidden="true"
                   />
-                  {status.linked ? (status.online ? "Online" : "Offline") : "Not linked"}
+                  {status.linked ? (status.online ? "Online" : "Offline") : "Local only"}
                 </span>
               </div>
               <div className="desktop-sync-metric">
@@ -223,6 +271,14 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
                 </span>
               </div>
             </div>
+
+            {!status.linked ? (
+              <div className="info-box" style={{ marginTop: 14 }}>
+                <span className="strong">Local-only mode.</span> You can keep using this desktop without a cloud
+                account or internet connection. Everything stays in the local database until you choose to connect a
+                cloud workspace below.
+              </div>
+            ) : null}
 
             {status.lastError ? (
               <div className="danger-box" role="alert" style={{ marginTop: 14 }}>
@@ -258,11 +314,12 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
       {!status?.linked && canManage ? (
         <form className="settings-card desktop-sync-form" onSubmit={(event) => void link(event)}>
           <div>
-            <h2 className="section-title">Link to cloud</h2>
+            <h2 className="section-title">Connect to cloud (optional)</h2>
             <p className="small muted" style={{ marginTop: 4 }}>
-              Create a workspace API key in the cloud instance under Settings → API access, then paste it here. The local
-              desktop service encrypts the key at rest; its local encryption key is protected by the operating system
-              credential store when one is available. The key is never shown to the app window again.
+              Stay local-only for as long as you like. When you are ready to share, create a workspace API key in a new
+              cloud instance under Settings → API access. If this desktop already has records, you will be asked before
+              they are uploaded. Use a new, empty cloud workspace for the first connection. The local service encrypts
+              the key at rest; its key is protected by the operating system credential store when one is available.
             </p>
           </div>
 
@@ -308,12 +365,14 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
           ) : null}
 
           <div className="inline-note">
-            Linking does not copy mailbox passwords, API keys, sessions or other instance credentials to this computer.
+            Local records stay on this computer after connecting. Other local users do not get cloud accounts; their
+            records are assigned to the cloud API-key owner. Mailbox passwords, API keys, sessions and other instance
+            credentials are never copied.
           </div>
 
           <div className="desktop-sync-actions">
-            <Button type="submit" variant="primary" icon={<Link2 size={14} />} loading={linkBusy}>
-              Link desktop
+            <Button type="submit" variant="primary" icon={<Link2 size={14} />} loading={linkBusy || adoptBusy}>
+              Connect desktop
             </Button>
           </div>
         </form>
@@ -322,6 +381,26 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
       {!status?.linked && !canManage ? (
         <div className="info-box">Only an administrator can link this desktop to a cloud workspace.</div>
       ) : null}
+
+      <ConfirmDialog
+        open={adoptOpen}
+        title="Upload this local workspace?"
+        message={
+          <>
+            This desktop has {(status?.localRecords ?? 0).toLocaleString("en-US")} local record
+            {(status?.localRecords ?? 0) === 1 ? "" : "s"}. They will be uploaded to the cloud workspace and stay on
+            this computer. The cloud workspace must be empty. Other local users are not created in the cloud; their
+            records are assigned to the API-key owner.
+          </>
+        }
+        confirmLabel="Upload and connect"
+        loading={adoptBusy}
+        onCancel={() => {
+          setAdoptOpen(false);
+          setPendingLink(null);
+        }}
+        onConfirm={() => void connectPending()}
+      />
 
       <ConfirmDialog
         open={disconnectOpen}

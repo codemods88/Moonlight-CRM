@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { HttpError } from "../lib/http";
 import { prismaUnscoped } from "../lib/prisma";
 import { decryptWorkspaceSecret, encryptWorkspaceSecret } from "../lib/workspaceSecretsCrypto";
-import { SYNC_ENTITIES, type SyncEntity } from "./sync";
+import { SYNC_ENTITIES, type SyncEntity, type SyncPushOperation } from "./sync";
 
 /**
  * The desktop bridge is deliberately a separate local service from the cloud
@@ -12,6 +12,7 @@ import { SYNC_ENTITIES, type SyncEntity } from "./sync";
  */
 
 const LINK_KEY = "desktop.cloudLink";
+const HISTORY_KEY = "desktop.cloudHistory";
 const SNAPSHOT_PAGE_SIZE = 250;
 const CHANGE_PAGE_SIZE = 200;
 const PUSH_BATCH_SIZE = 100;
@@ -34,9 +35,12 @@ type StoredLink = {
   lastError: string | null;
   online: boolean;
   userMap: Record<string, string>;
+  /** Local users that do not have cloud accounts; their records map to the API-key owner. */
+  userAliases: Record<string, string>;
 };
 
 type Link = Omit<StoredLink, "tokenCiphertext"> & { token: string };
+type LinkHistory = Omit<StoredLink, "tokenCiphertext">;
 
 type CloudStatus = {
   workspaceId: string;
@@ -99,6 +103,7 @@ export type DesktopSyncStatus = {
   online: boolean;
   lastSyncAt: string | null;
   pending: number;
+  localRecords: number;
   lastError: string | null;
 };
 
@@ -137,6 +142,7 @@ function parseLink(value: string): Link {
   }
   return {
     ...stored,
+    userAliases: stored.userAliases ?? {},
     token: decryptWorkspaceSecret(stored.tokenCiphertext),
   };
 }
@@ -176,13 +182,69 @@ async function loadLink(localWorkspaceId?: string): Promise<Link | null> {
 }
 
 export async function clearDesktopLink(workspaceId: string): Promise<void> {
+  const link = await loadLink(workspaceId).catch(() => null);
+  if (link) {
+    // Keep only non-secret resume metadata. The API key is never retained after
+    // a disconnect; reconnecting requires a fresh key.
+    const { tokenCiphertext, ...history } = storedLink(link);
+    void tokenCiphertext;
+    await prismaUnscoped.appSetting
+      .upsert({
+        where: { workspaceId_key: { workspaceId, key: HISTORY_KEY } },
+        create: { workspaceId, key: HISTORY_KEY, value: JSON.stringify(history) },
+        update: { value: JSON.stringify(history) },
+      })
+      .catch(() => undefined);
+  }
   await prismaUnscoped.appSetting.deleteMany({ where: { workspaceId, key: LINK_KEY } });
+}
+
+async function loadLinkHistory(workspaceId: string): Promise<LinkHistory | null> {
+  const row = await prismaUnscoped.appSetting.findUnique({
+    where: { workspaceId_key: { workspaceId, key: HISTORY_KEY } },
+  });
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value) as LinkHistory;
+    if (parsed.version !== 1 || !parsed.cloudWorkspaceId || !parsed.cloudUrl) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 async function pendingCount(link: Link): Promise<number> {
   return prismaUnscoped.syncChange.count({
     where: { workspaceId: link.localWorkspaceId, seq: { gt: link.lastPushedSeq } },
   });
+}
+
+const LOCAL_RECORD_TYPES = [
+  "contact",
+  "company",
+  "deal",
+  "ticket",
+  "task",
+  "activity",
+  "quote",
+  "invoice",
+  "creditNote",
+  "product",
+  "sequence",
+  "emailTemplate",
+  "savedView",
+  "customField",
+];
+
+async function localRecordCount(workspaceId: string): Promise<number> {
+  let total = 0;
+  for (const type of LOCAL_RECORD_TYPES) {
+    const entity = SYNC_ENTITIES.find((candidate) => candidate.type === type);
+    if (!entity) continue;
+    const model = (prismaUnscoped as unknown as Record<string, any>)[entity.delegate];
+    total += await model.count({ where: { workspaceId } });
+  }
+  return total;
 }
 
 export async function desktopStatus(workspaceId: string): Promise<DesktopSyncStatus> {
@@ -196,6 +258,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
       online: false,
       lastSyncAt: null,
       pending: 0,
+      localRecords: await localRecordCount(workspaceId),
       lastError: error instanceof Error ? error.message : "The desktop cloud link is unreadable.",
     };
   }
@@ -206,6 +269,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
       online: false,
       lastSyncAt: null,
       pending: await prismaUnscoped.syncChange.count({ where: { workspaceId } }),
+      localRecords: await localRecordCount(workspaceId),
       lastError: null,
     };
   }
@@ -215,6 +279,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
     online: link.online,
     lastSyncAt: link.lastSyncAt,
     pending: await pendingCount(link),
+    localRecords: await localRecordCount(workspaceId),
     lastError: link.lastError,
   };
 }
@@ -474,9 +539,9 @@ async function importPage(
   });
 }
 
-async function bootstrap(link: Link): Promise<Link> {
+async function bootstrap(link: Link, preserveLocal = false): Promise<Link> {
   const meta = await cloudJson<SnapshotMeta>(link, `/sync/snapshot?clientId=${encodeURIComponent(link.clientId)}&platform=desktop`);
-  await clearLocalRecords(link.localWorkspaceId);
+  if (!preserveLocal) await clearLocalRecords(link.localWorkspaceId);
 
   // Always map the cloud API-key owner to the local signed-in administrator.
   // Imported records still show other cloud users by name.
@@ -623,7 +688,10 @@ function pushPayload(
   for (const [key, value] of Object.entries(payload)) {
     if (key === "workspaceId" || key === "baseVersion") continue;
     if (USER_REF_FIELDS.has(key) && typeof value === "string") {
-      out[key] = reverse.get(value) ?? (value === link.localUserId ? link.cloudUserId : value);
+      out[key] =
+        reverse.get(value) ??
+        link.userAliases[value] ??
+        (value === link.localUserId ? link.cloudUserId : value);
       continue;
     }
     out[key] = value;
@@ -739,6 +807,7 @@ export async function linkDesktop(input: {
   userId: string;
   cloudUrl: unknown;
   token: unknown;
+  adoptLocal?: boolean;
 }): Promise<DesktopSyncStatus> {
   if (!desktopMode()) throw new HttpError(404, "Desktop sync is only available in the desktop application.");
   if (typeof input.token !== "string" || !input.token.trim().startsWith("mk_")) {
@@ -747,7 +816,15 @@ export async function linkDesktop(input: {
   const cloudUrl = normalizeCloudUrl(input.cloudUrl);
   const existing = await loadLink(input.workspaceId);
   if (existing) throw new HttpError(409, "This desktop is already linked. Disconnect it before linking another workspace.");
-  await assertLocalWorkspaceEmpty(input.workspaceId);
+  const localRecords = await localRecordCount(input.workspaceId);
+  const history = localRecords > 0 ? await loadLinkHistory(input.workspaceId) : null;
+  if (localRecords > 0 && input.adoptLocal !== true && !history) {
+    throw new HttpError(
+      409,
+      "This desktop has local records. Confirm that they should be uploaded to a new, empty cloud workspace before connecting.",
+      "DESKTOP_LOCAL_DATA",
+    );
+  }
 
   const probe = {
     version: 1 as const,
@@ -765,6 +842,7 @@ export async function linkDesktop(input: {
     lastError: null,
     online: false,
     userMap: {},
+    userAliases: {},
   };
   const status = await cloudJson<CloudStatus>(
     probe,
@@ -779,6 +857,57 @@ export async function linkDesktop(input: {
     cloudUserId: status.userId,
     userMap: { [status.userId]: input.userId },
   };
+
+  const resumesSameWorkspace =
+    history?.bootstrapped === true &&
+    history.cloudWorkspaceId === status.workspaceId &&
+    history.cloudUserId === status.userId &&
+    history.cloudUrl === cloudUrl;
+  if (!resumesSameWorkspace && localRecords > 0 && input.adoptLocal !== true) {
+    throw new HttpError(
+      409,
+      "This desktop has local records. Confirm that they should be uploaded to a new, empty cloud workspace before connecting.",
+      "DESKTOP_LOCAL_DATA",
+    );
+  }
+  if (resumesSameWorkspace && history) {
+    const resumed: Link = {
+      ...history,
+      token: input.token.trim(),
+      localUserId: input.userId,
+      online: false,
+      lastError: null,
+    };
+    await saveLink(resumed);
+    try {
+      await syncDesktopNow(input.workspaceId);
+      return desktopStatus(input.workspaceId);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(502, errorMessage(error));
+    }
+  }
+
+  if (localRecords > 0) {
+    // Local accounts do not have cloud passwords. Preserve their ownership by
+    // assigning records to the cloud API-key owner; the cloud account can
+    // invite real users later.
+    const localUsers = await prismaUnscoped.user.findMany({
+      where: { workspaceId: input.workspaceId },
+      select: { id: true },
+    });
+    for (const user of localUsers) {
+      if (user.id !== input.userId) link.userAliases[user.id] = status.userId;
+    }
+    try {
+      await adoptLocalWorkspace(link);
+      return desktopStatus(input.workspaceId);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(502, errorMessage(error));
+    }
+  }
+
   await saveLink(link);
   try {
     await syncDesktopNow(input.workspaceId);
@@ -789,35 +918,208 @@ export async function linkDesktop(input: {
   }
 }
 
-async function assertLocalWorkspaceEmpty(workspaceId: string): Promise<void> {
-  const checkTypes = [
-    "contact",
-    "company",
-    "deal",
-    "ticket",
-    "task",
-    "activity",
-    "quote",
-    "invoice",
-    "creditNote",
-    "product",
-    "sequence",
-    "emailTemplate",
-    "savedView",
-    "customField",
-  ];
-  for (const type of checkTypes) {
-    const entity = SYNC_ENTITIES.find((candidate) => candidate.type === type);
-    if (!entity) continue;
-    const model = (prismaUnscoped as unknown as Record<string, any>)[entity.delegate];
-    const count = await model.count({ where: { workspaceId } });
-    if (count > 0) {
+const ADOPTION_ORDER = [
+  "team",
+  "company",
+  "contact",
+  "product",
+  "customField",
+  "emailTemplate",
+  "taskQueue",
+  "deal",
+  "ticket",
+  "task",
+  "activity",
+];
+
+const CLOUD_EMPTY_CHECKS = [
+  "team",
+  "company",
+  "contact",
+  "deal",
+  "ticket",
+  "taskQueue",
+  "task",
+  "activity",
+  "product",
+  "customField",
+  "emailTemplate",
+  "quote",
+  "invoice",
+  "creditNote",
+  "payment",
+];
+
+type StageTarget = { stageId: string; pipelineId: string };
+
+type SnapshotRecord = { entityId: string; payload: Record<string, unknown> };
+
+function plainRow(row: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(row)) as Record<string, unknown>;
+}
+
+async function fetchSnapshotRecords(link: Link, entityType: string): Promise<SnapshotRecord[]> {
+  const records: SnapshotRecord[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const suffix: string = after ? `&after=${encodeURIComponent(after)}` : "";
+    const page: SnapshotPage = await cloudJson<SnapshotPage>(
+      link,
+      `/sync/snapshot?entity=${encodeURIComponent(entityType)}&limit=1000${suffix}`,
+    );
+    records.push(...page.records);
+    if (!page.hasMore || !page.nextAfter) return records;
+    after = page.nextAfter;
+  }
+}
+
+async function assertCloudWorkspaceEmpty(link: Link): Promise<void> {
+  for (const type of CLOUD_EMPTY_CHECKS) {
+    const page = await cloudJson<SnapshotPage>(link, `/sync/snapshot?entity=${encodeURIComponent(type)}&limit=1`);
+    if (page.records.length > 0) {
       throw new HttpError(
         409,
-        "This desktop already contains CRM records. Cloud linking is available only on a fresh desktop so the initial snapshot cannot overwrite local work.",
+        "The cloud workspace already contains CRM records. Connect this local desktop to a new, empty cloud workspace so the first upload cannot merge into existing data.",
+        "DESKTOP_CLOUD_NOT_EMPTY",
       );
     }
   }
+}
+
+async function cloudStageTargets(
+  link: Link,
+): Promise<{ targets: Map<string, StageTarget>; cloudPipelineIds: Set<string> }> {
+  const [cloudStages, cloudPipelines, localPipelines, localStages] = await Promise.all([
+    fetchSnapshotRecords(link, "pipelineStage"),
+    fetchSnapshotRecords(link, "pipeline"),
+    prismaUnscoped.pipeline.findMany({
+      where: { workspaceId: link.localWorkspaceId },
+      select: { id: true, objectType: true },
+    }),
+    prismaUnscoped.pipelineStage.findMany({
+      where: { pipeline: { workspaceId: link.localWorkspaceId } },
+      select: { id: true, name: true, pipelineId: true },
+    }),
+  ]);
+
+  const cloudPipelineById = new Map(cloudPipelines.map((pipeline) => [pipeline.entityId, pipeline.payload]));
+  const cloudStageByKey = new Map<string, StageTarget>();
+  let fallback: StageTarget | null = null;
+  for (const stage of cloudStages) {
+    const pipelineId = String(stage.payload.pipelineId ?? "");
+    if (!pipelineId) continue;
+    const target = { stageId: stage.entityId, pipelineId };
+    const pipeline = cloudPipelineById.get(pipelineId);
+    if (pipeline?.isDefault === true && !fallback) fallback = target;
+    const key = `${String(pipeline?.objectType ?? "deal")}:${String(stage.payload.name ?? "").trim().toLowerCase()}`;
+    if (!cloudStageByKey.has(key)) cloudStageByKey.set(key, target);
+  }
+  if (!fallback) fallback = cloudStages[0] ? { stageId: cloudStages[0].entityId, pipelineId: String(cloudStages[0].payload.pipelineId ?? "") } : null;
+  if (!fallback) {
+    throw new HttpError(
+      409,
+      "The cloud workspace has no deal pipeline stages. Create a default pipeline in the cloud workspace, then try again.",
+      "DESKTOP_CLOUD_NOT_READY",
+    );
+  }
+
+  const localPipelineById = new Map(localPipelines.map((pipeline) => [pipeline.id, pipeline]));
+  const targets = new Map<string, StageTarget>();
+  for (const stage of localStages) {
+    const pipeline = localPipelineById.get(stage.pipelineId);
+    const key = `${pipeline?.objectType ?? "deal"}:${stage.name.trim().toLowerCase()}`;
+    targets.set(stage.id, cloudStageByKey.get(key) ?? fallback);
+  }
+  return { targets, cloudPipelineIds: new Set(cloudPipelines.map((pipeline) => pipeline.entityId)) };
+}
+
+async function removeDuplicateLocalPipelines(workspaceId: string, cloudPipelineIds: Set<string>): Promise<void> {
+  const cloud = await prismaUnscoped.pipeline.findMany({
+    where: { workspaceId, id: { in: [...cloudPipelineIds] } },
+    select: { id: true, name: true, objectType: true },
+  });
+  const cloudKeys = new Set(cloud.map((pipeline) => `${pipeline.objectType}:${pipeline.name.trim().toLowerCase()}`));
+  const local = await prismaUnscoped.pipeline.findMany({
+    where: { workspaceId },
+    select: { id: true, name: true, objectType: true },
+  });
+  for (const pipeline of local) {
+    if (cloudPipelineIds.has(pipeline.id)) continue;
+    const key = `${pipeline.objectType}:${pipeline.name.trim().toLowerCase()}`;
+    if (!cloudKeys.has(key)) continue;
+    const deals = await prismaUnscoped.deal.count({ where: { workspaceId, pipelineId: pipeline.id } });
+    if (deals === 0) await prismaUnscoped.pipeline.delete({ where: { id: pipeline.id } });
+  }
+}
+
+async function adoptionOperations(link: Link, stageTargets: Map<string, StageTarget>): Promise<SyncPushOperation[]> {
+  const operations: SyncPushOperation[] = [];
+  for (const type of ADOPTION_ORDER) {
+    const entity = SYNC_ENTITIES.find((candidate) => candidate.type === type);
+    if (!entity) continue;
+    const model = (prismaUnscoped as unknown as Record<string, any>)[entity.delegate];
+    const rows = (await model.findMany({
+      where: { workspaceId: link.localWorkspaceId },
+      orderBy: { id: "asc" },
+    })) as Record<string, unknown>[];
+    for (const row of rows) {
+      if (row.deletedAt) continue;
+      const payload = plainRow(row);
+      delete payload.workspaceId;
+      delete payload.baseVersion;
+      for (const key of USER_REF_FIELDS) {
+        if (typeof payload[key] === "string") payload[key] = link.cloudUserId;
+      }
+      if (entity.type === "deal") {
+        const target = stageTargets.get(String(row.stageId ?? ""));
+        if (!target) {
+          throw new HttpError(
+            409,
+            `The deal "${String(row.name ?? row.id)}" uses a pipeline stage that could not be matched to the cloud workspace.`,
+            "DESKTOP_ADOPTION_FAILED",
+          );
+        }
+        payload.stageId = target.stageId;
+        payload.pipelineId = target.pipelineId;
+      }
+      operations.push({
+        opId: `adopt:${entity.type}:${String(row.id)}`,
+        entityType: entity.type,
+        entityId: String(row.id),
+        operation: "upsert",
+        payload,
+      });
+    }
+  }
+  return operations;
+}
+
+async function adoptLocalWorkspace(link: Link): Promise<Link> {
+  await assertCloudWorkspaceEmpty(link);
+  const { targets: stageTargets, cloudPipelineIds } = await cloudStageTargets(link);
+  const operations = await adoptionOperations(link, stageTargets);
+  for (let index = 0; index < operations.length; index += PUSH_BATCH_SIZE) {
+    const batch = operations.slice(index, index + PUSH_BATCH_SIZE);
+    const response = await cloudJson<PushResponse>(link, "/sync/push", {
+      method: "POST",
+      body: JSON.stringify({ clientId: link.clientId, platform: "desktop", operations: batch }),
+    });
+    const failure = response.results.find((result) => result.status !== "applied");
+    if (failure) {
+      throw new HttpError(
+        409,
+        `The cloud workspace rejected a local ${failure.entityType} record: ${failure.error ?? "unknown error"}. No local records were removed; delete the new cloud workspace and try again after fixing the record.`,
+        "DESKTOP_ADOPTION_FAILED",
+      );
+    }
+  }
+  let adopted = await bootstrap(link, true);
+  await removeDuplicateLocalPipelines(adopted.localWorkspaceId, cloudPipelineIds).catch(() => undefined);
+  // Cleanup is local housekeeping, not a user edit to push back to the cloud.
+  await prismaUnscoped.syncChange.deleteMany({ where: { workspaceId: adopted.localWorkspaceId } });
+  adopted = { ...adopted, lastPushedSeq: await localHead(adopted.localWorkspaceId) };
+  await saveLink(adopted);
+  return adopted;
 }
 
 let workerStarted = false;

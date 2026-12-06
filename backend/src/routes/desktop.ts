@@ -43,6 +43,7 @@ desktop.post("/desktop/sync/link", async (c) => {
         userId: session.user.id,
         cloudUrl: input.cloudUrl,
         token: input.token,
+        adoptLocal: input.adoptLocal === true,
       }),
     );
   } catch (error) {

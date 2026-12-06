@@ -56,18 +56,25 @@ stdin control channel. A GUI launch requires a display server (use Xvfb in CI).
 
 ## Cloud linking
 
-Open **Settings → Desktop sync**, enter the public HTTPS URL of a Moonlight
+Local-only is the default: no cloud URL or API key is needed, and all records
+stay in the local SQLite database. Open **Settings → Desktop sync** only when you
+want to connect a cloud workspace. Enter the public HTTPS URL of a Moonlight
 cloud instance and a workspace API key created under **Settings → API access**
 in that cloud workspace. The desktop validates the key against
 `/api/sync/status`, stores it encrypted in the local database with a key derived
 from the OS-protected local auth secret, and starts the sync worker.
 
-The desktop must be linked before it contains local business records; this
-avoids silently overwriting offline work during the initial cloud snapshot.
-Once linked, the local journal is pushed idempotently and cloud journal changes
-are applied locally. The worker keeps a live SSE connection and falls back to
-polling while the connection is down. Business records continue to work offline
-and are queued in the local journal.
+If the desktop already has records, connecting asks for confirmation before
+uploading them. The destination cloud workspace must be empty of CRM records;
+this keeps the first upload from overwriting a live workspace. Local records
+stay on the computer, and local deal stages are mapped to the cloud pipeline.
+Other local users do not get cloud accounts; their records are assigned to the
+cloud API-key owner. Records outside the sync scope, including quotes, invoices
+and their line items, remain local. Once linked, the local journal is pushed
+idempotently and cloud journal changes are applied locally. The worker keeps a
+live SSE connection and falls back to polling while the connection is down.
+Disconnecting deletes the API key but keeps non-secret resume metadata, so a
+later reconnect to the same workspace with a new key resumes sync.
 
 Mailbox passwords, OAuth tokens, API keys, sessions, billing secrets and raw
 attachment bytes are not replicated. Read-only users and pipeline stages are

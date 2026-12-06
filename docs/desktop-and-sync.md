@@ -95,6 +95,31 @@ Desktop users still get the full application offline. Linking adds live sharing
 of the workspace records; it does not export a cloud instance's credentials to a
 laptop.
 
+## Local-only and connecting later
+
+A desktop is local-only until an administrator connects it. Local-only mode has
+no cloud dependency: all records live in the local SQLite database and no
+account, server or network is required.
+
+Connecting a desktop that already contains records is an explicit adoption:
+
+- The UI asks for confirmation before uploading anything.
+- The destination cloud workspace must be empty of CRM records. Default users,
+  pipelines and stages are allowed; existing contacts, companies, deals or other
+  business rows block adoption so local data cannot overwrite a live workspace.
+- Core local records are uploaded with their existing IDs, then the desktop
+  imports the cloud snapshot without deleting local rows.
+- Local deal stages are matched to the cloud pipeline by name/order; local
+deals are remapped to the cloud stage and pipeline IDs.
+- Local users do not get cloud accounts. Their records are assigned to the cloud
+  API-key owner, and the cloud owner can invite real users afterwards.
+- Quotes, invoices, sequences and other records whose child rows are outside the
+  sync scope stay on the desktop. They are not uploaded and are not deleted.
+- Disconnecting removes the API key but keeps non-secret resume metadata.
+  Reconnecting to the same cloud workspace with a new key resumes normal sync.
+  Connecting to a different cloud still follows the empty-workspace adoption
+  rule.
+
 ## Linking and security
 
 - A desktop link uses a workspace API key created in the cloud instance, scoped
@@ -104,6 +129,8 @@ laptop.
 - Cloud URLs must be HTTPS. Plain HTTP is accepted only for loopback development.
 - The local server binds to `127.0.0.1` and rejects non-loopback Host/Origin
   requests. The desktop uses an ephemeral port.
+- Local-only mode is the default; no outbound request is made until the operator
+  connects a cloud workspace.
 - Every local API route except the health probe requires a random per-launch
   token, set as an HttpOnly `SameSite=Strict` cookie by the Electron main
   process. Another local process cannot use the loopback API without it.
