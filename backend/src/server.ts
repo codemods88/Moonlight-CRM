@@ -24,6 +24,11 @@ function withPortalPageHeaders(response: Response, path: string): Response {
   return response;
 }
 
+/** Production serves the built frontend from dist; tests can point at a temp fixture. */
+function frontendDistRoot(): string {
+  return process.env.MOONLIGHT_STATIC_DIR ?? `${process.cwd()}/dist`;
+}
+
 async function ensureSchema() {
   try {
     await prisma.$queryRawUnsafe('SELECT 1 FROM "Pipeline" LIMIT 1');
@@ -202,9 +207,10 @@ export async function startServer() {
     if (requested.includes("..") || requested.includes("\\") || requested.includes("\0")) {
       return c.json({ error: "Not found" }, 404);
     }
-    const candidate = Bun.file(`${process.cwd()}/dist${requested}`);
+    const root = frontendDistRoot();
+    const candidate = Bun.file(`${root}${requested}`);
     if (await candidate.exists()) return withPortalPageHeaders(new Response(candidate), c.req.path);
-    const index = Bun.file(`${process.cwd()}/dist/index.html`);
+    const index = Bun.file(`${root}/index.html`);
     if (await index.exists()) return withPortalPageHeaders(new Response(index), c.req.path);
     return c.json({ error: "Not found" }, 404);
   });

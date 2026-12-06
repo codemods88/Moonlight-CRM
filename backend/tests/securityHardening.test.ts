@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prismaUnscoped } from "../src/lib/prisma";
 import { consumeRateLimit, resetRateLimits } from "../src/lib/rateLimit";
@@ -9,30 +10,21 @@ import { requestLogPath } from "../src/lib/requestLog";
 import { getTestServer, login, ORIGIN, request } from "./helpers";
 
 const previousCap = process.env.SESSION_MAX_ACTIVE;
-const distDir = join(process.cwd(), "dist");
-const distIndex = join(distDir, "index.html");
-let previousIndex: Buffer | null = null;
-let createdDist = false;
-let createdIndex = false;
+const staticFixtureDir = mkdtempSync(join(tmpdir(), "moonlight-portal-static-"));
+const previousStaticDir = process.env.MOONLIGHT_STATIC_DIR;
 
 beforeAll(() => {
-  if (existsSync(distIndex)) {
-    previousIndex = readFileSync(distIndex);
-    return;
-  }
-  createdDist = !existsSync(distDir);
-  createdIndex = true;
-  mkdirSync(distDir, { recursive: true });
-  writeFileSync(distIndex, "<!doctype html><html><body>Portal static fixture</body></html>");
+  writeFileSync(
+    join(staticFixtureDir, "index.html"),
+    "<!doctype html><html><body>Portal static fixture</body></html>",
+  );
+  process.env.MOONLIGHT_STATIC_DIR = staticFixtureDir;
 });
 
 afterAll(() => {
-  if (previousIndex !== null) {
-    writeFileSync(distIndex, previousIndex);
-  } else if (createdIndex) {
-    rmSync(distIndex, { force: true });
-    if (createdDist) rmSync(distDir, { recursive: true, force: true });
-  }
+  if (previousStaticDir === undefined) delete process.env.MOONLIGHT_STATIC_DIR;
+  else process.env.MOONLIGHT_STATIC_DIR = previousStaticDir;
+  rmSync(staticFixtureDir, { recursive: true, force: true });
 });
 
 afterEach(async () => {
@@ -50,6 +42,7 @@ describe("public portal page privacy", () => {
   it("sets no-store, no-referrer and noindex on the production static portal page", async () => {
     const response = await request(null, "/portal/quote/review-check");
     expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Portal static fixture");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive");
