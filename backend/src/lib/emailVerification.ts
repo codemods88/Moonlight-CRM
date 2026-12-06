@@ -21,6 +21,8 @@ export type EmailVerificationPolicy = {
 
 export type SetupWarningCode =
   | "BOOTSTRAP_WORKSPACE_OPEN"
+  | "BOOTSTRAP_OWNER_EMAIL_MISSING"
+  | "BOOTSTRAP_OWNER_EMAIL_INVALID"
   | "EMAIL_DELIVERY_NOT_CONFIGURED"
   | "EMAIL_DELIVERY_OUTBOX_ONLY"
   | "EMAIL_VERIFICATION_DISABLED"
@@ -34,6 +36,17 @@ export type SetupWarning = {
 };
 
 const MIN_SETUP_TOKEN_LENGTH = 16;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** The real owner bound to the one-time first-workspace setup. */
+export function bootstrapAdminEmail(): string | null {
+  const value = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase() ?? "";
+  return value || null;
+}
+
+export function bootstrapAdminEmailValid(email: string | null): boolean {
+  return Boolean(email && EMAIL_PATTERN.test(email));
+}
 
 function configuredSetting(): EmailVerificationSetting {
   const raw = (process.env.REQUIRE_EMAIL_VERIFICATION ?? "bootstrap").trim().toLowerCase();
@@ -79,6 +92,13 @@ export function productionBootstrapError(workspaceCount: number): string | null 
   if (setupToken) {
     if (setupToken.length < MIN_SETUP_TOKEN_LENGTH) {
       return `Refusing to start: SETUP_TOKEN must be at least ${MIN_SETUP_TOKEN_LENGTH} characters in production.`;
+    }
+    const ownerEmail = bootstrapAdminEmail();
+    if (!ownerEmail) {
+      return "Refusing to start: set BOOTSTRAP_ADMIN_EMAIL to the real owner's email so the first Super Admin is bound to that identity.";
+    }
+    if (!bootstrapAdminEmailValid(ownerEmail)) {
+      return "Refusing to start: BOOTSTRAP_ADMIN_EMAIL must be a valid email address.";
     }
     return null;
   }
@@ -128,6 +148,24 @@ export function emailVerificationWarnings(workspaceCount: number): SetupWarning[
         title: "Setup token is short",
         message: `SETUP_TOKEN is shorter than ${MIN_SETUP_TOKEN_LENGTH} characters and may be guessable.`,
         action: "Use a long random setup token, for example: openssl rand -base64 32",
+      });
+    }
+
+    const ownerEmail = bootstrapAdminEmail();
+    if (setupToken && !ownerEmail) {
+      warnings.push({
+        code: "BOOTSTRAP_OWNER_EMAIL_MISSING",
+        title: "Bootstrap owner email is not set",
+        message:
+          "The first workspace can be claimed by any account that knows the setup token because BOOTSTRAP_ADMIN_EMAIL is not configured.",
+        action: "Set BOOTSTRAP_ADMIN_EMAIL to the real Super Admin's email before exposing this instance.",
+      });
+    } else if (ownerEmail && !bootstrapAdminEmailValid(ownerEmail)) {
+      warnings.push({
+        code: "BOOTSTRAP_OWNER_EMAIL_INVALID",
+        title: "Bootstrap owner email is invalid",
+        message: "BOOTSTRAP_ADMIN_EMAIL is not a valid email address, so the first workspace cannot be claimed.",
+        action: "Set BOOTSTRAP_ADMIN_EMAIL to the real Super Admin's email address.",
       });
     }
   }

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { prismaUnscoped } from "../lib/prisma";
 
 export const MAX_OUTBOUND_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_OUTBOUND_ATTACHMENTS = 10;
@@ -184,6 +185,23 @@ export async function deleteAttachmentBytes(storageKey: string | null | undefine
   const directory = storageDirectory();
   if (!storageKey || !directory || !/^[a-f0-9]{64}$/.test(storageKey)) return;
   await unlink(join(directory, storageKey.slice(0, 2), storageKey)).catch(() => undefined);
+}
+
+/**
+ * Content-addressed files can be shared by inbound and outbound rows across
+ * workspaces. Unlink only after both tables confirm no row still references
+ * the file; otherwise deleting one tenant's attachment corrupts another's.
+ */
+export async function deleteUnreferencedAttachmentBytes(
+  storageKey: string | null | undefined,
+): Promise<void> {
+  if (!storageKey) return;
+  const [inbound, outbound] = await Promise.all([
+    prismaUnscoped.mailboxAttachment.count({ where: { storageKey } }),
+    prismaUnscoped.emailOutboxAttachment.count({ where: { storageKey } }),
+  ]);
+  if (inbound + outbound > 0) return;
+  await deleteAttachmentBytes(storageKey);
 }
 
 function attachmentSecret(): string {

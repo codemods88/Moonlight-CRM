@@ -194,6 +194,12 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
 
   let mailbox = email.mailbox;
   if (!mailbox || !mailbox.enabled) {
+    // A queued message bound to a mailbox must not silently leave through a
+    // different address. Fallback is only for legacy rows with no mailbox at
+    // all, so disabling a mailbox cannot change the sender identity.
+    if (email.mailboxId) {
+      return blockedResult(email, "The mailbox for this message is disabled or unavailable.");
+    }
     mailbox =
       (await prisma.mailbox.findFirst({
         where: { enabled: true, isDefault: true },

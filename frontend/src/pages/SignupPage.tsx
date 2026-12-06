@@ -59,6 +59,7 @@ export default function SignupPage() {
     };
   }, [inviteToken]);
 
+  if (user?.bootstrapSetupRequired) return <Navigate to="/setup" replace />;
   if (user?.workspace) return <Navigate to="/contacts" replace />;
 
   const submit = async () => {

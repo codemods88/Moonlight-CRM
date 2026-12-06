@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { getTestServer, ORIGIN, request, type Session } from "./helpers";
+import { enableMfa, getTestServer, ORIGIN, request, type Session } from "./helpers";
 
 const TOKEN = "setup-token-for-bootstrap-tests-2026";
 
@@ -7,6 +7,7 @@ beforeAll(async () => {
   delete process.env.SMTP_URL;
   delete process.env.EMAIL_OUTBOX_DIR;
   delete process.env.REQUIRE_EMAIL_VERIFICATION;
+  delete process.env.BOOTSTRAP_ADMIN_EMAIL;
   process.env.SETUP_TOKEN = TOKEN;
   // Start from an empty instance so the first-workspace path is exercised.
   await getTestServer({ seed: false });
@@ -14,6 +15,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   delete process.env.SETUP_TOKEN;
+  delete process.env.BOOTSTRAP_ADMIN_EMAIL;
   delete process.env.REQUIRE_EMAIL_VERIFICATION;
 });
 
@@ -64,6 +66,9 @@ describe("first-workspace bootstrap", () => {
       json: { name: "Bootstrap Workspace", setupToken: TOKEN },
     });
     expect(created.status).toBe(201);
+
+    // The first Super Admin is gated until mandatory MFA is enrolled.
+    await enableMfa(first, "bootstrap-pass-123");
 
     const settings = (await (await request(first, "/api/settings")).json()) as {
       setupWarnings?: { code: string }[];

@@ -11,6 +11,7 @@ import { SprocketLogo } from "./components/Logo";
 const LoginPage = lazyWithRetry(() => import("./pages/LoginPage"));
 const SignupPage = lazyWithRetry(() => import("./pages/SignupPage"));
 const OnboardingPage = lazyWithRetry(() => import("./pages/OnboardingPage"));
+const FirstLoginPage = lazyWithRetry(() => import("./pages/FirstLoginPage"));
 const ResetPasswordPage = lazyWithRetry(() => import("./pages/ResetPasswordPage"));
 const ProfilePage = lazyWithRetry(() => import("./pages/ProfilePage"));
 const NotFoundPage = lazyWithRetry(() => import("./pages/NotFoundPage"));
@@ -52,6 +53,7 @@ function ProtectedLayout() {
   if (loading) return <Splash />;
   if (!user) return <Navigate to="/login" replace />;
   if (!user.workspace) return <Navigate to="/onboarding" replace />;
+  if (user.bootstrapSetupRequired) return <Navigate to="/setup" replace />;
   return (
     <MetaProvider>
       <AppLayout />
@@ -86,6 +88,14 @@ export default function App() {
               element={
                 <Suspense fallback={<Splash />}>
                   <OnboardingPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/setup"
+              element={
+                <Suspense fallback={<Splash />}>
+                  <FirstLoginPage />
                 </Suspense>
               }
             />

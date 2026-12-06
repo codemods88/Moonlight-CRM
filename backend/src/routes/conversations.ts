@@ -181,6 +181,9 @@ conversations.patch("/conversations/:id", async (c) => {
     if (body.legalHold !== undefined && !canManageMailbox(accessLevel)) {
       return jsonError(c, 403, "You need manage access to change the legal hold on this conversation.");
     }
+    if (body.status !== undefined && !canManageMailbox(accessLevel)) {
+      return jsonError(c, 403, "You need manage access to close or reopen this conversation.");
+    }
     const data: Prisma.ConversationUpdateInput = { userModified: true };
     let nextAssigneeId: string | undefined;
     if (body.status !== undefined) data.status = enumValue(body.status, ["open", "closed"] as const, "Status");

@@ -1,6 +1,6 @@
 {
   "name": "moonlight-crm",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Moonlight CRM \u2014 multi-tenant CRM for teams and companies",
@@ -33,6 +33,7 @@
     "bootstrap:reset-claim": "bun scripts/bootstrap-admin.ts reset-claim",
     "bootstrap:repair": "bun scripts/bootstrap-admin.ts repair",
     "bootstrap:provision": "bun scripts/bootstrap-admin.ts provision",
+    "bootstrap:recover": "bun scripts/bootstrap-admin.ts recover",
     "db:restore": "bun scripts/restore-db.ts",
     "mailbox:rotate-keys": "bun scripts/rotate-mailbox-keys.ts"
   },

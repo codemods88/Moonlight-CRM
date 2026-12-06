@@ -17,6 +17,8 @@ This guide describes the repository as it exists after the 5 December 2026 incre
 | `APP_ORIGIN` | Public browser origin, e.g. `https://crm.example.com` |
 | `BETTER_AUTH_URL` | Auth base URL, normally the same as `APP_ORIGIN` |
 | `BETTER_AUTH_SECRET` | Random 32+ character session signing secret |
+| `SETUP_TOKEN` | One-time secret for the first workspace; required on a fresh production instance |
+| `BOOTSTRAP_ADMIN_EMAIL` | Real owner email bound to the first Super Admin; required with `SETUP_TOKEN` in production |
 | `AUDIT_ANCHOR_DIR` | Append-only or offsite directory for daily signed audit-chain anchors |
 | `AUDIT_ANCHOR_KEY` | Random 32+ character HMAC key for audit anchors; independent of the auth secret |
 | `AUDIT_ANCHOR_HOUR_UTC` | Daily anchor hour, 0–23; default 2 |
@@ -53,6 +55,16 @@ bun run dev
 ```
 
 API: `http://localhost:8787`; Vite: `http://localhost:3000`.
+
+### First-admin recovery
+
+If the first Super Admin loses their authenticator or their one-hour password-reset link expires, run this on the server with the application's environment loaded:
+
+```bash
+bun run bootstrap:recover --email owner@example.com --origin https://crm.example.com
+```
+
+The command clears the bound admin's MFA, revokes their sessions and API keys, marks first-admin setup required again, and prints a fresh reset link. Running it again rotates the link and invalidates the old one. It never creates an account and refuses when another active Super Admin exists. The owner resets their password through the link and enrolls a new authenticator before CRM access resumes.
 
 New workspaces created through onboarding now start with GBP, `Europe/London`, two decimal places, `dd/MM/yyyy`, 24-hour time and Monday week starts. Existing workspaces are not modified by this change; their settings remain editable under **Settings → Workspace preferences**.
 

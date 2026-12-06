@@ -95,6 +95,23 @@ workspaces.post("/workspaces", async (c) => {
     if (user.workspaceId) return jsonError(c, 409, "You already belong to a workspace.");
     const body = await c.req.json().catch(() => ({}));
     const access = await workspaceCreationAccess(user);
+    if (access.bootstrapAllowed && access.bootstrapOwnerConfigured && !access.bootstrapOwnerMatches) {
+      logger.warn("bootstrap.owner_email_mismatch", { userId: user.id });
+      await audit(
+        user.id,
+        "bootstrap.owner_email_mismatch",
+        "instance",
+        null,
+        "Rejected a first-workspace claim from a non-owner account",
+      ).catch(() => undefined);
+      return c.json(
+        {
+          error: "This first workspace is reserved for the configured Super Admin owner email.",
+          code: "BOOTSTRAP_OWNER_MISMATCH",
+        },
+        403,
+      );
+    }
     if (access.verificationRequired) {
       return c.json(
         {
@@ -168,10 +185,18 @@ workspaces.post("/workspaces", async (c) => {
       // user to a new workspace and strand the first one without members.
       const linked = await tx.user.updateMany({
         where: { id: user.id, workspaceId: null },
-        data: { workspaceId: created.id, role: "super_admin" },
+        data: {
+          workspaceId: created.id,
+          role: "super_admin",
+          ...(bootstrapClaim
+            ? { bootstrapSetupRequired: true, bootstrapSetupCompletedAt: null }
+            : {}),
+        },
       });
       if (linked.count !== 1) throw new WorkspaceAlreadyJoinedError();
-      if (bootstrapClaim) await finalizeWorkspaceBootstrap(tx, bootstrapClaim, created.id);
+      if (bootstrapClaim) {
+        await finalizeWorkspaceBootstrap(tx, bootstrapClaim, created.id, user.id);
+      }
       return created;
     });
     try {

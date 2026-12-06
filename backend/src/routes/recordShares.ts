@@ -148,8 +148,14 @@ recordShares.delete("/records/:type/:id/shares/:shareId", async (c) => {
     const { user } = await requireWorkspace(c);
     const type = resourceType(c.req.param("type"));
     if (!type) return jsonError(c, 404, "That record type is not supported.");
+    const id = c.req.param("id");
+    const record = await findRecord(type, id);
+    if (!record) return jsonError(c, 404, "That record could not be found.");
+    if (!canWriteRecord(type, id, record.ownerId)) {
+      return jsonError(c, 403, "You need write access to revoke a share on this record.");
+    }
     const share = await prisma.recordShare.findFirst({
-      where: { id: c.req.param("shareId"), resourceType: type, resourceId: c.req.param("id") },
+      where: { id: c.req.param("shareId"), resourceType: type, resourceId: id },
     });
     if (!share) return jsonError(c, 404, "That share could not be found.");
     await prisma.recordShare.delete({ where: { id: share.id } });

@@ -300,6 +300,7 @@ export default function InboxPage() {
           method: "POST",
           body: form,
           credentials: "same-origin",
+          headers: { "X-Moonlight-CSRF": "1" },
         });
         const payload = (await response.json().catch(() => ({}))) as {
           attachment?: { id: string; filename: string; size: number };
@@ -972,6 +973,8 @@ export default function InboxPage() {
               <Button
                 size="sm"
                 variant="outline"
+                disabled={!canManageConversation}
+                title={canManageConversation ? undefined : "You need manage access to close or reopen this conversation."}
                 onClick={() =>
                   void patchConversation(
                     { status: conversation.status === "closed" ? "open" : "closed" },

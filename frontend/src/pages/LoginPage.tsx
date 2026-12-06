@@ -34,6 +34,7 @@ export default function LoginPage() {
     }
   }, []);
 
+  if (user?.bootstrapSetupRequired) return <Navigate to="/setup" replace />;
   if (user?.workspace) return <Navigate to="/contacts" replace />;
 
   const submit = async (nextEmail = email, nextPassword = password) => {

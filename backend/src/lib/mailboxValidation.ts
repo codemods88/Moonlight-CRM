@@ -99,14 +99,90 @@ function hostValue(value: unknown, field: string): string {
   return host;
 }
 
+/** Expands integer and short IPv4 forms using inet_aton semantics. */
+function ipv4Parts(address: string): number[] | null {
+  if (/^\d+$/.test(address)) {
+    const value = Number(address);
+    if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) return null;
+    return [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+  }
+  const raw = address.split(".");
+  if (raw.length < 1 || raw.length > 4) return null;
+  const parts = raw.map(Number);
+  if (parts.some((part) => !Number.isInteger(part) || part < 0)) return null;
+  if (parts.length === 1) {
+    return parts[0] <= 0xffffffff
+      ? [(parts[0] >>> 24) & 255, (parts[0] >>> 16) & 255, (parts[0] >>> 8) & 255, parts[0] & 255]
+      : null;
+  }
+  if (parts.length === 2) {
+    const [a, b] = parts;
+    if (a > 255 || b > 0xffffff) return null;
+    return [a, (b >>> 16) & 255, (b >>> 8) & 255, b & 255];
+  }
+  if (parts.length === 3) {
+    const [a, b, c] = parts;
+    if (a > 255 || b > 255 || c > 0xffff) return null;
+    return [a, b, (c >>> 8) & 255, c & 255];
+  }
+  const [a, b, c, d] = parts;
+  if ([a, b, c, d].some((part) => part > 255)) return null;
+  return [a, b, c, d];
+}
+
+/** Parses any canonical or zero-padded IPv6 form, including embedded IPv4. */
+function ipv6Bytes(address: string): number[] | null {
+  let value = address.toLowerCase();
+  if (value.includes(".")) {
+    const index = value.lastIndexOf(":");
+    const embedded = ipv4Parts(value.slice(index + 1));
+    if (!embedded) return null;
+    value = `${value.slice(0, index + 1)}${((embedded[0] << 8) | embedded[1]).toString(16)}:${((embedded[2] << 8) | embedded[3]).toString(16)}`;
+  }
+  const halves = value.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if (!left.length && !right.length) return Array.from({ length: 16 }, () => 0);
+  if (halves.length === 1 ? left.length !== 8 : left.length + right.length > 8) return null;
+  const groups = [
+    ...left,
+    ...Array.from({ length: Math.max(0, 8 - left.length - right.length) }, () => "0"),
+    ...right,
+  ];
+  if (groups.length !== 8 || groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return null;
+  return groups.flatMap((group) => {
+    const value = parseInt(group, 16);
+    return [value >> 8, value & 255];
+  });
+}
+
+function ipv4FromBytes(bytes: number[]): string {
+  return bytes.join(".");
+}
+
 function privateAddress(address: string): boolean {
   const lower = address.toLowerCase();
-  if (lower === "::" || lower === "::1" || lower === "0:0:0:0:0:0:0:1") return true;
-  // IPv4-mapped IPv6 addresses must be checked against the IPv4 rules.
-  if (lower.startsWith("::ffff:")) return privateAddress(lower.slice("::ffff:".length));
-  if (/^(fc|fd|fe8|fe9|fea|feb)/i.test(lower)) return true;
-  const parts = lower.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) return false;
+  const v6 = ipv6Bytes(lower);
+  if (v6) {
+    const zeroPrefix = v6.slice(0, 12).every((byte) => byte === 0);
+    if (zeroPrefix && v6.slice(12).every((byte) => byte === 0)) return true;
+    if (zeroPrefix && v6[15] === 1) return true;
+    if (v6[0] === 0xfc || v6[0] === 0xfd) return true;
+    if (v6[0] === 0xfe && (v6[1] & 0xc0) === 0x80) return true;
+    if (v6[0] === 0xfe && (v6[1] & 0xc0) === 0xc0) return true;
+    const mapped = v6.slice(0, 10).every((byte) => byte === 0) && v6[10] === 0xff && v6[11] === 0xff;
+    if (mapped) return privateAddress(ipv4FromBytes(v6.slice(12)));
+    const nat64 = v6[0] === 0x00 && v6[1] === 0x64 && v6[2] === 0xff && v6[3] === 0x9b;
+    if (nat64 && v6.slice(4, 12).every((byte) => byte === 0)) {
+      return privateAddress(ipv4FromBytes(v6.slice(12)));
+    }
+    // IPv4-compatible ::/96 addresses (other than :: and ::1) embed IPv4.
+    if (zeroPrefix) return privateAddress(ipv4FromBytes(v6.slice(12)));
+    return false;
+  }
+  const parts = ipv4Parts(lower);
+  if (!parts) return false;
   return (
     parts[0] === 10 ||
     parts[0] === 127 ||

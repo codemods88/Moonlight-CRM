@@ -31,6 +31,8 @@ export type AuthUser = {
   twoFactorEnabled?: boolean;
   emailVerified?: boolean;
   mfaRequired?: boolean;
+  bootstrapSetupRequired?: boolean;
+  bootstrapSetupCompletedAt?: string | null;
   team?: { id: string; name: string } | null;
   workspace?: ({ id: string; name: string; slug: string } & WorkspacePreferences) | null;
 };

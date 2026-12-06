@@ -21,6 +21,8 @@ export type SafeUser = {
   dataScope: string;
   twoFactorEnabled: boolean;
   emailVerified: boolean;
+  bootstrapSetupRequired: boolean;
+  bootstrapSetupCompletedAt: Date | null;
 };
 
 export type SessionUser = { user: DbUser; sessionId: string };
@@ -48,6 +50,8 @@ export function toSafeUser(user: DbUser): SafeUser {
     dataScope: user.dataScope,
     twoFactorEnabled: user.twoFactorEnabled,
     emailVerified: user.emailVerified,
+    bootstrapSetupRequired: user.bootstrapSetupRequired,
+    bootstrapSetupCompletedAt: user.bootstrapSetupCompletedAt,
   };
 }
 

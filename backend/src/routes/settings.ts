@@ -530,6 +530,15 @@ settings.patch("/settings/users/:id", async (c) => {
       dataScope: target.dataScope,
     };
     const updated = await prisma.$transaction(async (tx) => {
+      if (
+        target.role === "super_admin" &&
+        ((data.role !== undefined && data.role !== "super_admin") || data.disabledAt)
+      ) {
+        const activeRemaining = await tx.user.count({
+          where: { workspaceId: actor.workspaceId, role: "super_admin", disabledAt: null, id: { not: target.id } },
+        });
+        if (activeRemaining < 1) throw new HttpError(400, "At least one active Super Admin must remain.");
+      }
       const next = await tx.user.update({
         where: { id: target.id },
         data,
@@ -559,7 +568,7 @@ settings.patch("/settings/users/:id", async (c) => {
         });
       }
       return next;
-    });
+    }, { isolationLevel: "Serializable" });
     await audit(actor.id, "user.updated", "user", target.id, `Updated access for ${target.name}`, {
       before,
       after: {
@@ -649,6 +658,12 @@ settings.delete("/settings/users/:id", async (c) => {
     }
 
     const transferred = await prisma.$transaction(async (tx) => {
+      if (target.role === "super_admin") {
+        const activeRemaining = await tx.user.count({
+          where: { workspaceId: actor.workspaceId, role: "super_admin", disabledAt: null, id: { not: target.id } },
+        });
+        if (activeRemaining < 1) throw new HttpError(400, "At least one active Super Admin must remain.");
+      }
       const counts: Record<string, number> = {};
       const operations: [string, Promise<{ count: number }>][] = [
         ["companies", tx.company.updateMany({ where: { ownerId: target.id }, data: { ownerId: recipient.id } })],
@@ -674,7 +689,7 @@ settings.delete("/settings/users/:id", async (c) => {
       await tx.account.deleteMany({ where: { userId: target.id } });
       await tx.user.delete({ where: { id: target.id } });
       return counts;
-    });
+    }, { isolationLevel: "Serializable" });
     const total = Object.values(transferred).reduce((sum, count) => sum + count, 0);
     await audit(actor.id, "user.deleted", "user", target.id, `Deleted ${target.name} and transferred ${total} records`, {
       email: target.email,

@@ -8,6 +8,7 @@
  *   bun run bootstrap:reset-claim
  *   bun run bootstrap:repair --workspace <id> --email <owner@example.com>
  *   bun run bootstrap:provision --name "Acme Ltd" --email <owner@example.com>
+ *   bun run bootstrap:recover --email <owner@example.com> [--origin <url>]
  */
 import { randomUUID } from "node:crypto";
 import { loadBackendEnv } from "./load-env";
@@ -22,13 +23,23 @@ const { createDefaultPipeline, NEW_WORKSPACE_DEFAULTS } = await import(
 const { claimWorkspaceBootstrap, failWorkspaceBootstrap, finalizeWorkspaceBootstrap } = await import(
   "../backend/src/lib/workspaceBootstrap"
 );
+const { bootstrapAdminEmail } = await import("../backend/src/lib/emailVerification");
+const { issueFirstAdminRecovery } = await import("../backend/src/lib/bootstrapRecovery");
+
+function assertConfiguredOwner(email: string): void {
+  const owner = bootstrapAdminEmail();
+  if (owner && email.trim().toLowerCase() !== owner) {
+    throw new Error(`BOOTSTRAP_ADMIN_EMAIL is configured for ${owner}; refusing to bind ${email}.`);
+  }
+}
 
 function usage(): never {
   console.error(
     "Usage: bun scripts/bootstrap-admin.ts status [--json]\n" +
       "       bun scripts/bootstrap-admin.ts reset-claim\n" +
       "       bun scripts/bootstrap-admin.ts repair --workspace <id> --email <email>\n" +
-      "       bun scripts/bootstrap-admin.ts provision --name <workspace> --email <owner>",
+      "       bun scripts/bootstrap-admin.ts provision --name <workspace> --email <owner>\n" +
+      "       bun scripts/bootstrap-admin.ts recover --email <owner> [--origin <url>]",
   );
   process.exit(1);
 }
@@ -55,6 +66,8 @@ async function status(json: boolean) {
           status: bootstrap.status,
           claimExpiresAt: bootstrap.claimExpiresAt,
           workspaceId: bootstrap.workspaceId,
+          adminUserId: bootstrap.adminUserId,
+          setupTokenConsumedAt: bootstrap.setupTokenConsumedAt,
           completedAt: bootstrap.completedAt,
           lastError: bootstrap.lastError,
         }
@@ -71,6 +84,10 @@ async function status(json: boolean) {
     console.log(`claim expires: ${result.bootstrap.claimExpiresAt.toISOString()}`);
   }
   if (result.bootstrap.workspaceId) console.log(`workspace: ${result.bootstrap.workspaceId}`);
+  if (result.bootstrap.adminUserId) console.log(`admin user: ${result.bootstrap.adminUserId}`);
+  if (result.bootstrap.setupTokenConsumedAt) {
+    console.log(`setup token consumed: ${result.bootstrap.setupTokenConsumedAt.toISOString()}`);
+  }
   if (result.bootstrap.lastError) console.log(`last error: ${result.bootstrap.lastError}`);
   if (!orphanWorkspaces.length) {
     console.log("orphan workspaces: none");
@@ -104,6 +121,8 @@ async function resetClaim() {
       claimedAt: null,
       claimExpiresAt: null,
       workspaceId: null,
+      adminUserId: null,
+      setupTokenConsumedAt: null,
       completedAt: null,
       lastError: "Reset by an operator",
     },
@@ -134,6 +153,7 @@ async function uniqueSlug(name: string): Promise<string> {
 
 async function provision(name: string | undefined, email: string | undefined) {
   if (!name || !email) usage();
+  assertConfiguredOwner(email);
   if ((await prismaUnscoped.workspace.count()) > 0) {
     throw new Error("A workspace already exists; use bootstrap:repair only for an orphaned workspace.");
   }
@@ -154,10 +174,15 @@ async function provision(name: string | undefined, email: string | undefined) {
       await createDefaultPipeline(tx, workspace.id);
       const linked = await tx.user.updateMany({
         where: { id: user.id, workspaceId: null },
-        data: { workspaceId: workspace.id, role: "super_admin" },
+        data: {
+          workspaceId: workspace.id,
+          role: "super_admin",
+          bootstrapSetupRequired: true,
+          bootstrapSetupCompletedAt: null,
+        },
       });
       if (linked.count !== 1) throw new Error("The account was linked by another process; retry.");
-      await finalizeWorkspaceBootstrap(tx, claim, workspace.id);
+      await finalizeWorkspaceBootstrap(tx, claim, workspace.id, user.id);
       return { workspace, user };
     });
     try {
@@ -184,6 +209,7 @@ async function provision(name: string | undefined, email: string | undefined) {
 
 async function repair(workspaceId: string | undefined, email: string | undefined) {
   if (!workspaceId || !email) usage();
+  assertConfiguredOwner(email);
   const result = await prismaUnscoped.$transaction(async (tx) => {
     const workspace = await tx.workspace.findUnique({ where: { id: workspaceId } });
     if (!workspace) throw new Error(`Workspace ${workspaceId} was not found.`);
@@ -195,7 +221,12 @@ async function repair(workspaceId: string | undefined, email: string | undefined
 
     const linked = await tx.user.updateMany({
       where: { id: user.id, workspaceId: null },
-      data: { workspaceId: workspace.id, role: "super_admin" },
+      data: {
+        workspaceId: workspace.id,
+        role: "super_admin",
+        bootstrapSetupRequired: true,
+        bootstrapSetupCompletedAt: null,
+      },
     });
     if (linked.count !== 1) throw new Error("The account was linked by another process; retry.");
     if ((await tx.pipeline.count({ where: { workspaceId: workspace.id } })) === 0) {
@@ -214,6 +245,8 @@ async function repair(workspaceId: string | undefined, email: string | undefined
         id: "instance",
         status: "completed",
         workspaceId: workspace.id,
+        adminUserId: user.id,
+        setupTokenConsumedAt: new Date(),
         completedAt: new Date(),
       },
       update: {
@@ -222,6 +255,8 @@ async function repair(workspaceId: string | undefined, email: string | undefined
         claimedAt: null,
         claimExpiresAt: null,
         workspaceId: workspace.id,
+        adminUserId: user.id,
+        setupTokenConsumedAt: new Date(),
         completedAt: new Date(),
         lastError: null,
       },
@@ -247,12 +282,25 @@ async function repair(workspaceId: string | undefined, email: string | undefined
   console.log(`repaired workspace ${result.workspace.id}; ${result.user.email} is now Super Admin.`);
 }
 
+async function recover(email: string | undefined, origin: string | undefined) {
+  if (!email) usage();
+  const appOrigin = origin ?? process.env.APP_ORIGIN ?? process.env.BETTER_AUTH_URL ?? "http://localhost:3000";
+  const result = await issueFirstAdminRecovery({ email, origin: appOrigin });
+  console.log(`recovery issued for ${result.email}.`);
+  if (result.reactivated) console.log("the bound first Super Admin account was reactivated.");
+  if (result.rotated) console.log("the previous recovery link was rotated and is now invalid.");
+  console.log(`reset link (expires ${result.resetExpiresAt}):`);
+  console.log(result.resetUrl);
+  console.log("MFA was reset and all sessions/API keys were revoked. The admin must sign in and enroll a new authenticator; the reset link is for a forgotten password.");
+}
+
 const command = Bun.argv[2];
 try {
   if (command === "status") await status(Bun.argv.includes("--json"));
   else if (command === "reset-claim") await resetClaim();
   else if (command === "repair") await repair(option("--workspace"), option("--email"));
   else if (command === "provision") await provision(option("--name"), option("--email"));
+  else if (command === "recover") await recover(option("--email"), option("--origin"));
   else usage();
 } catch (error) {
   console.error(`[bootstrap] ${error instanceof Error ? error.message : String(error)}`);

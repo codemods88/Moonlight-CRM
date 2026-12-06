@@ -80,6 +80,7 @@ jobs:
       APP_ORIGIN: http://127.0.0.1:8787
       BETTER_AUTH_SECRET: docker-ci-secret-docker-ci-secret-1234
       SETUP_TOKEN: docker-ci-setup-token-for-bootstrap
+      BOOTSTRAP_ADMIN_EMAIL: owner@example.com
       POSTGRES_PASSWORD: docker-ci-postgres-password
     steps:
       - uses: actions/checkout@v4
@@ -101,6 +102,7 @@ jobs:
             -e DATABASE_URL=file:/data/moonlight.db \
             -e BETTER_AUTH_SECRET \
             -e SETUP_TOKEN \
+            -e BOOTSTRAP_ADMIN_EMAIL \
             -e APP_ORIGIN \
             -e BETTER_AUTH_URL="$APP_ORIGIN" \
             -p 8787:8787 \

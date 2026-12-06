@@ -94,6 +94,8 @@ These are deliberate trade-offs or unfinished work, not undisclosed issues:
 ## Operator checklist
 
 - Set a unique, high-entropy `BETTER_AUTH_SECRET`; keep it outside backups.
+- For the first Super Admin, set `SETUP_TOKEN` and `BOOTSTRAP_ADMIN_EMAIL` to the real owner; the owner must enroll MFA before the CRM unlocks.
+- If the first Super Admin loses their authenticator or recovery link, run `bun run bootstrap:recover --email <owner>` from the server. It resets MFA, revokes that admin's sessions and API keys, and prints a fresh one-hour link. It never creates another account and refuses if another active Super Admin exists. Rerun it to rotate an expired link.
 - Serve the app over HTTPS and set `APP_ORIGIN` to the public origin.
 - Set `MAILBOX_ENCRYPTION_KEY` and `BACKUP_ENCRYPTION_KEY`; rotate with the
   documented scripts.

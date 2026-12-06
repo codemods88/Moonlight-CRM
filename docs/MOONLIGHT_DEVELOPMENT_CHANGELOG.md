@@ -2,6 +2,43 @@
 
 All notable changes made during the audit/development programme. This file records what actually changed, not what is planned.
 
+## 2026-12-06 — v0.1.0 release security hardening
+
+### Changed
+
+1. **Attachment authorization** — attachment link and download routes now verify the parent conversation is visible to the caller even when its mailbox is missing, closing the null-`mailboxId` IDOR.
+2. **Mailbox network security** — short, integer and IPv4-mapped private-address literals are rejected, and password-based IMAP now requires STARTTLS instead of falling back to cleartext.
+3. **Attachment storage** — content-addressed bytes are unlinked only after both inbound and outbound tables confirm no remaining reference, preventing cross-tenant deletion; quarantine releases require an operator scanner.
+4. **Mail composer** — attachment uploads send the CSRF header; view-only mailbox users can no longer close or reopen conversations through the UI or API.
+5. **Email rendering** — inbound HTML now carries a restrictive CSP and blocks SVG, media and remote resource loads in addition to scripts and remote images.
+6. **Administration** — last-active-Super-Admin checks are repeated inside the update/delete transaction, share revocation requires write access to the record, mailbox routing teams and access expiries are validated, and mailbox-bound outbox rows no longer fall back to a different sender when their mailbox is disabled.
+7. **Tenant scoping** — mailbox team access, folder, OAuth app and realtime-event models are included in the Prisma workspace boundary.
+
+### Verified
+
+- `bun run test` — 333 passed, 1 skipped, 0 failed (334 tests, 62 files); the skip is the PostgreSQL dump test without pg tooling.
+- `bun run typecheck`, `bun run lint` (0 errors, 40 existing warnings) and `bun run build` — passed.
+
+## 2026-12-05 — First-admin recovery
+
+### Changed
+
+1. **Recovery command** — `bootstrap:recover --email <owner>` operates only on the admin recorded in `InstanceBootstrap`. It clears that admin's MFA, revokes their sessions and API keys, requires setup again, and issues a fresh one-hour password-reset link. Re-running it rotates the link and invalidates the previous one.
+2. **Single-active-admin guard** — recovery refuses when another active Super Admin exists, both before and inside the transaction. It never creates an account, so it cannot introduce a second active Super Admin. A suspended bound owner is reactivated in place.
+3. **Audit trail** — successful and refused recovery attempts append `bootstrap.recovery_issued` and `bootstrap.recovery_refused` workspace audit entries. The reset token and URL are never written to the audit metadata. Completing the new MFA enrollment still emits `bootstrap.setup_completed`.
+4. **Tests** — `bootstrapRecovery.test.ts` covers rotation, old-link invalidation, MFA/session reset, password reset, API gating, audit entries, the active-Super-Admin refusal, and reactivation without creating a user.
+
+## 2026-12-05 — First Super Admin security setup
+
+### Changed
+
+1. **Owner binding** — `BOOTSTRAP_ADMIN_EMAIL` binds the first workspace to the real owner account. A different account cannot claim it even with the setup token.
+2. **One-time setup** — the existing atomic `SETUP_TOKEN` flow now records the consumed token time and the bound admin user in `InstanceBootstrap`.
+3. **Mandatory MFA** — the first Super Admin is flagged `bootstrapSetupRequired`; every CRM API route returns `BOOTSTRAP_SETUP_REQUIRED` until TOTP enrollment is verified. Completion is recorded server-side and turns on the workspace admin-MFA policy.
+4. **No default credential** — no account or password is shipped; the operator supplies the owner email and a one-time setup token, and the owner chooses their own password at signup.
+5. **Migration** — SQLite and PostgreSQL migrations add the bootstrap setup fields to `User` and `InstanceBootstrap`.
+6. **Tests** — `bootstrapAdminSetup.test.ts` covers no default account, owner-email mismatch, token consumption, API gating, MFA release and the resulting admin-MFA policy; `bootstrap.test.ts` and `firstRun.test.ts` were updated for the new gate and production owner requirement.
+
 ## 2026-12-05 — First-workspace bootstrap policy
 
 ### Changed

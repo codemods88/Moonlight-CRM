@@ -4,7 +4,7 @@ import { handleRouteError, HttpError, jsonError, requireSuperAdmin, requireWorks
 import { mailboxIdsForLevel, requireMailboxAccess } from "../lib/mailboxAccess";
 import { audit } from "../services/recordWrite";
 import {
-  deleteAttachmentBytes,
+  deleteUnreferencedAttachmentBytes,
   inspectAttachment,
   readAttachmentBytes,
 } from "../services/attachmentStore";
@@ -194,6 +194,12 @@ attachments.post("/attachment-quarantine/:kind/:id/release", async (c) => {
       return jsonError(c, 409, "That attachment is not quarantined.");
     }
 
+    // A built-in policy quarantine cannot be cleared by a rescan that only
+    // applies the same policy. Require an operator scanner for releases so a
+    // quarantined file cannot be marked clean by an unconfigured instance.
+    if (!process.env.ATTACHMENT_SCANNER_COMMAND?.trim()) {
+      return jsonError(c, 409, "Configure an attachment scanner before releasing quarantined files.");
+    }
     const bytes = await readAttachmentBytes(attachment);
     const scan = inspectAttachment(attachment.filename, attachment.contentType, bytes);
     if (scan.status !== "clean") {
@@ -246,12 +252,12 @@ attachments.post("/attachment-quarantine/:kind/:id/reject", async (c) => {
       return jsonError(c, 409, "That attachment is not quarantined.");
     }
 
-    await deleteAttachmentBytes(attachment.storageKey);
     if (kind === "message") {
       await prisma.mailboxAttachment.delete({ where: { id: attachment.id } });
     } else {
       await prisma.emailOutboxAttachment.delete({ where: { id: attachment.id } });
     }
+    await deleteUnreferencedAttachmentBytes(attachment.storageKey).catch(() => undefined);
     await audit(
       user.id,
       "attachment.rejected",

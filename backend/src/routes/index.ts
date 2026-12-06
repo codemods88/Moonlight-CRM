@@ -48,7 +48,7 @@ import { consumeRateLimit } from "../lib/rateLimit";
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
 import { sessionIdlePolicy } from "../lib/sessionPolicy";
-import { workspaceCreationAccess } from "../lib/workspaceBootstrap";
+import { completeBootstrapSetupIfMfaEnabled, workspaceCreationAccess } from "../lib/workspaceBootstrap";
 
 const api = new Hono<AppEnv>();
 
@@ -101,6 +101,38 @@ api.use("*", async (c, next) => {
   }
 
   if (session?.user.workspaceId) {
+    if (session.user.bootstrapSetupRequired) {
+      const completed = await completeBootstrapSetupIfMfaEnabled(session.user, session.user.workspaceId);
+      if (completed) {
+        session.user.bootstrapSetupRequired = false;
+        session.user.bootstrapSetupCompletedAt = new Date();
+        await audit(
+          session.user.id,
+          "bootstrap.setup_completed",
+          "user",
+          session.user.id,
+          "First Super Admin completed mandatory MFA setup",
+        ).catch(() => undefined);
+        logger.info("bootstrap.setup_completed", {
+          userId: session.user.id,
+          workspaceId: session.user.workspaceId,
+        });
+      }
+      // The first Super Admin can reach only the account shell until MFA is
+      // active. This is enforced server-side so direct API calls cannot bypass
+      // the setup screen.
+      const bootstrapSetupExempt = path === "/me" || path === "/health";
+      if (session.user.bootstrapSetupRequired && !bootstrapSetupExempt) {
+        return c.json(
+          {
+            error: "Complete mandatory MFA setup for the first Super Admin before using the CRM.",
+            code: "BOOTSTRAP_SETUP_REQUIRED",
+          },
+          403,
+        );
+      }
+    }
+
     const workspace = await prismaUnscoped.workspace.findUnique({
       where: { id: session.user.workspaceId },
       select: { teamScoping: true, requireMfaForAdmins: true },
@@ -296,6 +328,7 @@ api.get("/me", async (c) => {
     emailDeliveryMode: workspaceAccess.deliveryMode,
     firstWorkspace: workspaceAccess.firstWorkspace,
     bootstrapInProgress: workspaceAccess.bootstrapInProgress,
+    bootstrapOwnerRequired: workspaceAccess.bootstrapOwnerConfigured,
   });
 });
 

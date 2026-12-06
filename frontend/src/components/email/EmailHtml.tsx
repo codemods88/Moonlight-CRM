@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 
 const BLOCKED_TAGS =
-  "script,iframe,frame,frameset,object,embed,form,input,button,textarea,select,link,meta,base,style";
+  "script,iframe,frame,frameset,object,embed,form,input,button,textarea,select,link,meta,base,style,svg,math,video,audio,source,track";
 const URL_ATTRIBUTES = ["href", "src", "action", "formaction", "poster", "background"];
 
 function isSafeLink(value: string): boolean {
@@ -31,7 +31,7 @@ function prepareHtml(html: string): string {
         element.removeAttribute(attribute.name);
         continue;
       }
-      if (name === "src" && element.tagName === "IMG" && attribute.value.toLowerCase().startsWith("data:image/")) {
+      if (name === "src" && element.tagName === "IMG" && attribute.value.trim().toLowerCase().startsWith("data:image/")) {
         continue;
       }
       if (URL_ATTRIBUTES.includes(name) && !isSafeLink(attribute.value)) {
@@ -43,15 +43,16 @@ function prepareHtml(html: string): string {
       element.setAttribute("rel", "noopener noreferrer nofollow");
     }
     if (element.tagName === "IMG") {
-      const src = element.getAttribute("src") ?? "";
-      if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("//")) {
+      const src = (element.getAttribute("src") ?? "").trim();
+      const lowerSrc = src.toLowerCase();
+      if (lowerSrc.startsWith("http://") || lowerSrc.startsWith("https://") || lowerSrc.startsWith("//")) {
         element.setAttribute("data-blocked-src", src);
         element.removeAttribute("src");
       }
     }
   });
 
-  return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'"><style>
     :root { color-scheme: light; }
     body { margin: 0; padding: 0; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #1f2430; background: #fff; overflow-wrap: anywhere; }
     img { max-width: 100%; height: auto; }

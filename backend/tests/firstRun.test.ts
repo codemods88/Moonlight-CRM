@@ -19,12 +19,14 @@ beforeAll(async () => {
 afterAll(() => {
   delete process.env.REQUIRE_EMAIL_VERIFICATION;
   delete process.env.SETUP_TOKEN;
+  delete process.env.BOOTSTRAP_ADMIN_EMAIL;
 });
 
 afterEach(() => {
   delete process.env.SMTP_URL;
   delete process.env.EMAIL_OUTBOX_DIR;
   delete process.env.SETUP_TOKEN;
+  delete process.env.BOOTSTRAP_ADMIN_EMAIL;
   process.env.REQUIRE_EMAIL_VERIFICATION = "bootstrap";
 });
 
@@ -55,6 +57,7 @@ describe("email verification policy", () => {
       "BOOTSTRAP_WORKSPACE_OPEN",
     ]);
 
+    process.env.BOOTSTRAP_ADMIN_EMAIL = "owner@example.test";
     process.env.SETUP_TOKEN = "short-token";
     expect(emailVerificationWarnings(0).map((warning) => warning.code)).toEqual([
       "SETUP_TOKEN_WEAK",
@@ -62,6 +65,10 @@ describe("email verification policy", () => {
 
     process.env.SETUP_TOKEN = "long-enough-setup-token-for-tests-1234";
     expect(emailVerificationWarnings(0)).toEqual([]);
+    delete process.env.BOOTSTRAP_ADMIN_EMAIL;
+    expect(emailVerificationWarnings(0).map((warning) => warning.code)).toEqual([
+      "BOOTSTRAP_OWNER_EMAIL_MISSING",
+    ]);
     delete process.env.SETUP_TOKEN;
 
     expect(emailVerificationWarnings(1).map((warning) => warning.code)).toEqual([
@@ -115,7 +122,10 @@ describe("email verification policy", () => {
       process.env.SETUP_TOKEN = "short";
       expect(productionBootstrapError(0)).toContain("at least");
       process.env.SETUP_TOKEN = "long-enough-setup-token-for-tests-1234";
+      expect(productionBootstrapError(0)).toContain("BOOTSTRAP_ADMIN_EMAIL");
+      process.env.BOOTSTRAP_ADMIN_EMAIL = "owner@example.test";
       expect(productionBootstrapError(0)).toBeNull();
+      delete process.env.BOOTSTRAP_ADMIN_EMAIL;
       delete process.env.SETUP_TOKEN;
       process.env.ALLOW_OPEN_BOOTSTRAP = "true";
       expect(productionBootstrapError(0)).toBeNull();

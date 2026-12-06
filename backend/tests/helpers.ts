@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,6 +130,71 @@ export async function apiJson<T>(session: Session | null, path: string, init: Re
   const response = await request(session, path, init);
   if (!response.ok) throw new Error(`${init.method ?? "GET"} ${path} failed: ${response.status} ${await response.text()}`);
   return (await response.json()) as T;
+}
+
+function base32Decode(value: string): Buffer {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const char of value.replace(/=+$/g, "").toUpperCase()) {
+    const index = alphabet.indexOf(char);
+    if (index < 0) continue;
+    bits += index.toString(2).padStart(5, "0");
+  }
+  const bytes: number[] = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+  return Buffer.from(bytes);
+}
+
+export function totp(secret: string): string {
+  const counter = Math.floor(Date.now() / 30_000);
+  const buffer = Buffer.alloc(8);
+  buffer.writeBigUInt64BE(BigInt(counter));
+  const digest = crypto.createHmac("sha1", base32Decode(secret)).update(buffer).digest();
+  const offset = digest[digest.length - 1] & 0xf;
+  const value =
+    ((digest[offset] & 0x7f) << 24) |
+    (digest[offset + 1] << 16) |
+    (digest[offset + 2] << 8) |
+    digest[offset + 3];
+  return String(value % 1_000_000).padStart(6, "0");
+}
+
+function mergeSessionCookies(session: Session, response: Response): void {
+  const cookies = new Map(
+    session.cookie
+      .split("; ")
+      .filter(Boolean)
+      .map((item) => {
+        const separator = item.indexOf("=");
+        return [item.slice(0, separator), item.slice(separator + 1)] as const;
+      }),
+  );
+  for (const header of response.headers.getSetCookie()) {
+    const pair = header.split(";")[0];
+    const separator = pair.indexOf("=");
+    if (separator > 0) cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
+  }
+  session.cookie = [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+}
+
+/** Completes mandatory TOTP enrollment for a test session. */
+export async function enableMfa(session: Session, password: string): Promise<string> {
+  const enabled = await request(session, "/api/auth/two-factor/enable", {
+    method: "POST",
+    json: { password, method: "totp" },
+  });
+  if (!enabled.ok) throw new Error(`MFA enrollment failed: ${enabled.status} ${await enabled.text()}`);
+  mergeSessionCookies(session, enabled);
+  const setup = (await enabled.json()) as { totpURI: string };
+  const secret = new URL(setup.totpURI).searchParams.get("secret");
+  if (!secret) throw new Error("MFA setup did not include a TOTP secret.");
+  const verified = await request(session, "/api/auth/two-factor/verify-totp", {
+    method: "POST",
+    json: { code: totp(secret) },
+  });
+  if (!verified.ok) throw new Error(`MFA verification failed: ${verified.status} ${await verified.text()}`);
+  mergeSessionCookies(session, verified);
+  return secret;
 }
 
 export function filtersParam(filters: { field: string; op: string; value: string }[]): string {

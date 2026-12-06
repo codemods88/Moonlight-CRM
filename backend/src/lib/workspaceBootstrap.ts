@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import {
+  bootstrapAdminEmail,
+  bootstrapAdminEmailValid,
   emailVerificationPolicy,
   type EmailDeliveryMode,
   type EmailVerificationSetting,
@@ -43,6 +45,8 @@ export type WorkspaceCreationAccess = {
   deliveryMode: EmailDeliveryMode;
   firstWorkspace: boolean;
   bootstrapInProgress: boolean;
+  bootstrapOwnerConfigured: boolean;
+  bootstrapOwnerMatches: boolean;
 };
 
 async function bootstrapSnapshot() {
@@ -67,9 +71,15 @@ async function bootstrapSnapshot() {
  * unverified one into creating a second "first" workspace.
  */
 export async function workspaceCreationAccess(user: {
+  email: string;
   emailVerified: boolean;
 }): Promise<WorkspaceCreationAccess> {
   const policy = emailVerificationPolicy();
+  const ownerEmail = bootstrapAdminEmail();
+  const bootstrapOwnerConfigured = Boolean(ownerEmail);
+  const bootstrapOwnerMatches =
+    !bootstrapOwnerConfigured ||
+    (bootstrapAdminEmailValid(ownerEmail) && user.email.trim().toLowerCase() === ownerEmail);
   const { workspaceCount, bootstrap } = await bootstrapSnapshot();
   const completed = bootstrap?.status === BOOTSTRAP_STATUS.completed && Boolean(bootstrap.workspaceId);
   const firstWorkspace = workspaceCount === 0 && !completed;
@@ -88,6 +98,8 @@ export async function workspaceCreationAccess(user: {
       deliveryMode: policy.deliveryMode,
       firstWorkspace,
       bootstrapInProgress,
+      bootstrapOwnerConfigured,
+      bootstrapOwnerMatches,
     };
   }
 
@@ -101,6 +113,8 @@ export async function workspaceCreationAccess(user: {
       deliveryMode: policy.deliveryMode,
       firstWorkspace,
       bootstrapInProgress,
+      bootstrapOwnerConfigured,
+      bootstrapOwnerMatches,
     };
   }
 
@@ -113,6 +127,8 @@ export async function workspaceCreationAccess(user: {
     deliveryMode: policy.deliveryMode,
     firstWorkspace,
     bootstrapInProgress,
+    bootstrapOwnerConfigured,
+    bootstrapOwnerMatches,
   };
 }
 
@@ -156,6 +172,8 @@ export async function claimWorkspaceBootstrap(): Promise<string | null> {
       claimedAt: now,
       claimExpiresAt,
       workspaceId: null,
+      adminUserId: null,
+      setupTokenConsumedAt: null,
       completedAt: null,
       lastError: null,
     },
@@ -172,6 +190,7 @@ export async function finalizeWorkspaceBootstrap(
   tx: Prisma.TransactionClient,
   token: string,
   workspaceId: string,
+  adminUserId?: string,
 ): Promise<void> {
   const completed = await tx.instanceBootstrap.updateMany({
     where: {
@@ -185,6 +204,8 @@ export async function finalizeWorkspaceBootstrap(
       claimToken: null,
       claimExpiresAt: null,
       workspaceId,
+      adminUserId: adminUserId ?? null,
+      setupTokenConsumedAt: new Date(),
       completedAt: new Date(),
       lastError: null,
     },
@@ -216,6 +237,46 @@ export async function failWorkspaceBootstrap(token: string, error: unknown): Pro
 export async function instanceBootstrapState() {
   return prismaUnscoped.instanceBootstrap.findUnique({
     where: { id: INSTANCE_BOOTSTRAP_ID },
+  });
+}
+
+/**
+ * Releases the first Super Admin only after MFA is active. The conditional
+ * update makes concurrent requests safe and prevents a client from clearing
+ * the gate without actually enrolling a second factor.
+ */
+export async function completeBootstrapSetupIfMfaEnabled(
+  user: {
+    id: string;
+    bootstrapSetupRequired: boolean;
+    twoFactorEnabled: boolean;
+  },
+  workspaceId?: string | null,
+): Promise<boolean> {
+  if (!user.bootstrapSetupRequired || !user.twoFactorEnabled) return false;
+  return prismaUnscoped.$transaction(async (tx) => {
+    const completed = await tx.user.updateMany({
+      where: {
+        id: user.id,
+        bootstrapSetupRequired: true,
+        twoFactorEnabled: true,
+      },
+      data: {
+        bootstrapSetupRequired: false,
+        bootstrapSetupCompletedAt: new Date(),
+      },
+    });
+    if (completed.count !== 1) return false;
+    // Keep MFA mandatory after the initial setup. If the account later
+    // disables its factor, the existing admin MFA gate blocks CRM access
+    // until it is re-enrolled.
+    if (workspaceId) {
+      await tx.workspace.updateMany({
+        where: { id: workspaceId },
+        data: { requireMfaForAdmins: true },
+      });
+    }
+    return true;
   });
 }
 

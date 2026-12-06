@@ -50,11 +50,16 @@ export async function imapClient(
   mailbox: MailboxConnection,
   options: { disableAutoIdle?: boolean } = {},
 ): Promise<ImapFlow> {
+  await assertSafeMailHost(mailbox.imapHost);
   const auth = await mailboxAuth(mailbox);
   return new ImapFlow({
     host: mailbox.imapHost,
     port: mailbox.imapPort,
     secure: mailbox.imapSecure,
+    // Without STARTTLS, an imapSecure=false mailbox would send credentials in
+    // cleartext. STARTTLS also protects servers that advertise it on 143.
+    ...(mailbox.imapSecure ? {} : { doSTARTTLS: true }),
+    tls: { minVersion: "TLSv1.2" },
     auth:
       auth.type === "oauth"
         ? { user: auth.user, accessToken: auth.accessToken }

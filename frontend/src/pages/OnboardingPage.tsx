@@ -52,6 +52,7 @@ export default function OnboardingPage() {
 
   if (loading) return null;
   if (!user) return <Navigate to="/login" replace />;
+  if (user.bootstrapSetupRequired) return <Navigate to="/setup" replace />;
   if (user.workspace) return <Navigate to="/contacts" replace />;
 
   const createWorkspace = async () => {

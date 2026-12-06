@@ -254,6 +254,10 @@ mailboxes.post("/mailboxes", async (c) => {
       input.authType === "oauth" && body.oauthProvider
         ? normalizeOAuthProvider(body.oauthProvider)
         : null;
+    if (input.routingTeamId) {
+      const team = await prisma.team.findFirst({ where: { id: input.routingTeamId }, select: { id: true } });
+      if (!team) return jsonError(c, 400, "That routing team could not be found.");
+    }
     const count = await prisma.mailbox.count();
     const isDefault = input.isDefault || count === 0;
     if (isDefault) {
@@ -856,7 +860,9 @@ type AccessEntry = {
 function expiryValue(value: unknown): Date | null {
   if (value === undefined || value === null || value === "") return null;
   const date = new Date(String(value));
-  if (Number.isNaN(date.getTime())) return null;
+  if (Number.isNaN(date.getTime())) {
+    throw new HttpError(400, "Enter a valid mailbox access expiry date.");
+  }
   return date;
 }
 
@@ -1002,9 +1008,14 @@ mailboxes.get("/mailboxes/attachments/:id/link", async (c) => {
     const { user } = await requireUser(c);
     const attachment = await prisma.mailboxAttachment.findUnique({
       where: { id: c.req.param("id") },
-      include: { message: { select: { conversation: { select: { mailboxId: true } } } } },
+      include: { message: { select: { conversation: { select: { id: true, mailboxId: true } } } } },
     });
     if (!attachment) return jsonError(c, 404, "That attachment could not be found.");
+    const conversation = await prisma.conversation.findFirst({
+      where: { id: attachment.message.conversation.id },
+      select: { id: true },
+    });
+    if (!conversation) return jsonError(c, 404, "That attachment could not be found.");
     const mailboxId = attachment.message.conversation.mailboxId;
     if (mailboxId) await requireMailboxAccess(user, mailboxId, "view");
     if (attachment.scanStatus === "quarantined") {
@@ -1026,9 +1037,14 @@ mailboxes.get("/mailboxes/attachments/:id", async (c) => {
     const { user } = await requireUser(c);
     const attachment = await prisma.mailboxAttachment.findUnique({
       where: { id: c.req.param("id") },
-      include: { message: { select: { conversation: { select: { mailboxId: true } } } } },
+      include: { message: { select: { conversation: { select: { id: true, mailboxId: true } } } } },
     });
     if (!attachment) return jsonError(c, 404, "That attachment could not be found.");
+    const conversation = await prisma.conversation.findFirst({
+      where: { id: attachment.message.conversation.id },
+      select: { id: true },
+    });
+    if (!conversation) return jsonError(c, 404, "That attachment could not be found.");
     const mailboxId = attachment.message.conversation.mailboxId;
     if (mailboxId) await requireMailboxAccess(user, mailboxId, "view");
     if (attachment.scanStatus === "quarantined") {

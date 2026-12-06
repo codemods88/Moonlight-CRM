@@ -117,6 +117,8 @@ model User {
   permissions   String?
   dataScope     String    @default("workspace")
   twoFactorEnabled Boolean @default(false)
+  bootstrapSetupRequired Boolean @default(false)
+  bootstrapSetupCompletedAt DateTime?
 
   lastActiveAt  DateTime?
   disabledAt    DateTime?
@@ -1509,6 +1511,8 @@ model InstanceBootstrap {
   claimedAt      DateTime?
   claimExpiresAt DateTime?
   workspaceId    String?   @unique
+  adminUserId    String?
+  setupTokenConsumedAt DateTime?
   completedAt    DateTime?
   lastError      String?
   updatedAt      DateTime  @updatedAt

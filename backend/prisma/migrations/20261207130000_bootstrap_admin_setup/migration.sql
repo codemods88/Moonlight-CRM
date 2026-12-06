@@ -1,0 +1,6 @@
+-- Bind the first Super Admin to the configured owner and require MFA before CRM access.
+ALTER TABLE "User" ADD COLUMN "bootstrapSetupRequired" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "User" ADD COLUMN "bootstrapSetupCompletedAt" DATETIME;
+
+ALTER TABLE "InstanceBootstrap" ADD COLUMN "adminUserId" TEXT;
+ALTER TABLE "InstanceBootstrap" ADD COLUMN "setupTokenConsumedAt" DATETIME;

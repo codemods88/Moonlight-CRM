@@ -1,5 +1,5 @@
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
-import { deleteAttachmentBytes } from "./attachmentStore";
+import { deleteUnreferencedAttachmentBytes } from "./attachmentStore";
 import { appendAuditEntry } from "./auditChain";
 
 /**
@@ -28,23 +28,21 @@ export async function runMailboxRetention(now = new Date()) {
         select: { id: true, attachments: { select: { id: true, storageKey: true } } },
         take: 500,
       });
+      const messageStorageKeys = new Set<string>();
       for (const message of messages) {
         for (const attachment of message.attachments) {
-          // Offloaded files are content-addressed, so identical attachments can
-          // share one file. Never unlink a file another row still points at.
-          if (attachment.storageKey) {
-            const shared = await prisma.mailboxAttachment.count({
-              where: { storageKey: attachment.storageKey, id: { not: attachment.id } },
-            });
-            if (shared > 0) continue;
-          }
-          await deleteAttachmentBytes(attachment.storageKey).catch(() => undefined);
+          if (attachment.storageKey) messageStorageKeys.add(attachment.storageKey);
           removedAttachments += 1;
         }
       }
       const result = await prisma.message.deleteMany({
         where: { id: { in: messages.map((message) => message.id) } },
       });
+      // Delete rows first; the shared-file check must run after all references
+      // from this tenant are gone, and it also checks the other tenant table.
+      for (const storageKey of messageStorageKeys) {
+        await deleteUnreferencedAttachmentBytes(storageKey).catch(() => undefined);
+      }
       removedMessages += result.count;
 
       // Outbox rows are also mail. Keep any row tied to a held conversation or
@@ -72,17 +70,9 @@ export async function runMailboxRetention(now = new Date()) {
             select: { id: true, storageKey: true },
           })
         : [];
+      const outboxStorageKeys = new Set<string>();
       for (const attachment of outboxAttachments) {
-        if (attachment.storageKey) {
-          const [mailboxShared, outboxShared] = await Promise.all([
-            prisma.mailboxAttachment.count({ where: { storageKey: attachment.storageKey } }),
-            prisma.emailOutboxAttachment.count({
-              where: { storageKey: attachment.storageKey, id: { not: attachment.id } },
-            }),
-          ]);
-          if (mailboxShared + outboxShared > 0) continue;
-        }
-        await deleteAttachmentBytes(attachment.storageKey).catch(() => undefined);
+        if (attachment.storageKey) outboxStorageKeys.add(attachment.storageKey);
         removedAttachments += 1;
       }
       if (outboxRows.length) {
@@ -90,6 +80,9 @@ export async function runMailboxRetention(now = new Date()) {
           where: { id: { in: outboxRows.map((row) => row.id) } },
         });
         removedOutbox += outboxResult.count;
+      }
+      for (const storageKey of outboxStorageKeys) {
+        await deleteUnreferencedAttachmentBytes(storageKey).catch(() => undefined);
       }
       // Remove conversations that no longer have any messages so empty shells
       // do not linger in the inbox.

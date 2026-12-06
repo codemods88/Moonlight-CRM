@@ -50,6 +50,7 @@ type MeResponse = {
   emailDeliveryMode?: EmailDeliveryMode;
   firstWorkspace?: boolean;
   bootstrapInProgress?: boolean;
+  bootstrapOwnerRequired?: boolean;
 };
 
 type AuthContextValue = {
@@ -62,6 +63,8 @@ type AuthContextValue = {
   emailDeliveryMode: EmailDeliveryMode;
   firstWorkspace: boolean;
   bootstrapInProgress: boolean;
+  bootstrapOwnerRequired: boolean;
+  bootstrapSetupRequired: boolean;
   loading: boolean;
   login: (email: string, password: string, rememberMe: boolean) => Promise<LoginResult>;
   signup: (name: string, email: string, password: string) => Promise<AuthUser | null>;
@@ -82,6 +85,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [emailDeliveryMode, setEmailDeliveryMode] = useState<EmailDeliveryMode>("none");
   const [firstWorkspace, setFirstWorkspace] = useState(false);
   const [bootstrapInProgress, setBootstrapInProgress] = useState(false);
+  const [bootstrapOwnerRequired, setBootstrapOwnerRequired] = useState(false);
+  const [bootstrapSetupRequired, setBootstrapSetupRequired] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -96,6 +101,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
       setFirstWorkspace(Boolean(data.firstWorkspace));
       setBootstrapInProgress(Boolean(data.bootstrapInProgress));
+      setBootstrapOwnerRequired(Boolean(data.bootstrapOwnerRequired));
+      setBootstrapSetupRequired(Boolean(data.user.bootstrapSetupRequired));
     } catch {
       setUser(null);
       setSessionPolicy(null);
@@ -106,6 +113,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailDeliveryMode("none");
       setFirstWorkspace(false);
       setBootstrapInProgress(false);
+      setBootstrapOwnerRequired(false);
+      setBootstrapSetupRequired(false);
     } finally {
       setLoading(false);
     }
@@ -142,6 +151,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
       setFirstWorkspace(Boolean(data.firstWorkspace));
       setBootstrapInProgress(Boolean(data.bootstrapInProgress));
+      setBootstrapOwnerRequired(Boolean(data.bootstrapOwnerRequired));
+      setBootstrapSetupRequired(Boolean(data.user.bootstrapSetupRequired));
       return result ?? {};
     },
     [],
@@ -160,6 +171,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
       setFirstWorkspace(Boolean(data.firstWorkspace));
       setBootstrapInProgress(Boolean(data.bootstrapInProgress));
+      setBootstrapOwnerRequired(Boolean(data.bootstrapOwnerRequired));
+      setBootstrapSetupRequired(Boolean(data.user.bootstrapSetupRequired));
       return data.user;
     },
     [],
@@ -172,6 +185,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearOnboardingDrafts();
       setUser(null);
       setSessionPolicy(null);
+      setBootstrapOwnerRequired(false);
+      setBootstrapSetupRequired(false);
     }
   }, []);
 
@@ -186,6 +201,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       emailDeliveryMode,
       firstWorkspace,
       bootstrapInProgress,
+      bootstrapOwnerRequired,
+      bootstrapSetupRequired,
       loading,
       login,
       signup,
@@ -202,6 +219,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       emailDeliveryMode,
       firstWorkspace,
       bootstrapInProgress,
+      bootstrapOwnerRequired,
+      bootstrapSetupRequired,
       loading,
       login,
       signup,
