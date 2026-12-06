@@ -121,8 +121,17 @@ export function requiredPermission(
   if (normalized.startsWith("/attachments") || normalized.startsWith("/attachment-quarantine")) {
     return read ? "mailboxes.read" : "mailboxes.reply";
   }
-  if (normalized === "/events") return "records.read";
+  if (normalized === "/events" || normalized === "/entitlements") return "records.read";
+  if (normalized.startsWith("/ai")) {
+    if (normalized === "/ai/status" || normalized === "/ai/summarize" || normalized === "/ai/draft") {
+      return "records.read";
+    }
+    return "records.write";
+  }
   if (normalized.startsWith("/settings/audit")) return "audit.read";
+  if (normalized.startsWith("/settings/plan") || normalized.startsWith("/settings/secrets")) {
+    return "settings.manage";
+  }
   if (normalized.startsWith("/settings/users")) return "users.manage";
   if (normalized.startsWith("/account/reset-link")) return "users.manage";
   if (normalized.startsWith("/settings/workspace")) return "settings.manage";

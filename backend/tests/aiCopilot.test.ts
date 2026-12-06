@@ -1,0 +1,394 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { prismaUnscoped } from "../src/lib/prisma";
+import { clearWorkspacePlan, setWorkspacePlan } from "../src/services/entitlements";
+import { getUsageSummary, reserveUsage, usagePeriod } from "../src/services/usage";
+import {
+  AiProviderError,
+  setAiProviderForTests,
+  type AiChat,
+  type AiChatRequest,
+} from "../src/services/aiProvider";
+import { apiJson, login, request, type Session } from "./helpers";
+
+const ADMIN_EMAIL = "dana.whitfield@brightwavesolar.example";
+const SECRET = `sk-ai-test-${Date.now()}`;
+
+let admin: Session;
+let workspaceId: string;
+let contactId: string;
+let companyId: string;
+let providerRequests: AiChatRequest[];
+let provider: AiChat;
+
+async function setPlan(): Promise<void> {
+  await setWorkspacePlan({ workspaceId, planId: "scale", assignedById: admin.userId });
+}
+
+async function aiTokensUsed(): Promise<number> {
+  const usage = await getUsageSummary(workspaceId);
+  return usage.find((row) => row.metric === "ai.tokens")!.used;
+}
+
+async function taskCount(title: string): Promise<number> {
+  return prismaUnscoped.task.count({ where: { workspaceId, title } });
+}
+
+beforeAll(async () => {
+  admin = await login(ADMIN_EMAIL);
+  const me = await apiJson<{ user: { workspaceId: string } }>(admin, "/api/me");
+  workspaceId = me.user.workspaceId;
+  await setPlan();
+
+  const stored = await request(admin, "/api/settings/secrets/AI_API_KEY", {
+    method: "PUT",
+    json: { value: SECRET, description: "AI provider key" },
+  });
+  expect(stored.status).toBe(200);
+
+  const contact = await prismaUnscoped.contact.findFirstOrThrow({
+    where: { workspaceId, deletedAt: null },
+    select: { id: true, companyId: true, firstName: true, lastName: true },
+  });
+  contactId = contact.id;
+  companyId =
+    contact.companyId ??
+    (
+      await prismaUnscoped.company.findFirstOrThrow({
+        where: { workspaceId, deletedAt: null },
+        select: { id: true },
+      })
+    ).id;
+
+  process.env.AI_MODEL = "test-model";
+  process.env.AI_BASE_URL = "https://ai.example.test/v1";
+  providerRequests = [];
+  provider = async () => {
+    throw new Error("Test provider was not configured for this call.");
+  };
+  setAiProviderForTests((requestBody) => {
+    providerRequests.push(requestBody);
+    return provider(requestBody);
+  });
+});
+
+afterAll(async () => {
+  setAiProviderForTests(null);
+  await request(admin, "/api/settings/secrets/AI_API_KEY", { method: "DELETE" }).catch(() => undefined);
+  await request(admin, "/api/settings/secrets/OPENAI_API_KEY", { method: "DELETE" }).catch(() => undefined);
+  await clearWorkspacePlan(workspaceId);
+  delete process.env.AI_MODEL;
+  delete process.env.AI_BASE_URL;
+});
+
+describe("AI Copilot entitlement and configuration", () => {
+  it("denies the module unless the plan includes ai.copilot", async () => {
+    await clearWorkspacePlan(workspaceId);
+    const denied = await request(admin, "/api/ai/status");
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: string }).error).toContain("AI Copilot");
+    await setPlan();
+  });
+
+  it("reports the configured provider and monthly token budget", async () => {
+    const status = await apiJson<{
+      plan: { id: string };
+      provider: { configured: boolean; model: string; keySource: string };
+      budget: { used: number; limit: number; remaining: number };
+      pendingProposals: number;
+    }>(admin, "/api/ai/status");
+    expect(status.plan.id).toBe("scale");
+    expect(status.provider.configured).toBe(true);
+    expect(status.provider.model).toBe("test-model");
+    expect(status.provider.keySource).toBe("workspace");
+    expect(status.budget.limit).toBe(2_000_000);
+    expect(status.budget.remaining).toBe(2_000_000 - status.budget.used);
+    expect(status.pendingProposals).toBe(0);
+  });
+
+  it("refuses AI calls until a workspace key is configured", async () => {
+    await request(admin, "/api/settings/secrets/AI_API_KEY", { method: "DELETE" });
+    const status = await apiJson<{ provider: { configured: boolean } }>(admin, "/api/ai/status");
+    expect(status.provider.configured).toBe(false);
+
+    const response = await request(admin, "/api/ai/summarize", {
+      method: "POST",
+      json: { entityType: "contact", entityId: contactId },
+    });
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { error: string }).error).toContain("AI_API_KEY");
+
+    const restored = await request(admin, "/api/settings/secrets/AI_API_KEY", {
+      method: "PUT",
+      json: { value: SECRET, description: "AI provider key" },
+    });
+    expect(restored.status).toBe(200);
+  });
+});
+
+describe("AI Copilot read-only assistance", () => {
+  it("summarizes a visible record and settles the actual token usage", async () => {
+    const before = await aiTokensUsed();
+    providerRequests = [];
+    provider = async () => ({
+      content: "- Customer is evaluating a solar proposal.\n- Next: confirm the site survey.",
+      model: "test-model",
+      promptTokens: 120,
+      completionTokens: 30,
+      totalTokens: 150,
+    });
+
+    const response = await request(admin, "/api/ai/summarize", {
+      method: "POST",
+      json: { entityType: "contact", entityId: contactId },
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      summary: string;
+      model: string;
+      usage: { totalTokens: number };
+    };
+    expect(body.summary).toContain("site survey");
+    expect(body.model).toBe("test-model");
+    expect(body.usage.totalTokens).toBe(150);
+    expect(await aiTokensUsed()).toBe(before + 150);
+
+    expect(providerRequests).toHaveLength(1);
+    const providerRequest = providerRequests[0];
+    expect(providerRequest.apiKey).toBe(SECRET);
+    expect(providerRequest.baseUrl).toBe("https://ai.example.test/v1");
+    expect(providerRequest.model).toBe("test-model");
+    expect(providerRequest.user).toContain("contact");
+    expect(providerRequest.system).toContain("Moonlight Copilot");
+  });
+
+  it("drafts without writing a CRM record", async () => {
+    const beforeTasks = await prismaUnscoped.task.count({ where: { workspaceId } });
+    provider = async () => ({
+      content: "Hi there,\n\nThanks for your time. Would next Tuesday work for the survey?",
+      model: "test-model",
+      promptTokens: 80,
+      completionTokens: 40,
+      totalTokens: 120,
+    });
+    const response = await request(admin, "/api/ai/draft", {
+      method: "POST",
+      json: {
+        kind: "email",
+        instructions: "Follow up about the site survey.",
+        entityType: "contact",
+        entityId: contactId,
+      },
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { draft: string };
+    expect(body.draft).toContain("next Tuesday");
+    expect(await prismaUnscoped.task.count({ where: { workspaceId } })).toBe(beforeTasks);
+  });
+});
+
+describe("AI Copilot confirmation gates", () => {
+  it("stores a task proposal and only creates the task after confirmation", async () => {
+    const title = `Copilot follow-up ${Date.now()}`;
+    const dueDateInput = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    provider = async () => ({
+      content: JSON.stringify({
+        title,
+        dueDate: dueDateInput,
+        dueTime: "10:30",
+        type: "Call",
+        priority: "High",
+        notes: "Confirm the survey window before calling.",
+        rationale: "The customer asked for a call.",
+      }),
+      model: "test-model",
+      promptTokens: 90,
+      completionTokens: 50,
+      totalTokens: 140,
+    });
+
+    const created = await request(admin, "/api/ai/proposals/task", {
+      method: "POST",
+      json: {
+        instructions: "Create a follow-up call for this contact.",
+        contactId,
+        companyId,
+      },
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as {
+      requiresConfirmation: boolean;
+      proposal: {
+        id: string;
+        status: string;
+        payload: {
+          title: string;
+          dueDate: string;
+          dueTime: string;
+          type: string;
+          priority: string;
+          assigneeId: string;
+          contactId: string;
+          companyId: string;
+          context?: { assigneeName: string | null; contactName: string | null };
+        };
+      };
+    };
+    expect(createdBody.requiresConfirmation).toBe(true);
+    expect(createdBody.proposal.status).toBe("pending");
+    expect(createdBody.proposal.payload.title).toBe(title);
+    expect(createdBody.proposal.payload.dueTime).toBe("10:30");
+    const workspace = await prismaUnscoped.workspace.findUniqueOrThrow({
+      where: { id: workspaceId },
+      select: { timezone: true },
+    });
+    const dueInWorkspace = new Intl.DateTimeFormat("en-CA", {
+      timeZone: workspace.timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(createdBody.proposal.payload.dueDate));
+    expect(dueInWorkspace).toBe(dueDateInput);
+    expect(createdBody.proposal.payload.type).toBe("Call");
+    expect(createdBody.proposal.payload.assigneeId).toBe(admin.userId);
+    expect(createdBody.proposal.payload.contactId).toBe(contactId);
+    expect(createdBody.proposal.payload.companyId).toBe(companyId);
+    expect(createdBody.proposal.payload.context?.assigneeName).toBe(admin.name);
+    expect(await taskCount(title)).toBe(0);
+
+    const pending = await apiJson<{ proposals: { id: string }[] }>(admin, "/api/ai/proposals");
+    expect(pending.proposals.some((proposal) => proposal.id === createdBody.proposal.id)).toBe(true);
+
+    const confirmed = await request(
+      admin,
+      `/api/ai/proposals/${createdBody.proposal.id}/confirm`,
+      { method: "POST" },
+    );
+    expect(confirmed.status).toBe(200);
+    const confirmedBody = (await confirmed.json()) as {
+      proposal: { status: string; resultId: string };
+      task: { id: string; title: string };
+    };
+    expect(confirmedBody.proposal.status).toBe("confirmed");
+    expect(confirmedBody.proposal.resultId).toBe(confirmedBody.task.id);
+    expect(confirmedBody.task.title).toBe(title);
+    expect(await taskCount(title)).toBe(1);
+
+    const remaining = await apiJson<{ proposals: { id: string }[] }>(admin, "/api/ai/proposals");
+    expect(remaining.proposals.some((proposal) => proposal.id === createdBody.proposal.id)).toBe(false);
+    const confirmedList = await apiJson<{ proposals: { id: string; status: string }[] }>(
+      admin,
+      "/api/ai/proposals?status=confirmed",
+    );
+    expect(
+      confirmedList.proposals.find((proposal) => proposal.id === createdBody.proposal.id)?.status,
+    ).toBe("confirmed");
+
+    const again = await request(
+      admin,
+      `/api/ai/proposals/${createdBody.proposal.id}/confirm`,
+      { method: "POST" },
+    );
+    expect(again.status).toBe(409);
+    expect(await taskCount(title)).toBe(1);
+  });
+
+  it("rejects a pending proposal without creating a task", async () => {
+    const title = `Rejected Copilot task ${Date.now()}`;
+    provider = async () => ({
+      content: JSON.stringify({
+        title,
+        dueDate: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+        dueTime: "09:00",
+        type: "To-do",
+        priority: "Medium",
+        notes: null,
+      }),
+      model: "test-model",
+      promptTokens: 60,
+      completionTokens: 30,
+      totalTokens: 90,
+    });
+    const created = await apiJson<{ proposal: { id: string } }>(admin, "/api/ai/proposals/task", {
+      method: "POST",
+      json: { instructions: "Create a low-urgency reminder.", contactId },
+    });
+    const rejected = await request(admin, `/api/ai/proposals/${created.proposal.id}/reject`, {
+      method: "POST",
+    });
+    expect(rejected.status).toBe(200);
+    expect(((await rejected.json()) as { proposal: { status: string } }).proposal.status).toBe(
+      "rejected",
+    );
+    expect(await taskCount(title)).toBe(0);
+  });
+
+  it("refuses to confirm an expired proposal", async () => {
+    const title = `Expired Copilot task ${Date.now()}`;
+    provider = async () => ({
+      content: JSON.stringify({
+        title,
+        dueDate: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+        dueTime: "09:00",
+        type: "To-do",
+        priority: "Low",
+        notes: null,
+      }),
+      model: "test-model",
+      promptTokens: 50,
+      completionTokens: 20,
+      totalTokens: 70,
+    });
+    const created = await apiJson<{ proposal: { id: string } }>(admin, "/api/ai/proposals/task", {
+      method: "POST",
+      json: { instructions: "Create an expiring task." },
+    });
+    await prismaUnscoped.aiProposal.updateMany({
+      where: { id: created.proposal.id, workspaceId },
+      data: { expiresAt: new Date(Date.now() - 1_000) },
+    });
+    const confirmed = await request(
+      admin,
+      `/api/ai/proposals/${created.proposal.id}/confirm`,
+      { method: "POST" },
+    );
+    expect(confirmed.status).toBe(409);
+    expect(await taskCount(title)).toBe(0);
+  });
+
+  it("releases the token reservation when the provider fails", async () => {
+    const before = await aiTokensUsed();
+    provider = async () => {
+      throw new AiProviderError("The AI provider rejected the request (500).");
+    };
+    const response = await request(admin, "/api/ai/summarize", {
+      method: "POST",
+      json: { entityType: "contact", entityId: contactId },
+    });
+    expect(response.status).toBe(502);
+    expect(await aiTokensUsed()).toBe(before);
+  });
+
+  it("refuses a reservation that would exceed the monthly budget", async () => {
+    const usage = (await getUsageSummary(workspaceId)).find((row) => row.metric === "ai.tokens")!;
+    const { start, end } = usagePeriod();
+    await prismaUnscoped.usageCounter.upsert({
+      where: {
+        workspaceId_metric_periodStart: { workspaceId, metric: "ai.tokens", periodStart: start },
+      },
+      create: {
+        workspaceId,
+        metric: "ai.tokens",
+        periodStart: start,
+        periodEnd: end,
+        quantity: usage.limit - 1,
+      },
+      update: { quantity: usage.limit - 1 },
+    });
+
+    await expect(reserveUsage(workspaceId, "ai.tokens", 10)).rejects.toThrow("budget");
+    await prismaUnscoped.usageCounter.updateMany({
+      where: { workspaceId, metric: "ai.tokens", periodStart: start },
+      data: { quantity: 0 },
+    });
+  });
+});

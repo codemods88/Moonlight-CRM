@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { handleRouteError, requireWorkspace } from "../lib/http";
 import { requireMailboxAccess } from "../lib/mailboxAccess";
+import { requireEntitlement } from "../services/entitlements";
 import { audit } from "../services/recordWrite";
 import { buildMailboxExport } from "../services/mailboxExport";
 
@@ -14,6 +15,7 @@ const mailboxExport = new Hono();
 mailboxExport.get("/mailboxes/:id/export", async (c) => {
   try {
     const { user, workspaceId } = await requireWorkspace(c);
+    await requireEntitlement(c, "mail.operations");
     const mailboxId = c.req.param("id");
     await requireMailboxAccess(user, mailboxId, "manage");
     const { stream, metadata } = await buildMailboxExport(mailboxId, { workspaceId });

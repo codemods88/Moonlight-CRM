@@ -55,6 +55,9 @@ const REQUIRED_TABLES = [
   "MailboxAccess",
   "MailboxAttachment",
   "InstanceBootstrap",
+  "WorkspacePlan",
+  "WorkspaceSecret",
+  "UsageCounter",
 ];
 
 const isPostgres = process.env.DATABASE_PROVIDER === "postgresql";

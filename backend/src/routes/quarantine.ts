@@ -5,8 +5,12 @@ import { handleRouteError, HttpError, jsonError, requireWorkspace } from "../lib
 import { mailboxIdsForLevel, requireMailboxAccess } from "../lib/mailboxAccess";
 import { audit } from "../services/recordWrite";
 import { deleteAttachmentBytes } from "../services/attachmentStore";
+import { entitlementGuard } from "../services/entitlements";
 
 const quarantine = new Hono();
+
+quarantine.use("/mailbox-quarantine", entitlementGuard("mail.operations"));
+quarantine.use("/mailbox-quarantine/*", entitlementGuard("mail.operations"));
 
 async function requireMessageManager(
   user: Awaited<ReturnType<typeof requireWorkspace>>["user"],

@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma";
 import { handleRouteError, HttpError, jsonError, requireSuperAdmin, requireWorkspace } from "../lib/http";
 import { mailboxIdsForLevel, requireMailboxAccess } from "../lib/mailboxAccess";
 import { audit } from "../services/recordWrite";
+import { entitlementGuard } from "../services/entitlements";
 import {
   deleteUnreferencedAttachmentBytes,
   inspectAttachment,
@@ -10,6 +11,9 @@ import {
 } from "../services/attachmentStore";
 
 const attachments = new Hono();
+
+attachments.use("/attachment-quarantine", entitlementGuard("mail.operations"));
+attachments.use("/attachment-quarantine/*", entitlementGuard("mail.operations"));
 
 type AttachmentKind = "message" | "outbox";
 

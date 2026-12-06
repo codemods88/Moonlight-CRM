@@ -16,6 +16,8 @@ import sequences from "./sequences";
 import templates from "./templates";
 import reports from "./reports";
 import settings from "./settings";
+import commercialSpine from "./commercialSpine";
+import aiCopilot from "./aiCopilot";
 import backups from "./backups";
 import apiKeys from "./apiKeys";
 import recordShares from "./recordShares";
@@ -49,6 +51,7 @@ import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { WORKSPACE_SETTINGS_SELECT } from "../lib/workspaceSettings";
 import { sessionIdlePolicy } from "../lib/sessionPolicy";
 import { completeBootstrapSetupIfMfaEnabled, workspaceCreationAccess } from "../lib/workspaceBootstrap";
+import { getWorkspaceEntitlements } from "../services/entitlements";
 
 const api = new Hono<AppEnv>();
 
@@ -298,12 +301,17 @@ api.get("/metrics", async (c) => {
 api.get("/me", async (c) => {
   const session = await getSessionUser(c);
   if (!session) return c.json({ user: null }, 401);
-  const workspace = session.user.workspaceId
-    ? await prismaUnscoped.workspace.findUnique({
-        where: { id: session.user.workspaceId },
-        select: WORKSPACE_SETTINGS_SELECT,
-      })
-    : null;
+  const [workspace, entitlements] = await Promise.all([
+    session.user.workspaceId
+      ? prismaUnscoped.workspace.findUnique({
+          where: { id: session.user.workspaceId },
+          select: WORKSPACE_SETTINGS_SELECT,
+        })
+      : Promise.resolve(null),
+    session.user.workspaceId
+      ? getWorkspaceEntitlements(session.user.workspaceId)
+      : Promise.resolve(null),
+  ]);
   const team = session.user.teamId
     ? await prisma.team.findUnique({ where: { id: session.user.teamId }, select: { id: true, name: true } })
     : null;
@@ -326,6 +334,7 @@ api.get("/me", async (c) => {
     setupTokenRequired: workspaceAccess.setupTokenRequired,
     emailDeliveryConfigured: workspaceAccess.deliveryConfigured,
     emailDeliveryMode: workspaceAccess.deliveryMode,
+    entitlements: entitlements?.entitlements ?? [],
     firstWorkspace: workspaceAccess.firstWorkspace,
     bootstrapInProgress: workspaceAccess.bootstrapInProgress,
     bootstrapOwnerRequired: workspaceAccess.bootstrapOwnerConfigured,
@@ -358,6 +367,8 @@ api.route("/", sequences);
 api.route("/", templates);
 api.route("/", reports);
 api.route("/", settings);
+api.route("/", commercialSpine);
+api.route("/", aiCopilot);
 api.route("/", backups);
 api.route("/", apiKeys);
 api.route("/", recordShares);

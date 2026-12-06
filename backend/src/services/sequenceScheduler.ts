@@ -1,10 +1,14 @@
-import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
+import { currentWorkspaceId, prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { advanceDueSequence } from "./sequenceRunner";
+import { hasEntitlement } from "./entitlements";
 
 let running = false;
 
 /** Advances every active sequence in the current workspace. */
 export async function runDueSequences(actorId: string) {
+  if (!(await hasEntitlement(currentWorkspaceId(), "mail.operations"))) {
+    return { sequences: 0, advanced: 0, completed: 0 };
+  }
   const sequences = await prisma.sequence.findMany({
     where: { status: "active" },
     select: { id: true, name: true },

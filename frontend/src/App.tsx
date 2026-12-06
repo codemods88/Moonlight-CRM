@@ -15,6 +15,7 @@ const FirstLoginPage = lazyWithRetry(() => import("./pages/FirstLoginPage"));
 const ResetPasswordPage = lazyWithRetry(() => import("./pages/ResetPasswordPage"));
 const ProfilePage = lazyWithRetry(() => import("./pages/ProfilePage"));
 const NotFoundPage = lazyWithRetry(() => import("./pages/NotFoundPage"));
+const AiCopilotPage = lazyWithRetry(() => import("./pages/AiCopilotPage"));
 const ContactsPage = lazyWithRetry(() => import("./pages/contacts/ContactsPage"));
 const ContactPage = lazyWithRetry(() => import("./pages/contacts/ContactPage"));
 const CompaniesPage = lazyWithRetry(() => import("./pages/companies/CompaniesPage"));
@@ -109,6 +110,7 @@ export default function App() {
             />
             <Route element={<ProtectedLayout />}>
               <Route index element={<Navigate to="/contacts" replace />} />
+              <Route path="/copilot" element={<AiCopilotPage />} />
               <Route path="/contacts" element={<ContactsPage />} />
               <Route path="/contacts/:id" element={<ContactPage />} />
               <Route path="/companies" element={<CompaniesPage />} />

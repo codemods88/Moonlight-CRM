@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { currentWorkspaceId, prisma } from "../lib/prisma";
+import { HttpError } from "../lib/http";
 import { publishWorkspaceEvent } from "../lib/events";
 import { deliverMail, type SendAttachment } from "../lib/mailClient";
 import { assertSendableFrom } from "../lib/sendableFrom";
@@ -16,6 +17,7 @@ import {
   mailboxRateLimit,
   signatureText,
 } from "./mailboxPolicy";
+import { releaseUsage, reserveUsage, usagePeriod } from "./usage";
 
 function rfcMessageId(mailboxEmail: string): string {
   const domain = mailboxEmail.split("@")[1] || "moonlight.local";
@@ -248,6 +250,22 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
     });
   }
 
+  let reservation: Awaited<ReturnType<typeof reserveUsage>> | null = null;
+  try {
+    reservation = await reserveUsage(email.workspaceId, "emails.sent", 1);
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 403) {
+      // Keep the row retryable so it can leave when the next monthly allowance
+      // starts, without silently dropping a scheduled or sequence message.
+      return blockedResult(email, error.message, {
+        failureType: "retryable",
+        nextAttemptAt: usagePeriod().end,
+        permanent: false,
+      });
+    }
+    throw error;
+  }
+
   const messageId = email.rfcMessageId ?? rfcMessageId(mailbox.email);
   const now = new Date();
   const claimed = await prisma.emailOutbox.updateMany({
@@ -268,8 +286,12 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
       blockedReason: null,
     },
   });
-  if (!claimed.count) return prisma.emailOutbox.findUnique({ where: { id: email.id } });
+  if (!claimed.count) {
+    await releaseUsage(reservation).catch(() => undefined);
+    return prisma.emailOutbox.findUnique({ where: { id: email.id } });
+  }
   const attempt = email.attempts + 1;
+  let delivered = false;
 
   try {
     // Journal the attempt before SMTP. If this process dies mid-send, recovery
@@ -308,6 +330,7 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
       attachments,
       headers: email.kind === "sequence" ? unsubscribeHeaders(email.workspaceId, email.toEmail) : undefined,
     });
+    delivered = true;
 
     await prisma.emailSendAttempt.updateMany({
       where: { outboxId: email.id, attempt, status: "started" },
@@ -402,6 +425,7 @@ export async function sendOutboxEmail(outboxId: string, deliver: typeof deliverM
     }
     return updated;
   } catch (error) {
+    if (!delivered) await releaseUsage(reservation).catch(() => undefined);
     const failure = classifyDeliveryFailure(error);
     const retryable = failure.retryable && attempt < MAX_SEND_ATTEMPTS;
     await prisma.emailSendAttempt.updateMany({

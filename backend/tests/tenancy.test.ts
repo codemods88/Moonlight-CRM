@@ -30,7 +30,10 @@ async function signupWorkspace(name: string, email: string, workspace: string): 
   const me = (await (await fetch(`${url}/api/me`, { headers: { Cookie: cookie } })).json()) as {
     user: { id: string; role: string; name: string };
   };
-  return { cookie, userId: me.user.id, role: me.user.role, name: me.user.name };
+  const session = { cookie, userId: me.user.id, role: me.user.role, name: me.user.name };
+  // Shared-inbox routing, sequences and quarantine are Growth features.
+  await apiJson(session, "/api/settings/plan", { method: "PUT", json: { planId: "growth" } });
+  return session;
 }
 
 afterAll(async () => {

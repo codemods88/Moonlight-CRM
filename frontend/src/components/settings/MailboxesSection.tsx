@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Mail, Plus, RefreshCw, Send, ShieldCheck, Trash2, Users } from "lucide-react";
 import { Badge, Button, ConfirmDialog, ErrorState, Field, LoadingState, Modal, Select, TextInput } from "../ui";
 import { api } from "../../lib/api";
+import { useAuth } from "../../lib/auth";
 import { useApi } from "../../lib/hooks";
 import { useToast } from "../../lib/toast";
 import { formatDateTime } from "../../lib/format";
@@ -326,11 +327,19 @@ function parseDlp(text: string) {
 }
 
 export function MailboxesSection() {
+  const { entitlements } = useAuth();
+  const canUseMailOperations = entitlements.includes("mail.operations");
   const mailboxData = useApi<MailboxesResponse>("/mailboxes");
-  const health = useApi<{ mailboxes: Health[] }>("/mailboxes/health");
-  const suppressions = useApi<{ suppressions: Suppression[] }>("/mailboxes/suppressions");
-  const quarantine = useApi<{ attachments: QuarantinedAttachment[] }>("/attachment-quarantine");
-  const spamQuarantine = useApi<{ messages: QuarantinedMessage[] }>("/mailbox-quarantine");
+  const health = useApi<{ mailboxes: Health[] }>(canUseMailOperations ? "/mailboxes/health" : null);
+  const suppressions = useApi<{ suppressions: Suppression[] }>(
+    canUseMailOperations ? "/mailboxes/suppressions" : null,
+  );
+  const quarantine = useApi<{ attachments: QuarantinedAttachment[] }>(
+    canUseMailOperations ? "/attachment-quarantine" : null,
+  );
+  const spamQuarantine = useApi<{ messages: QuarantinedMessage[] }>(
+    canUseMailOperations ? "/mailbox-quarantine" : null,
+  );
   const oauth = useApi<{
     providers: { provider: string; label: string; configured: boolean; clientId: string | null; tenantId: string | null }[];
     redirectUri: string | null;
@@ -389,40 +398,63 @@ export function MailboxesSection() {
     }
     setSaving(true);
     try {
-      const payload = {
+      const payload: Record<string, unknown> = {
         ...form,
         replyTo: form.replyTo || null,
         password: form.password || undefined,
-        routingTeamId: form.routingTeamId || null,
         aliases: form.aliases || null,
-        maxPerHour: form.maxPerHour || null,
-        maxPerDay: form.maxPerDay || null,
         backfillDays: form.backfillDays || null,
-        spamThreshold: form.spamThreshold || 6,
-        spamBlocklist: form.spamBlocklist
-          .split(/[\n,]+/)
-          .map((entry) => entry.trim())
-          .filter(Boolean),
-        slaFirstResponseMinutes: form.slaFirstResponseMinutes || null,
-        slaNextResponseMinutes: form.slaNextResponseMinutes || null,
-        timezone: form.timezone || "UTC",
-        businessHours: form.businessHoursEnabled
-          ? {
-              days: form.businessDays
-                .split(",")
-                .map((day) => Number(day.trim()))
-                .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
-              start: form.businessStart,
-              end: form.businessEnd,
-            }
-          : null,
       };
+      for (const key of [
+        "routingStrategy",
+        "routingTeamId",
+        "slaFirstResponseMinutes",
+        "slaNextResponseMinutes",
+        "maxPerHour",
+        "maxPerDay",
+        "businessHours",
+        "businessHoursEnabled",
+        "businessDays",
+        "businessStart",
+        "businessEnd",
+        "timezone",
+        "spamThreshold",
+        "spamBlocklist",
+      ]) {
+        delete payload[key];
+      }
+      if (canUseMailOperations) {
+        Object.assign(payload, {
+          routingStrategy: form.routingStrategy,
+          routingTeamId: form.routingTeamId || null,
+          maxPerHour: form.maxPerHour || null,
+          maxPerDay: form.maxPerDay || null,
+          spamThreshold: form.spamThreshold || 6,
+          spamBlocklist: form.spamBlocklist
+            .split(/[\n,]+/)
+            .map((entry) => entry.trim())
+            .filter(Boolean),
+          slaFirstResponseMinutes: form.slaFirstResponseMinutes || null,
+          slaNextResponseMinutes: form.slaNextResponseMinutes || null,
+          timezone: form.timezone || "UTC",
+          businessHours: form.businessHoursEnabled
+            ? {
+                days: form.businessDays
+                  .split(",")
+                  .map((day) => Number(day.trim()))
+                  .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
+                start: form.businessStart,
+                end: form.businessEnd,
+              }
+            : null,
+        });
+      }
       if (editing) await api.patch(`/mailboxes/${editing.id}`, payload);
       else await api.post("/mailboxes", payload);
       toast.success(editing ? "Mailbox updated. Test it after saving." : "Mailbox added. Test the connection next.");
       setOpen(false);
       mailboxData.reload();
-      health.reload();
+      if (canUseMailOperations) health.reload();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save the mailbox.");
     } finally {
@@ -472,7 +504,7 @@ export function MailboxesSection() {
       const result = await api.post<{ imported: number; skipped: number; errors: number }>(`/mailboxes/${mailbox.id}/sync`, {});
       toast.success(`Sync complete: ${result.imported} imported, ${result.skipped} skipped.`);
       mailboxData.reload();
-      health.reload();
+      if (canUseMailOperations) health.reload();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not sync the mailbox.");
     } finally {
@@ -675,6 +707,13 @@ export function MailboxesSection() {
 
   return (
     <div className="stack gap-16">
+      {!canUseMailOperations ? (
+        <div className="info-box">
+          Mail Operations — routing, SLA, sequences, retention, quarantine and mailbox exports — require the Growth
+          plan. Basic mailbox connect, read, reply and send remain available on Core.
+        </div>
+      ) : null}
+
       <div className="settings-card">
         <div className="row-between">
           <div>
@@ -701,52 +740,58 @@ export function MailboxesSection() {
               <option value="automatic">Send automatically</option>
             </Select>
           </div>
-          <div>
-            <div className="detail-item-label">Default access for new mailboxes</div>
-            <Select
-              value={activeDefaultAccess}
-              onChange={(event) => {
-                setDefaultAccess(event.target.value);
-                void saveSettings({ defaultAccessLevel: event.target.value }, "Default mailbox access updated.");
-              }}
-              style={{ marginTop: 6 }}
-              aria-label="Default mailbox access"
-            >
-              <option value="none">Super Admin only</option>
-              <option value="view">View only</option>
-              <option value="reply">Reply &amp; send</option>
-              <option value="manage">Manage inbox</option>
-            </Select>
-          </div>
-          <div>
-            <div className="detail-item-label">Message retention (days)</div>
-            <TextInput
-              type="number"
-              min={1}
-              max={3650}
-              value={activeRetention}
-              placeholder="Keep forever"
-              onChange={(event) => setRetention(event.target.value)}
-              onBlur={() =>
-                void saveSettings(
-                  { retentionDays: activeRetention || null },
-                  activeRetention ? `Mail is retained for ${activeRetention} days.` : "Mail is kept until deleted.",
-                )
-              }
-              style={{ marginTop: 6 }}
-            />
-          </div>
+          {canUseMailOperations ? (
+            <>
+              <div>
+                <div className="detail-item-label">Default access for new mailboxes</div>
+                <Select
+                  value={activeDefaultAccess}
+                  onChange={(event) => {
+                    setDefaultAccess(event.target.value);
+                    void saveSettings({ defaultAccessLevel: event.target.value }, "Default mailbox access updated.");
+                  }}
+                  style={{ marginTop: 6 }}
+                  aria-label="Default mailbox access"
+                >
+                  <option value="none">Super Admin only</option>
+                  <option value="view">View only</option>
+                  <option value="reply">Reply &amp; send</option>
+                  <option value="manage">Manage inbox</option>
+                </Select>
+              </div>
+              <div>
+                <div className="detail-item-label">Message retention (days)</div>
+                <TextInput
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={activeRetention}
+                  placeholder="Keep forever"
+                  onChange={(event) => setRetention(event.target.value)}
+                  onBlur={() =>
+                    void saveSettings(
+                      { retentionDays: activeRetention || null },
+                      activeRetention ? `Mail is retained for ${activeRetention} days.` : "Mail is kept until deleted.",
+                    )
+                  }
+                  style={{ marginTop: 6 }}
+                />
+              </div>
+            </>
+          ) : null}
         </div>
         <p className="small muted" style={{ marginTop: 10 }}>
           Automatic mode sends sequence and inbox email immediately. Approval mode keeps every message in the Email
-          outbox until someone with reply access sends it. Messages under legal hold are never removed by retention.
+          outbox until someone with reply access sends it.
+          {canUseMailOperations ? " Messages under legal hold are never removed by retention." : null}
         </p>
       </div>
 
-      <div className="settings-card">
-        <div className="row-between">
-          <div>
-            <h3 className="section-title" style={{ fontSize: 16 }}>Data-loss rules</h3>
+      {canUseMailOperations ? (
+        <div className="settings-card">
+          <div className="row-between">
+            <div>
+              <h3 className="section-title" style={{ fontSize: 16 }}>Data-loss rules</h3>
             <p className="small muted">One rule per line: label | regular expression | block or warn.</p>
           </div>
         </div>
@@ -758,19 +803,20 @@ export function MailboxesSection() {
           style={{ minHeight: 80, marginTop: 10 }}
           aria-label="Data-loss rules"
         />
-        <div className="inline" style={{ marginTop: 8 }}>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              void saveSettings({ dlpRules: parseDlp(activeDlp) }, "Data-loss rules saved.");
-              setDlpText(null);
-            }}
-          >
-            Save rules
-          </Button>
+          <div className="inline" style={{ marginTop: 8 }}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                void saveSettings({ dlpRules: parseDlp(activeDlp) }, "Data-loss rules saved.");
+                setDlpText(null);
+              }}
+            >
+              Save rules
+            </Button>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <div className="settings-card">
         <h3 className="section-title" style={{ fontSize: 16 }}>OAuth applications</h3>
@@ -859,8 +905,9 @@ export function MailboxesSection() {
                         {mailbox.lastSyncAt ? `Last sync ${formatDateTime(mailbox.lastSyncAt)}` : "Not synced yet"}
                         {mailbox.lastSyncError ? ` · ${mailbox.lastSyncError}` : ""}
                       </div>
-                      <div className="inline wrap" style={{ gap: 4, marginTop: 8 }}>
-                        {mailbox.access.length ? (
+                      {canUseMailOperations ? (
+                        <div className="inline wrap" style={{ gap: 4, marginTop: 8 }}>
+                          {mailbox.access.length ? (
                           mailbox.access.slice(0, 4).map((entry) => (
                             <Badge key={entry.userId} tone="outline" title={entry.user.email}>
                               {entry.user.name} · {entry.accessLevel}
@@ -875,8 +922,9 @@ export function MailboxesSection() {
                             Team {entry.team.name} · {entry.accessLevel}
                           </Badge>
                         ))}
-                        {mailbox.access.length > 4 ? <span className="tiny muted">+{mailbox.access.length - 4} more</span> : null}
-                      </div>
+                          {mailbox.access.length > 4 ? <span className="tiny muted">+{mailbox.access.length - 4} more</span> : null}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                   <div className="stack gap-4" style={{ alignItems: "flex-end" }}>
@@ -885,7 +933,7 @@ export function MailboxesSection() {
                       <Badge tone="outline">{mailbox.authType === "oauth" ? "OAuth" : "App password"}</Badge>
                       <Badge tone={mailbox.syncEnabled ? "outline" : "neutral"}>{mailbox.syncEnabled ? "Inbound on" : "Inbound off"}</Badge>
                     </div>
-                    {status ? (
+                    {canUseMailOperations && status ? (
                       <div className="tiny muted" style={{ textAlign: "right" }}>
                         <Badge tone={status.status === "healthy" ? "success" : status.status === "attention" ? "warning" : "neutral"}>
                           {status.status}
@@ -896,7 +944,7 @@ export function MailboxesSection() {
                         </div>
                       </div>
                     ) : null}
-                    {mailbox.deliverabilityReport ? (
+                    {canUseMailOperations && mailbox.deliverabilityReport ? (
                       <div className="tiny muted" style={{ textAlign: "right" }}>
                         SPF {mailbox.deliverabilityReport.spf?.ok ? "ok" : "missing"} · DMARC{" "}
                         {mailbox.deliverabilityReport.dmarc?.ok ? "ok" : "missing"}
@@ -905,12 +953,16 @@ export function MailboxesSection() {
                   </div>
                 </div>
                 <div className="inline wrap" style={{ gap: 6, marginTop: 14 }}>
-                  <Button size="sm" variant="outline" icon={<Users size={14} />} onClick={() => void openAccess(mailbox)}>
-                    Access
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => void openHistory(mailbox)}>
-                    History
-                  </Button>
+                  {canUseMailOperations ? (
+                    <>
+                      <Button size="sm" variant="outline" icon={<Users size={14} />} onClick={() => void openAccess(mailbox)}>
+                        Access
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => void openHistory(mailbox)}>
+                        History
+                      </Button>
+                    </>
+                  ) : null}
                   <Button size="sm" variant="outline" onClick={() => openEdit(mailbox)}>
                     Edit
                   </Button>
@@ -933,15 +985,17 @@ export function MailboxesSection() {
                   >
                     Test connection
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    loading={checkingId === mailbox.id}
-                    disabled={checkingId !== null}
-                    onClick={() => void checkDeliverability(mailbox)}
-                  >
-                    Deliverability
-                  </Button>
+                  {canUseMailOperations ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={checkingId === mailbox.id}
+                      disabled={checkingId !== null}
+                      onClick={() => void checkDeliverability(mailbox)}
+                    >
+                      Deliverability
+                    </Button>
+                  ) : null}
                   <Button
                     size="sm"
                     variant="ghost"
@@ -952,20 +1006,22 @@ export function MailboxesSection() {
                   >
                     Sync now
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    loading={exportingId === mailbox.id}
-                    disabled={exportingId !== null}
-                    onClick={() => void exportMailbox(mailbox)}
-                  >
-                    Export
-                  </Button>
+                  {canUseMailOperations ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={exportingId === mailbox.id}
+                      disabled={exportingId !== null}
+                      onClick={() => void exportMailbox(mailbox)}
+                    >
+                      Export
+                    </Button>
+                  ) : null}
                   <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => setDeleteTarget(mailbox)}>
                     Remove
                   </Button>
                 </div>
-                {mailbox.deliverabilityReport ? (
+                {canUseMailOperations && mailbox.deliverabilityReport ? (
                   <div className="stack gap-4" style={{ marginTop: 10 }}>
                     <div className="tiny muted">SPF: {mailbox.deliverabilityReport.spf?.detail}</div>
                     <div className="tiny muted">DMARC: {mailbox.deliverabilityReport.dmarc?.detail}</div>
@@ -983,10 +1039,11 @@ export function MailboxesSection() {
         </div>
       ) : null}
 
-      <div className="settings-card">
-        <div className="row-between">
-          <div>
-            <h3 className="section-title" style={{ fontSize: 16 }}>Suppression list</h3>
+      {canUseMailOperations ? (
+        <div className="settings-card">
+          <div className="row-between">
+            <div>
+              <h3 className="section-title" style={{ fontSize: 16 }}>Suppression list</h3>
             <p className="small muted">
               Addresses that bounced permanently, complained, or unsubscribed. Sequence mail to these addresses is blocked.
             </p>
@@ -1014,13 +1071,15 @@ export function MailboxesSection() {
           ) : (
             <div className="small muted">No suppressed addresses.</div>
           )}
+          </div>
         </div>
-      </div>
+      ) : null}
 
-      <div className="settings-card">
-        <div className="row-between">
-          <div>
-            <h3 className="section-title" style={{ fontSize: 16 }}>Quarantined messages</h3>
+      {canUseMailOperations ? (
+        <div className="settings-card">
+          <div className="row-between">
+            <div>
+              <h3 className="section-title" style={{ fontSize: 16 }}>Quarantined messages</h3>
             <p className="small muted">
               Inbound mail held by the spam score or a blocked sender. Quarantined messages never appear in the inbox or
               search until released.
@@ -1065,13 +1124,15 @@ export function MailboxesSection() {
           ) : (
             <div className="small muted">No quarantined messages.</div>
           )}
+          </div>
         </div>
-      </div>
+      ) : null}
 
-      <div className="settings-card">
-        <div className="row-between">
-          <div>
-            <h3 className="section-title" style={{ fontSize: 16 }}>Quarantined attachments</h3>
+      {canUseMailOperations ? (
+        <div className="settings-card">
+          <div className="row-between">
+            <div>
+              <h3 className="section-title" style={{ fontSize: 16 }}>Quarantined attachments</h3>
             <p className="small muted">
               Files held by the attachment policy or the configured scanner. Release only after a clean rescan, or
               reject to delete the blob. Quarantined files are never downloadable.
@@ -1110,8 +1171,9 @@ export function MailboxesSection() {
           ) : (
             <div className="small muted">No quarantined attachments.</div>
           )}
+          </div>
         </div>
-      </div>
+      ) : null}
 
       <Modal
         open={open}
@@ -1267,6 +1329,8 @@ export function MailboxesSection() {
             />
           </Field>
 
+          {canUseMailOperations ? (
+            <>
           <div className="section-title" style={{ fontSize: 15 }}>Spam and blocked senders</div>
           <div style={{ display: "grid", gridTemplateColumns: "160px 1fr", gap: 12, alignItems: "start" }}>
             <Field label="Quarantine score" hint="1–10. Lower holds more mail.">
@@ -1393,6 +1457,8 @@ export function MailboxesSection() {
               </>
             ) : null}
           </div>
+            </>
+          ) : null}
           <p className="tiny muted">
             The first sync imports the most recent 50 messages from the inbox, sent and drafts folders. Existing mail is
             never deleted or marked read. SMTP and IMAP hosts must be public; set MAILBOX_ALLOW_PRIVATE_HOSTS=true only

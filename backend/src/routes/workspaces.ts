@@ -25,6 +25,7 @@ import {
   type Permission,
 } from "../lib/permissions";
 import { createDefaultPipeline, NEW_WORKSPACE_DEFAULTS } from "../lib/workspaceDefaults";
+import { DEFAULT_PLAN_ID } from "../lib/plans";
 
 const workspaces = new Hono();
 
@@ -181,6 +182,15 @@ workspaces.post("/workspaces", async (c) => {
         data: { name, slug, ...NEW_WORKSPACE_DEFAULTS },
       });
       await createDefaultPipeline(tx, created.id);
+      await tx.workspacePlan.create({
+        data: {
+          workspaceId: created.id,
+          planId: DEFAULT_PLAN_ID,
+          source: "default",
+          assignedById: user.id,
+          notes: "Default plan assigned at workspace creation",
+        },
+      });
       // A second tab or a repeated request must not move an already-linked
       // user to a new workspace and strand the first one without members.
       const linked = await tx.user.updateMany({

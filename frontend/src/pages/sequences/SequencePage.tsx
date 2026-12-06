@@ -33,6 +33,8 @@ import {
 } from "../../components/ui";
 import { ContactPicker } from "../../components/forms";
 import { api } from "../../lib/api";
+import { useAuth } from "../../lib/auth";
+import { MailOperationsGate } from "../../components/MailOperationsGate";
 import { useApi, useTitle } from "../../lib/hooks";
 import { useToast } from "../../lib/toast";
 import { formatDate, fullName } from "../../lib/format";
@@ -85,6 +87,12 @@ function parseSettings(raw: string | null | undefined): { sendWindow: string; ti
 }
 
 export default function SequencePage() {
+  const { entitlements } = useAuth();
+  if (!entitlements.includes("mail.operations")) return <MailOperationsGate title="Sequences" />;
+  return <SequenceContent />;
+}
+
+function SequenceContent() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const toast = useToast();

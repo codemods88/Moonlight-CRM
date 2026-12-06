@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   Building2,
@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   Send,
   Settings,
+  Sparkles,
   Tags,
   Users,
   X,
@@ -26,11 +27,19 @@ const TABS = [
   { to: "/inbox", label: "Inbox", icon: <Inbox size={20} strokeWidth={1.75} /> },
 ];
 
-const MORE_LINKS = [
+type MoreLink = { to: string; label: string; icon: ReactNode; requires?: string };
+
+const MORE_LINKS: MoreLink[] = [
+  { to: "/copilot", label: "AI Copilot", icon: <Sparkles size={18} strokeWidth={1.75} /> },
   { to: "/companies", label: "Companies", icon: <Building2 size={18} strokeWidth={1.75} /> },
   { to: "/tickets", label: "Tickets", icon: <Tags size={18} strokeWidth={1.75} /> },
   { to: "/help-desk", label: "Help Desk", icon: <Tags size={18} strokeWidth={1.75} /> },
-  { to: "/sequences", label: "Sequences", icon: <Send size={18} strokeWidth={1.75} /> },
+  {
+    to: "/sequences",
+    label: "Sequences",
+    icon: <Send size={18} strokeWidth={1.75} />,
+    requires: "mail.operations",
+  },
   { to: "/templates", label: "Templates", icon: <Mail size={18} strokeWidth={1.75} /> },
   { to: "/reports", label: "Dashboards", icon: <LayoutDashboard size={18} strokeWidth={1.75} /> },
   { to: "/import", label: "Imports", icon: <FileUp size={18} strokeWidth={1.75} /> },
@@ -41,7 +50,8 @@ export function MobileNav() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, logout } = useAuth();
+  const { user, logout, entitlements } = useAuth();
+  const links = MORE_LINKS.filter((link) => !link.requires || entitlements.includes(link.requires));
 
   return (
     <>
@@ -58,7 +68,7 @@ export function MobileNav() {
         ))}
         <button
           type="button"
-          className={`mobile-nav-item ${MORE_LINKS.some((link) => location.pathname.startsWith(link.to)) ? "active" : ""}`}
+          className={`mobile-nav-item ${links.some((link) => location.pathname.startsWith(link.to)) ? "active" : ""}`}
           onClick={() => setOpen(true)}
         >
           <MoreHorizontal size={20} strokeWidth={1.75} />
@@ -78,7 +88,7 @@ export function MobileNav() {
                 <X size={18} />
               </button>
             </div>
-            {MORE_LINKS.map((link) => (
+            {links.map((link) => (
               <NavLink key={link.to} to={link.to} className="mobile-more-item" onClick={() => setOpen(false)}>
                 {link.icon}
                 {link.label}

@@ -48,6 +48,7 @@ type MeResponse = {
   setupTokenRequired?: boolean;
   emailDeliveryConfigured?: boolean;
   emailDeliveryMode?: EmailDeliveryMode;
+  entitlements?: string[];
   firstWorkspace?: boolean;
   bootstrapInProgress?: boolean;
   bootstrapOwnerRequired?: boolean;
@@ -61,6 +62,7 @@ type AuthContextValue = {
   setupTokenRequired: boolean;
   emailDeliveryConfigured: boolean;
   emailDeliveryMode: EmailDeliveryMode;
+  entitlements: string[];
   firstWorkspace: boolean;
   bootstrapInProgress: boolean;
   bootstrapOwnerRequired: boolean;
@@ -83,6 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [setupTokenRequired, setSetupTokenRequired] = useState(false);
   const [emailDeliveryConfigured, setEmailDeliveryConfigured] = useState(false);
   const [emailDeliveryMode, setEmailDeliveryMode] = useState<EmailDeliveryMode>("none");
+  const [entitlements, setEntitlements] = useState<string[]>([]);
   const [firstWorkspace, setFirstWorkspace] = useState(false);
   const [bootstrapInProgress, setBootstrapInProgress] = useState(false);
   const [bootstrapOwnerRequired, setBootstrapOwnerRequired] = useState(false);
@@ -99,6 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSetupTokenRequired(Boolean(data.setupTokenRequired));
       setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
       setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
+      setEntitlements(data.entitlements ?? []);
       setFirstWorkspace(Boolean(data.firstWorkspace));
       setBootstrapInProgress(Boolean(data.bootstrapInProgress));
       setBootstrapOwnerRequired(Boolean(data.bootstrapOwnerRequired));
@@ -111,6 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSetupTokenRequired(false);
       setEmailDeliveryConfigured(false);
       setEmailDeliveryMode("none");
+      setEntitlements([]);
       setFirstWorkspace(false);
       setBootstrapInProgress(false);
       setBootstrapOwnerRequired(false);
@@ -132,6 +137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const handler = () => {
       setUser(null);
       setSessionPolicy(null);
+      setEntitlements([]);
     };
     window.addEventListener("auth:expired", handler);
     return () => window.removeEventListener("auth:expired", handler);
@@ -149,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSetupTokenRequired(Boolean(data.setupTokenRequired));
       setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
       setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
+      setEntitlements(data.entitlements ?? []);
       setFirstWorkspace(Boolean(data.firstWorkspace));
       setBootstrapInProgress(Boolean(data.bootstrapInProgress));
       setBootstrapOwnerRequired(Boolean(data.bootstrapOwnerRequired));
@@ -169,6 +176,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSetupTokenRequired(Boolean(data.setupTokenRequired));
       setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
       setEmailDeliveryMode(data.emailDeliveryMode ?? "none");
+      setEntitlements(data.entitlements ?? []);
       setFirstWorkspace(Boolean(data.firstWorkspace));
       setBootstrapInProgress(Boolean(data.bootstrapInProgress));
       setBootstrapOwnerRequired(Boolean(data.bootstrapOwnerRequired));
@@ -185,6 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearOnboardingDrafts();
       setUser(null);
       setSessionPolicy(null);
+      setEntitlements([]);
       setBootstrapOwnerRequired(false);
       setBootstrapSetupRequired(false);
     }
@@ -199,6 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setupTokenRequired,
       emailDeliveryConfigured,
       emailDeliveryMode,
+      entitlements,
       firstWorkspace,
       bootstrapInProgress,
       bootstrapOwnerRequired,
@@ -217,6 +227,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setupTokenRequired,
       emailDeliveryConfigured,
       emailDeliveryMode,
+      entitlements,
       firstWorkspace,
       bootstrapInProgress,
       bootstrapOwnerRequired,

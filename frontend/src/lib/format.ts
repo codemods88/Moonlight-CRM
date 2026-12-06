@@ -233,11 +233,20 @@ export function titleCase(value: string): string {
 export function dueLabel(value: string | Date | null | undefined): { text: string; overdue: boolean } {
   const date = toDate(value);
   if (!date) return { text: "--", overdue: false };
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const due = new Date(date);
-  due.setHours(0, 0, 0, 0);
-  const diff = Math.round((due.getTime() - today.getTime()) / 86400000);
+  // Due dates are calendar dates in the workspace timezone. Comparing the
+  // formatted day parts avoids shifting UTC midnight into the previous day.
+  const dueParts =
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      ? { year: value.slice(0, 4), month: value.slice(5, 7), day: value.slice(8, 10) }
+      : dateParts(date);
+  const todayParts = dateParts(new Date());
+  const dueDay = Date.UTC(Number(dueParts.year), Number(dueParts.month) - 1, Number(dueParts.day));
+  const todayDay = Date.UTC(
+    Number(todayParts.year),
+    Number(todayParts.month) - 1,
+    Number(todayParts.day),
+  );
+  const diff = Math.round((dueDay - todayDay) / 86400000);
   if (diff < 0) return { text: `${Math.abs(diff)}d overdue`, overdue: true };
   if (diff === 0) return { text: "Due today", overdue: false };
   if (diff === 1) return { text: "Due tomorrow", overdue: false };

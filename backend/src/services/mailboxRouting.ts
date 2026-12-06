@@ -1,4 +1,5 @@
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
+import { hasEntitlement } from "./entitlements";
 import { publishWorkspaceEvent } from "../lib/events";
 import { sendAlertWebhook } from "./observability";
 
@@ -195,6 +196,7 @@ export async function routeInboundConversation(
     timezone?: string | null;
   },
 ) {
+  if (!(await hasEntitlement(mailbox.workspaceId, "mail.operations"))) return null;
   const now = new Date();
   const dueAt = mailbox.slaFirstResponseMinutes
     ? slaDueDate(now, mailbox.slaFirstResponseMinutes, mailbox)
@@ -256,16 +258,21 @@ export async function recordFirstResponse(conversationId: string, at = new Date(
     where: { id: conversationId },
     select: {
       firstResponseAt: true,
-      mailbox: { select: { slaNextResponseMinutes: true, businessHours: true, timezone: true } },
+      mailbox: {
+        select: { workspaceId: true, slaNextResponseMinutes: true, businessHours: true, timezone: true },
+      },
     },
   });
   if (!conversation) return;
+  const mailOperations = conversation.mailbox
+    ? await hasEntitlement(conversation.mailbox.workspaceId, "mail.operations")
+    : false;
   // Every agent reply restarts the next-response clock, not only the first one.
   await prisma.conversation.update({
     where: { id: conversationId },
     data: {
       firstResponseAt: conversation.firstResponseAt ?? at,
-      slaDueAt: conversation.mailbox?.slaNextResponseMinutes
+      slaDueAt: mailOperations && conversation.mailbox?.slaNextResponseMinutes
         ? slaDueDate(at, conversation.mailbox.slaNextResponseMinutes, conversation.mailbox)
         : null,
       slaBreachedAt: null,
@@ -282,6 +289,7 @@ export async function runSlaMonitor(now = new Date()) {
   const workspaces = await prismaUnscoped.workspace.findMany({ select: { id: true } });
   let breached = 0;
   for (const workspace of workspaces) {
+    if (!(await hasEntitlement(workspace.id, "mail.operations"))) continue;
     await runWithWorkspace(workspace.id, async () => {
       const due = await prisma.conversation.findMany({
         where: {

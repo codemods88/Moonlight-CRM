@@ -160,6 +160,71 @@ export type Ticket = {
   company?: { id: string; name: string } | null;
 };
 
+export type AiEntityType = "contact" | "company" | "deal" | "ticket" | "conversation";
+
+export type AiUsage = {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+};
+
+export type AiBudget = {
+  metric: "ai.tokens";
+  label: string;
+  unit: string;
+  used: number;
+  limit: number;
+  remaining: number;
+};
+
+export type AiStatus = {
+  plan: { id: string; name: string; description: string };
+  provider: {
+    configured: boolean;
+    model: string;
+    keySource: "workspace" | "environment" | null;
+  };
+  budget: AiBudget;
+  pendingProposals: number;
+};
+
+export type AiTaskProposal = {
+  title: string;
+  dueDate: string;
+  dueTime: string;
+  type: "Call" | "Email" | "To-do";
+  priority: "High" | "Medium" | "Low";
+  notes: string | null;
+  contactId: string | null;
+  companyId: string | null;
+  queueId: string | null;
+  assigneeId: string;
+  context?: {
+    contactName: string | null;
+    companyName: string | null;
+    queueName: string | null;
+    assigneeName: string | null;
+  };
+};
+
+export type AiProposal = {
+  id: string;
+  type: string;
+  status: "pending" | "confirmed" | "rejected";
+  payload: AiTaskProposal;
+  rationale: string | null;
+  model: string;
+  usage: AiUsage;
+  createdById: string;
+  confirmedById: string | null;
+  resultType: string | null;
+  resultId: string | null;
+  expiresAt: string;
+  confirmedAt: string | null;
+  rejectedAt: string | null;
+  createdAt: string;
+};
+
 export type Task = {
   id: string;
   title: string;

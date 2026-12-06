@@ -16,12 +16,20 @@ import {
   TextInput,
 } from "../../components/ui";
 import { api } from "../../lib/api";
+import { useAuth } from "../../lib/auth";
+import { MailOperationsGate } from "../../components/MailOperationsGate";
 import { useApi, useTitle } from "../../lib/hooks";
 import { useToast } from "../../lib/toast";
 import { formatDate } from "../../lib/format";
 import type { Sequence } from "../../types";
 
 export default function SequencesPage() {
+  const { entitlements } = useAuth();
+  if (!entitlements.includes("mail.operations")) return <MailOperationsGate title="Sequences" />;
+  return <SequencesContent />;
+}
+
+function SequencesContent() {
   useTitle("Sequences");
   const toast = useToast();
   const navigate = useNavigate();

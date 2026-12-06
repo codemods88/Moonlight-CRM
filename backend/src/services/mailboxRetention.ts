@@ -1,6 +1,7 @@
 import { prisma, prismaUnscoped, runWithWorkspace } from "../lib/prisma";
 import { deleteUnreferencedAttachmentBytes } from "./attachmentStore";
 import { appendAuditEntry } from "./auditChain";
+import { hasEntitlement } from "./entitlements";
 
 /**
  * Removes messages older than the workspace retention window. Conversations
@@ -17,6 +18,7 @@ export async function runMailboxRetention(now = new Date()) {
   let removedOutbox = 0;
   for (const workspace of workspaces) {
     if (!workspace.mailboxRetentionDays) continue;
+    if (!(await hasEntitlement(workspace.id, "mail.operations"))) continue;
     const cutoff = new Date(now.getTime() - workspace.mailboxRetentionDays * 86_400_000);
     await runWithWorkspace(workspace.id, async () => {
       const messages = await prisma.message.findMany({

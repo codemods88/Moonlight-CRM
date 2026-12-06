@@ -6,8 +6,13 @@ import { audit } from "../services/recordWrite";
 import { advanceDueSequence } from "../services/sequenceRunner";
 import { runDueSequences } from "../services/sequenceScheduler";
 import { enumValue, idList, optionalString, requiredString } from "../lib/validate";
+import { entitlementGuard } from "../services/entitlements";
 
 const sequences = new Hono();
+
+sequences.use("/sequences", entitlementGuard("mail.operations"));
+sequences.use("/sequences/*", entitlementGuard("mail.operations"));
+sequences.use("/enrollments/*", entitlementGuard("mail.operations"));
 
 const STEP_TYPES = ["automated_email", "manual_email", "call_task", "general_task"] as const;
 const ENROLLMENT_STATUSES = ["active", "paused", "completed", "unenrolled"] as const;

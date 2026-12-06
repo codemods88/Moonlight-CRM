@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
+import { setWorkspacePlan } from "../src/services/entitlements";
 import { addBusinessMinutes, parseBusinessHours, runSlaMonitor } from "../src/services/mailboxRouting";
 import { getTestServer } from "./helpers";
 
@@ -59,6 +60,7 @@ describe("SLA escalation", () => {
         role: "admin",
       },
     });
+    await setWorkspacePlan({ workspaceId, planId: "growth", assignedById: user.id });
     const mailbox = await prismaUnscoped.mailbox.create({
       data: {
         workspaceId,

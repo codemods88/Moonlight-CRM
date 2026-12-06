@@ -1,0 +1,167 @@
+import { Hono } from "hono";
+import { handleRouteError, HttpError, requireWorkspace } from "../lib/http";
+import { MODULES } from "../lib/modules";
+import { isPlanId, PLAN_CATALOG } from "../lib/plans";
+import { optionalString, requiredString } from "../lib/validate";
+import {
+  clearWorkspacePlan,
+  getWorkspaceEntitlements,
+  setWorkspacePlan,
+} from "../services/entitlements";
+import { getUsageSummary } from "../services/usage";
+import {
+  deleteWorkspaceSecret,
+  listWorkspaceSecrets,
+  putWorkspaceSecret,
+} from "../services/workspaceSecrets";
+import { audit } from "../services/recordWrite";
+
+const commercialSpine = new Hono();
+
+async function requirePlanManager(c: Parameters<typeof requireWorkspace>[0]) {
+  const result = await requireWorkspace(c);
+  if (result.user.role !== "super_admin") {
+    throw new HttpError(403, "Only a Super Admin can manage the workspace plan and secrets.");
+  }
+  return result;
+}
+
+commercialSpine.get("/entitlements", async (c) => {
+  try {
+    const { workspaceId } = await requireWorkspace(c);
+    const [current, usage] = await Promise.all([
+      getWorkspaceEntitlements(workspaceId),
+      getUsageSummary(workspaceId),
+    ]);
+    c.header("Cache-Control", "private, no-store");
+    return c.json({
+      workspaceId: current.workspaceId,
+      plan: current.plan,
+      source: current.source,
+      modules: current.modules,
+      entitlements: current.entitlements,
+      limits: current.limits,
+      usage,
+    });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercialSpine.get("/settings/plan", async (c) => {
+  try {
+    const { workspaceId } = await requirePlanManager(c);
+    const current = await getWorkspaceEntitlements(workspaceId);
+    return c.json({ current, plans: PLAN_CATALOG, modules: MODULES });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercialSpine.put("/settings/plan", async (c) => {
+  try {
+    const { user, workspaceId } = await requirePlanManager(c);
+    const body = await c.req.json().catch(() => ({}));
+    const planId = requiredString(body.planId, "Plan", 20);
+    if (!isPlanId(planId)) throw new HttpError(400, "Choose a valid plan.");
+    const notes = body.notes === undefined ? null : optionalString(body.notes, "Notes", 500);
+    const before = await getWorkspaceEntitlements(workspaceId);
+    const current = await setWorkspacePlan({
+      workspaceId,
+      planId,
+      assignedById: user.id,
+      notes,
+    });
+    await audit(
+      user.id,
+      "workspace.plan_changed",
+      "workspace",
+      workspaceId,
+      `Set workspace plan to ${current.plan.name}`,
+      { before: before.plan.id, after: current.plan.id, notes },
+    );
+    return c.json({ current, plans: PLAN_CATALOG, modules: MODULES });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercialSpine.delete("/settings/plan", async (c) => {
+  try {
+    const { user, workspaceId } = await requirePlanManager(c);
+    const before = await getWorkspaceEntitlements(workspaceId);
+    const current = await clearWorkspacePlan(workspaceId);
+    await audit(
+      user.id,
+      "workspace.plan_reset",
+      "workspace",
+      workspaceId,
+      "Reset workspace plan to the default",
+      { before: before.plan.id, after: current.plan.id },
+    );
+    return c.json({ current, plans: PLAN_CATALOG, modules: MODULES });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercialSpine.get("/settings/secrets", async (c) => {
+  try {
+    const { workspaceId } = await requirePlanManager(c);
+    const secrets = await listWorkspaceSecrets(workspaceId);
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ secrets });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercialSpine.put("/settings/secrets/:name", async (c) => {
+  try {
+    const { user, workspaceId } = await requirePlanManager(c);
+    const body = await c.req.json().catch(() => ({}));
+    if (typeof body.value !== "string") throw new HttpError(400, "Secret value is required.");
+    const description =
+      body.description === undefined ? undefined : optionalString(body.description, "Description", 200);
+    const secret = await putWorkspaceSecret({
+      workspaceId,
+      name: c.req.param("name"),
+      value: body.value,
+      actorId: user.id,
+      description,
+    });
+    await audit(
+      user.id,
+      "workspace.secret_set",
+      "workspace",
+      workspaceId,
+      `Stored workspace secret ${secret.name}`,
+      { name: secret.name, description: secret.description },
+    );
+    return c.json({ secret });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercialSpine.delete("/settings/secrets/:name", async (c) => {
+  try {
+    const { user, workspaceId } = await requirePlanManager(c);
+    const name = c.req.param("name");
+    const removed = await deleteWorkspaceSecret(workspaceId, name);
+    if (!removed) return c.json({ error: "That workspace secret could not be found." }, 404);
+    await audit(
+      user.id,
+      "workspace.secret_deleted",
+      "workspace",
+      workspaceId,
+      `Deleted workspace secret ${name}`,
+      { name },
+    );
+    return c.json({ ok: true });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+export default commercialSpine;

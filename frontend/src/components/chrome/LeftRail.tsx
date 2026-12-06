@@ -16,16 +16,19 @@ import {
   PanelLeftOpen,
   Send,
   Settings,
+  Sparkles,
   Tags,
   Users,
 } from "lucide-react";
 import { useLocalStorage } from "../../lib/hooks";
+import { useAuth } from "../../lib/auth";
 
 type RailItem = {
   label: string;
   to: string;
   icon: React.ReactNode;
   match?: (pathname: string, search: string) => boolean;
+  requires?: string;
 };
 
 type RailSection = { label: string; icon: React.ReactNode; items: RailItem[] };
@@ -51,6 +54,18 @@ const SECTIONS: RailSection[] = [
     ],
   },
   {
+    label: "AI",
+    icon: <Sparkles size={17} strokeWidth={1.75} />,
+    items: [
+      {
+        label: "Copilot",
+        to: "/copilot",
+        icon: <Sparkles size={17} strokeWidth={1.75} />,
+        match: pathIs("/copilot"),
+      },
+    ],
+  },
+  {
     label: "CRM",
     icon: <Contact size={17} strokeWidth={1.75} />,
     items: [
@@ -67,7 +82,13 @@ const SECTIONS: RailSection[] = [
     label: "Sales",
     icon: <Send size={17} strokeWidth={1.75} />,
     items: [
-      { label: "Sequences", to: "/sequences", icon: <Send size={17} strokeWidth={1.75} />, match: pathIs("/sequences") },
+      {
+        label: "Sequences",
+        to: "/sequences",
+        icon: <Send size={17} strokeWidth={1.75} />,
+        match: pathIs("/sequences"),
+        requires: "mail.operations",
+      },
       { label: "Templates", to: "/templates", icon: <Mail size={17} strokeWidth={1.75} />, match: pathIs("/templates") },
     ],
   },
@@ -108,6 +129,11 @@ const SECTIONS: RailSection[] = [
 
 export function LeftRail() {
   const [collapsed, setCollapsed] = useLocalStorage("moonlight.rail.collapsed", false);
+  const { entitlements } = useAuth();
+  const sections = SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter((item) => !item.requires || entitlements.includes(item.requires)),
+  })).filter((section) => section.items.length > 0);
   const location = useLocation();
   const [flyout, setFlyout] = useState<{ section: RailSection; top: number } | null>(null);
   const hideTimer = useRef<number | null>(null);
@@ -136,7 +162,7 @@ export function LeftRail() {
   return (
     <>
       <nav className={`rail ${collapsed ? "collapsed" : ""}`} aria-label="Main navigation" onMouseLeave={scheduleHide}>
-        {SECTIONS.map((section) => (
+        {sections.map((section) => (
           <div className="rail-section" key={section.label}>
             <div className="rail-section-label">{section.label}</div>
             {section.items.map((item, index) => {

@@ -41,6 +41,13 @@ const CASES: Array<[method: string, path: string, permission: ReturnType<typeof 
   ["POST", "/api/service-accounts", "api_keys.manage"],
   ["GET", "/api/backups", "backups.manage"],
 
+  // Commercial spine
+  ["GET", "/api/entitlements", "records.read"],
+  ["GET", "/api/settings/plan", "settings.manage"],
+  ["PUT", "/api/settings/plan", "settings.manage"],
+  ["GET", "/api/settings/secrets", "settings.manage"],
+  ["PUT", "/api/settings/secrets/OPENAI_API_KEY", "settings.manage"],
+
   // Mail surfaces
   ["GET", "/api/mailboxes", "mailboxes.read"],
   ["POST", "/api/mailboxes", "mailboxes.manage"],

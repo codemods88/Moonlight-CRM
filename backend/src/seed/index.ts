@@ -229,6 +229,14 @@ async function seedDatabaseInWorkspace(workspaceId: string, options: { reset?: b
   const rng = makeRng(20261203);
   const { users } = await ensureUsers(seedDate);
 
+  // The demo workspace ships on Growth so Mail Operations are available to
+  // explore. New customer workspaces still start on Core.
+  await prisma.workspacePlan.upsert({
+    where: { workspaceId },
+    create: { workspaceId, planId: "growth", status: "active", source: "manual", notes: "Seeded demo workspace" },
+    update: { planId: "growth", status: "active", source: "manual", notes: "Seeded demo workspace" },
+  });
+
   // Pipelines
   const salesStageDefs = [
     { name: "Appointment scheduled", probability: 20 },

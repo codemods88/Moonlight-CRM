@@ -39,8 +39,26 @@ import {
   verifyAttachmentDownloadToken,
 } from "../services/attachmentStore";
 import { removeSuppression } from "../services/mailboxPolicy";
+import { entitlementGuard, requireEntitlement } from "../services/entitlements";
 
 const mailboxes = new Hono();
+
+const MAIL_OPERATION_INPUT_KEYS = [
+  "routingStrategy",
+  "routingTeamId",
+  "slaFirstResponseMinutes",
+  "slaNextResponseMinutes",
+  "maxPerHour",
+  "maxPerDay",
+  "businessHours",
+  "timezone",
+  "spamThreshold",
+  "spamBlocklist",
+] as const;
+
+function hasMailOperationInput(body: Record<string, unknown>): boolean {
+  return MAIL_OPERATION_INPUT_KEYS.some((key) => body[key] !== undefined);
+}
 
 type BusinessHoursSettings = { days: number[]; start: string; end: string };
 
@@ -179,6 +197,13 @@ mailboxes.patch("/mailboxes/settings", async (c) => {
   try {
     const { user, workspaceId } = await requireSuperAdmin(c);
     const body = await c.req.json().catch(() => ({}));
+    if (
+      body.defaultAccessLevel !== undefined ||
+      body.retentionDays !== undefined ||
+      body.dlpRules !== undefined
+    ) {
+      await requireEntitlement(c, "mail.operations");
+    }
     const data: Record<string, unknown> = {};
     if (body.sendMode !== undefined) {
       const sendMode = String(body.sendMode ?? "");
@@ -248,6 +273,7 @@ mailboxes.post("/mailboxes", async (c) => {
   try {
     const { user, workspaceId } = await requireSuperAdmin(c);
     const body = await c.req.json().catch(() => ({}));
+    if (hasMailOperationInput(body)) await requireEntitlement(c, "mail.operations");
     const input = parseMailboxInput(body, true);
     const hours = businessSettings(body);
     const oauthProvider =
@@ -326,6 +352,7 @@ mailboxes.patch("/mailboxes/:id", async (c) => {
     const existing = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
     if (!existing) return jsonError(c, 404, "That mailbox could not be found.");
     const body = await c.req.json().catch(() => ({}));
+    if (hasMailOperationInput(body)) await requireEntitlement(c, "mail.operations");
     const input = parseMailboxInput(body, false);
     const hours = businessSettings(body, existing);
     const oauthProvider =
@@ -487,7 +514,7 @@ mailboxes.post("/mailboxes/:id/sync", async (c) => {
   }
 });
 
-mailboxes.post("/mailboxes/:id/deliverability", async (c) => {
+mailboxes.post("/mailboxes/:id/deliverability", entitlementGuard("mail.operations"), async (c) => {
   try {
     const { user } = await requireSuperAdmin(c);
     const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
@@ -521,7 +548,7 @@ mailboxes.get("/mailboxes/available", async (c) => {
   }
 });
 
-mailboxes.get("/mailboxes/health", async (c) => {
+mailboxes.get("/mailboxes/health", entitlementGuard("mail.operations"), async (c) => {
   try {
     await requireSuperAdmin(c);
     const rows = await prisma.mailbox.findMany({
@@ -801,7 +828,7 @@ mailboxes.post("/mailboxes/:id/oauth/disconnect", async (c) => {
   }
 });
 
-mailboxes.get("/mailboxes/:id/access", async (c) => {
+mailboxes.get("/mailboxes/:id/access", entitlementGuard("mail.operations"), async (c) => {
   try {
     await requireSuperAdmin(c);
     const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
@@ -866,7 +893,7 @@ function expiryValue(value: unknown): Date | null {
   return date;
 }
 
-mailboxes.put("/mailboxes/:id/access", async (c) => {
+mailboxes.put("/mailboxes/:id/access", entitlementGuard("mail.operations"), async (c) => {
   try {
     const { user, workspaceId } = await requireSuperAdmin(c);
     const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
@@ -960,7 +987,7 @@ mailboxes.put("/mailboxes/:id/access", async (c) => {
   }
 });
 
-mailboxes.get("/mailboxes/:id/access/history", async (c) => {
+mailboxes.get("/mailboxes/:id/access/history", entitlementGuard("mail.operations"), async (c) => {
   try {
     await requireSuperAdmin(c);
     const mailbox = await prisma.mailbox.findUnique({ where: { id: c.req.param("id") } });
@@ -977,7 +1004,7 @@ mailboxes.get("/mailboxes/:id/access/history", async (c) => {
   }
 });
 
-mailboxes.get("/mailboxes/suppressions", async (c) => {
+mailboxes.get("/mailboxes/suppressions", entitlementGuard("mail.operations"), async (c) => {
   try {
     await requireSuperAdmin(c);
     const rows = await prisma.emailSuppression.findMany({
@@ -990,7 +1017,7 @@ mailboxes.get("/mailboxes/suppressions", async (c) => {
   }
 });
 
-mailboxes.delete("/mailboxes/suppressions/:id", async (c) => {
+mailboxes.delete("/mailboxes/suppressions/:id", entitlementGuard("mail.operations"), async (c) => {
   try {
     const { user } = await requireSuperAdmin(c);
     const row = await prisma.emailSuppression.findUnique({ where: { id: c.req.param("id") } });

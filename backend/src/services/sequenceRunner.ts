@@ -3,6 +3,7 @@ import { audit } from "./recordWrite";
 import { createActivity } from "./activity";
 import { queueEmail } from "./emailOutbox";
 import { resolveSendableMailbox } from "../lib/mailboxAccess";
+import { hasEntitlement } from "./entitlements";
 
 const DAY_MS = 86400000;
 
@@ -45,6 +46,7 @@ export async function advanceDueSequence(
   actorId: string,
   now = new Date(),
 ): Promise<SequenceAdvanceResult | null> {
+  if (!(await hasEntitlement(currentWorkspaceId(), "mail.operations"))) return null;
   const sequence = await prisma.sequence.findUnique({
     where: { id: sequenceId },
     include: {

@@ -76,6 +76,10 @@ model Workspace {
   quotes         Quote[]
   invoices       Invoice[]
   creditNotes    CreditNote[]
+  workspacePlan  WorkspacePlan?
+  workspaceSecrets WorkspaceSecret[]
+  usageCounters  UsageCounter[]
+  aiProposals    AiProposal[]
 }
 
 model WorkspaceInvite {
@@ -1151,6 +1155,88 @@ model AppSetting {
   @@id([workspaceId, key])
 }
 
+
+/// The commercial plan assigned to a workspace. Plans and modules are defined
+/// in application code so a database edit cannot invent an entitlement.
+model WorkspacePlan {
+  id          String   @id @default(cuid())
+  workspaceId String   @unique
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  planId      String   @default("core")
+  status      String   @default("active")
+  source      String   @default("manual")
+  notes       String?
+  assignedById String?
+  assignedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([planId])
+}
+
+/// A workspace-owned credential for a first-party module or integration. The
+/// plaintext is encrypted at rest and is never returned by list endpoints.
+model WorkspaceSecret {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  ciphertext  String
+  description String?
+  createdById String?
+  updatedById String?
+  lastRotatedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+
+/// Durable monthly counters for metered features. Usage is recorded before a
+/// limit is enforced or a future billing system reads it.
+model UsageCounter {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  metric      String
+  periodStart DateTime
+  periodEnd   DateTime
+  quantity    Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([workspaceId, metric, periodStart])
+  @@index([workspaceId, periodStart])
+}
+
+/// An AI-generated write is stored as a proposal until a person confirms it.
+/// The payload is JSON so new proposal types do not need a schema migration.
+model AiProposal {
+  id             String   @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  type           String
+  status         String   @default("pending")
+  payload        String
+  rationale      String?
+  model          String
+  promptTokens   Int      @default(0)
+  completionTokens Int    @default(0)
+  totalTokens    Int      @default(0)
+  createdById    String
+  confirmedById  String?
+  resultType     String?
+  resultId       String?
+  expiresAt      DateTime
+  confirmedAt    DateTime?
+  rejectedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, createdById])
+}
 
 model CustomField {
   id          String   @id @default(cuid())
