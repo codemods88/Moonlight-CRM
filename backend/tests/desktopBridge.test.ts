@@ -539,6 +539,67 @@ describe("desktop cloud bridge", () => {
     expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
   });
 
+  it("re-creates a cloud-deleted record when the local version is kept", async () => {
+    const entityId = "keep-local-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Keep",
+        lastName: "Local",
+        email: `keep.local.${Date.now()}@example.com`,
+        city: "Original",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    await syncDesktopNow(localWorkspaceId);
+    expect(serverRows.get(`contact:${entityId}`)?.city).toBe("Original");
+
+    await prismaUnscoped.contact.update({ where: { id: entityId }, data: { city: "Local edit to keep" } });
+    const cloudEdit = advanceCloud("contact", entityId, { city: "Cloud edit" });
+    cloudChanges = [
+      { seq: 19, entityType: "contact", entityId, operation: "upsert", payload: cloudEdit },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(1);
+
+    // The other device deletes the record before this desktop resolves it.
+    removeFromCloud("contact", entityId);
+    cloudChanges = [
+      { seq: 20, entityType: "contact", entityId, operation: "delete", payload: null },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+    expect((await listDesktopConflicts(localWorkspaceId))[0].serverDeleted).toBe(true);
+
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId,
+      resolution: "keep-local",
+    });
+
+    expect(status.conflicts).toBe(0);
+    // Keeping the local copy must put the record back in the cloud instead of
+    // leaving it deleted there.
+    expect(serverRows.get(`contact:${entityId}`)?.city).toBe("Local edit to keep");
+    expect(versions.get(`contact:${entityId}`)).toBeTruthy();
+    const pushed = pushBodies
+      .flatMap((body) => body.operations)
+      .filter((operation) => operation.entityId === entityId);
+    expect(pushed).toHaveLength(1);
+    // The cloud version the change was based on was the delete, so there is
+    // nothing to rebase on.
+    expect(pushed[0].baseVersion).toBeUndefined();
+    const local = await prismaUnscoped.contact.findUnique({ where: { id: entityId } });
+    expect(local?.city).toBe("Local edit to keep");
+    expect(local?.deletedAt).toBeNull();
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+  });
+
   it("reports offline status when the cloud is unreachable", async () => {
     cloud.stop(true);
     await expect(syncDesktopNow(localWorkspaceId)).rejects.toThrow();
