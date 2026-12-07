@@ -109,6 +109,11 @@ Connecting a desktop that already contains records is an explicit adoption:
   business rows block adoption so local data cannot overwrite a live workspace.
 - Core local records are uploaded with their existing IDs, then the desktop
   imports the cloud snapshot without deleting local rows.
+- An interrupted upload is resumable. The desktop stores non-secret adoption
+  progress locally and retries with the same operation IDs, so the cloud skips
+  records it already accepted. A retry is allowed only when every business
+  record in the cloud belongs to that unfinished upload; any other record still
+  triggers the empty-workspace guard.
 - Local deal stages are matched to the cloud pipeline by name/order; local
 deals are remapped to the cloud stage and pipeline IDs.
 - Local users do not get cloud accounts. Their records are assigned to the cloud

@@ -13,6 +13,7 @@ import { SYNC_ENTITIES, type SyncEntity, type SyncPushOperation } from "./sync";
 
 const LINK_KEY = "desktop.cloudLink";
 const HISTORY_KEY = "desktop.cloudHistory";
+const ADOPTION_KEY = "desktop.adoption";
 const SNAPSHOT_PAGE_SIZE = 250;
 const CHANGE_PAGE_SIZE = 200;
 const PUSH_BATCH_SIZE = 100;
@@ -41,6 +42,20 @@ type StoredLink = {
 
 type Link = Omit<StoredLink, "tokenCiphertext"> & { token: string };
 type LinkHistory = Omit<StoredLink, "tokenCiphertext">;
+
+/** Durable progress for a local workspace upload that has not finished yet. */
+type PendingAdoption = {
+  version: 1;
+  cloudUrl: string;
+  cloudWorkspaceId: string;
+  cloudUserId: string;
+  localWorkspaceId: string;
+  /** Stable across attempts so the cloud's idempotency receipts apply. */
+  clientId: string;
+  startedAt: string;
+  /** Local record ids that belong to this adoption, by entity type. */
+  baseline: Record<string, string[]>;
+};
 
 type CloudStatus = {
   workspaceId: string;
@@ -104,6 +119,7 @@ export type DesktopSyncStatus = {
   lastSyncAt: string | null;
   pending: number;
   localRecords: number;
+  adoptionPending: boolean;
   lastError: string | null;
 };
 
@@ -213,6 +229,53 @@ async function loadLinkHistory(workspaceId: string): Promise<LinkHistory | null>
   }
 }
 
+async function loadPendingAdoption(workspaceId: string): Promise<PendingAdoption | null> {
+  const row = await prismaUnscoped.appSetting.findUnique({
+    where: { workspaceId_key: { workspaceId, key: ADOPTION_KEY } },
+  });
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value) as PendingAdoption;
+    if (
+      parsed.version !== 1 ||
+      !parsed.cloudWorkspaceId ||
+      !parsed.cloudUrl ||
+      !parsed.clientId ||
+      !parsed.baseline
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function savePendingAdoption(pending: PendingAdoption): Promise<void> {
+  await prismaUnscoped.appSetting.upsert({
+    where: { workspaceId_key: { workspaceId: pending.localWorkspaceId, key: ADOPTION_KEY } },
+    create: {
+      workspaceId: pending.localWorkspaceId,
+      key: ADOPTION_KEY,
+      value: JSON.stringify(pending),
+    },
+    update: { value: JSON.stringify(pending) },
+  });
+}
+
+async function clearPendingAdoption(workspaceId: string): Promise<void> {
+  await prismaUnscoped.appSetting.deleteMany({ where: { workspaceId, key: ADOPTION_KEY } });
+}
+
+function adoptionMatchesLink(pending: PendingAdoption, link: Link): boolean {
+  return (
+    pending.localWorkspaceId === link.localWorkspaceId &&
+    pending.cloudWorkspaceId === link.cloudWorkspaceId &&
+    pending.cloudUserId === link.cloudUserId &&
+    pending.cloudUrl === link.cloudUrl
+  );
+}
+
 async function pendingCount(link: Link): Promise<number> {
   return prismaUnscoped.syncChange.count({
     where: { workspaceId: link.localWorkspaceId, seq: { gt: link.lastPushedSeq } },
@@ -259,6 +322,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
       lastSyncAt: null,
       pending: 0,
       localRecords: await localRecordCount(workspaceId),
+      adoptionPending: false,
       lastError: error instanceof Error ? error.message : "The desktop cloud link is unreadable.",
     };
   }
@@ -270,6 +334,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
       lastSyncAt: null,
       pending: await prismaUnscoped.syncChange.count({ where: { workspaceId } }),
       localRecords: await localRecordCount(workspaceId),
+      adoptionPending: Boolean(await loadPendingAdoption(workspaceId)),
       lastError: null,
     };
   }
@@ -280,6 +345,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
     lastSyncAt: link.lastSyncAt,
     pending: await pendingCount(link),
     localRecords: await localRecordCount(workspaceId),
+    adoptionPending: false,
     lastError: link.lastError,
   };
 }
@@ -908,6 +974,7 @@ export async function linkDesktop(input: {
     }
   }
 
+  if (localRecords === 0) await clearPendingAdoption(input.workspaceId);
   await saveLink(link);
   try {
     await syncDesktopNow(input.workspaceId);
@@ -986,6 +1053,23 @@ async function assertCloudWorkspaceEmpty(link: Link): Promise<void> {
   }
 }
 
+async function assertCloudOnlyFromAdoption(
+  link: Link,
+  expected: Map<string, Set<string>>,
+): Promise<void> {
+  for (const type of CLOUD_EMPTY_CHECKS) {
+    const allowed = expected.get(type) ?? new Set<string>();
+    const records = await fetchSnapshotRecords(link, type);
+    if (records.some((record) => !allowed.has(record.entityId))) {
+      throw new HttpError(
+        409,
+        "The cloud workspace contains records that are not part of this desktop's unfinished upload. Use a new, empty cloud workspace for the first connection.",
+        "DESKTOP_CLOUD_NOT_EMPTY",
+      );
+    }
+  }
+}
+
 async function cloudStageTargets(
   link: Link,
 ): Promise<{ targets: Map<string, StageTarget>; cloudPipelineIds: Set<string> }> {
@@ -1052,8 +1136,17 @@ async function removeDuplicateLocalPipelines(workspaceId: string, cloudPipelineI
   }
 }
 
-async function adoptionOperations(link: Link, stageTargets: Map<string, StageTarget>): Promise<SyncPushOperation[]> {
+function adoptionOpId(type: string, entityId: string, payload: Record<string, unknown>): string {
+  const revision = crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
+  return `adopt:${type}:${entityId}:${revision}`;
+}
+
+async function adoptionOperations(
+  link: Link,
+  stageTargets: Map<string, StageTarget>,
+): Promise<{ operations: SyncPushOperation[]; ids: Record<string, string[]> }> {
   const operations: SyncPushOperation[] = [];
+  const ids: Record<string, string[]> = {};
   for (const type of ADOPTION_ORDER) {
     const entity = SYNC_ENTITIES.find((candidate) => candidate.type === type);
     if (!entity) continue;
@@ -1062,6 +1155,7 @@ async function adoptionOperations(link: Link, stageTargets: Map<string, StageTar
       where: { workspaceId: link.localWorkspaceId },
       orderBy: { id: "asc" },
     })) as Record<string, unknown>[];
+    ids[type] = rows.filter((row) => !row.deletedAt).map((row) => String(row.id));
     for (const row of rows) {
       if (row.deletedAt) continue;
       const payload = plainRow(row);
@@ -1083,7 +1177,7 @@ async function adoptionOperations(link: Link, stageTargets: Map<string, StageTar
         payload.pipelineId = target.pipelineId;
       }
       operations.push({
-        opId: `adopt:${entity.type}:${String(row.id)}`,
+        opId: adoptionOpId(entity.type, String(row.id), payload),
         entityType: entity.type,
         entityId: String(row.id),
         operation: "upsert",
@@ -1091,34 +1185,76 @@ async function adoptionOperations(link: Link, stageTargets: Map<string, StageTar
       });
     }
   }
-  return operations;
+  return { operations, ids };
+}
+
+function mergeAdoptionBaseline(
+  previous: Record<string, string[]>,
+  current: Record<string, string[]>,
+): Record<string, string[]> {
+  const merged: Record<string, string[]> = {};
+  for (const [type, values] of Object.entries({ ...previous, ...current })) {
+    merged[type] = [...new Set([...(previous[type] ?? []), ...values])];
+  }
+  return merged;
+}
+
+function adoptionExpectedIds(
+  baseline: Record<string, string[]>,
+  current: Record<string, string[]>,
+): Map<string, Set<string>> {
+  const expected = new Map<string, Set<string>>();
+  for (const [type, values] of Object.entries({ ...baseline, ...current })) {
+    expected.set(type, new Set([...(baseline[type] ?? []), ...values]));
+  }
+  return expected;
 }
 
 async function adoptLocalWorkspace(link: Link): Promise<Link> {
-  await assertCloudWorkspaceEmpty(link);
+  const pending = await loadPendingAdoption(link.localWorkspaceId);
+  const resume = pending && adoptionMatchesLink(pending, link) ? pending : null;
+  if (!resume) await assertCloudWorkspaceEmpty(link);
   const { targets: stageTargets, cloudPipelineIds } = await cloudStageTargets(link);
-  const operations = await adoptionOperations(link, stageTargets);
+  const { operations, ids } = await adoptionOperations(link, stageTargets);
+  const baseline = resume ? mergeAdoptionBaseline(resume.baseline, ids) : ids;
+  if (resume) await assertCloudOnlyFromAdoption(link, adoptionExpectedIds(baseline, ids));
+  const adoptionLink: Link = {
+    ...link,
+    clientId: resume ? resume.clientId : `desktop_adopt_${crypto.randomUUID()}`,
+  };
+  await savePendingAdoption({
+    version: 1,
+    cloudUrl: adoptionLink.cloudUrl,
+    cloudWorkspaceId: adoptionLink.cloudWorkspaceId,
+    cloudUserId: adoptionLink.cloudUserId,
+    localWorkspaceId: adoptionLink.localWorkspaceId,
+    clientId: adoptionLink.clientId,
+    startedAt: resume ? resume.startedAt : new Date().toISOString(),
+    baseline,
+  });
   for (let index = 0; index < operations.length; index += PUSH_BATCH_SIZE) {
     const batch = operations.slice(index, index + PUSH_BATCH_SIZE);
-    const response = await cloudJson<PushResponse>(link, "/sync/push", {
+    const response = await cloudJson<PushResponse>(adoptionLink, "/sync/push", {
       method: "POST",
-      body: JSON.stringify({ clientId: link.clientId, platform: "desktop", operations: batch }),
+      body: JSON.stringify({ clientId: adoptionLink.clientId, platform: "desktop", operations: batch }),
     });
     const failure = response.results.find((result) => result.status !== "applied");
     if (failure) {
       throw new HttpError(
         409,
-        `The cloud workspace rejected a local ${failure.entityType} record: ${failure.error ?? "unknown error"}. No local records were removed; delete the new cloud workspace and try again after fixing the record.`,
+        `The cloud workspace rejected a local ${failure.entityType} record: ${failure.error ?? "unknown error"}. Correct the record on the desktop, then retry the upload. Records already accepted will not be uploaded twice.`,
         "DESKTOP_ADOPTION_FAILED",
       );
     }
   }
-  let adopted = await bootstrap(link, true);
+  let adopted = await bootstrap(adoptionLink, true);
   await removeDuplicateLocalPipelines(adopted.localWorkspaceId, cloudPipelineIds).catch(() => undefined);
   // Cleanup is local housekeeping, not a user edit to push back to the cloud.
   await prismaUnscoped.syncChange.deleteMany({ where: { workspaceId: adopted.localWorkspaceId } });
   adopted = { ...adopted, lastPushedSeq: await localHead(adopted.localWorkspaceId) };
   await saveLink(adopted);
+  // The link is already durable; a stale progress row must not turn success into a failure.
+  await clearPendingAdoption(adopted.localWorkspaceId).catch(() => undefined);
   return adopted;
 }
 

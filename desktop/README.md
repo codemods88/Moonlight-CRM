@@ -70,7 +70,9 @@ this keeps the first upload from overwriting a live workspace. Local records
 stay on the computer, and local deal stages are mapped to the cloud pipeline.
 Other local users do not get cloud accounts; their records are assigned to the
 cloud API-key owner. Records outside the sync scope, including quotes, invoices
-and their line items, remain local. Once linked, the local journal is pushed
+and their line items, remain local. If the upload is interrupted, retrying
+resumes it: records the cloud already accepted are skipped, and the retry is
+refused if the cloud contains anything that was not part of this upload. Once linked, the local journal is pushed
 idempotently and cloud journal changes are applied locally. The worker keeps a
 live SSE connection and falls back to polling while the connection is down.
 Disconnecting deletes the API key but keeps non-secret resume metadata, so a

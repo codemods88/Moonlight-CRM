@@ -12,6 +12,7 @@ export type DesktopSyncStatus = {
   lastSyncAt: string | null;
   pending: number;
   localRecords: number;
+  adoptionPending: boolean;
   lastError: string | null;
 };
 
@@ -135,7 +136,11 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
         setAdoptOpen(true);
         return;
       }
-      if (adoptLocal) setAdoptOpen(false);
+      if (adoptLocal) {
+        setAdoptOpen(false);
+        // Pick up the durable resume marker so the next confirmation explains that it resumes.
+        void refresh(true);
+      }
       setFormError(errorMessage(error, "Could not link this desktop. Check the address and API key."));
     } finally {
       setLinkBusy(false);
@@ -321,6 +326,12 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
               they are uploaded. Use a new, empty cloud workspace for the first connection. The local service encrypts
               the key at rest; its key is protected by the operating system credential store when one is available.
             </p>
+            {status?.adoptionPending ? (
+              <div className="info-box">
+                A previous upload did not finish. Connect again to resume it; records the cloud already received are
+                skipped.
+              </div>
+            ) : null}
           </div>
 
           <Field
@@ -389,8 +400,11 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
           <>
             This desktop has {(status?.localRecords ?? 0).toLocaleString("en-US")} local record
             {(status?.localRecords ?? 0) === 1 ? "" : "s"}. They will be uploaded to the cloud workspace and stay on
-            this computer. The cloud workspace must be empty. Other local users are not created in the cloud; their
-            records are assigned to the API-key owner.
+            this computer.{" "}
+            {status?.adoptionPending
+              ? "A previous upload did not finish. Confirming resumes it and skips records the cloud already received."
+              : "The cloud workspace must be empty."}{" "}
+            Other local users are not created in the cloud; their records are assigned to the API-key owner.
           </>
         }
         confirmLabel="Upload and connect"

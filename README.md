@@ -171,7 +171,8 @@ server or internet connection, and all CRM data stays in its local database. A
 cloud workspace can be connected later under **Settings → Desktop sync** with a
 workspace API key. If the desktop already contains records, connecting asks for
 explicit confirmation and uploads the local workspace into a new, empty cloud
-workspace; local records stay on the computer. The local server encrypts the key
+workspace; local records stay on the computer. An interrupted upload resumes on
+retry and skips records the cloud already accepted. The local server encrypts the key
 at rest, streams the cloud change journal with polling as a fallback, and keeps
 working through network outages with a local outbox. Credentials, sessions,
 mailbox passwords, API keys and raw attachments are never copied between
