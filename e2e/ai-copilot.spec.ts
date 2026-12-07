@@ -127,3 +127,40 @@ test("task-tab search menu is unclipped and dialog copy distinguishes linked rec
   await expect(dialog).toContainText("links it to the record Copilot used");
   await expect(dialog).not.toContainText("with no linked contact or company");
 });
+
+test("shows which key is in use and lets a Super Admin replace the stored key", async ({ page }) => {
+  await login(page);
+
+  await page.route("**/api/ai/status", (route) =>
+    route.fulfill({
+      json: {
+        plan: { id: "scale", name: "Scale" },
+        provider: { configured: true, model: "test-model", keySource: "workspace" },
+        budget: { used: 0, limit: 2_000_000, remaining: 2_000_000 },
+        pendingProposals: 0,
+      },
+    }),
+  );
+  await page.route(/\/api\/ai\/proposals\?status=pending$/, (route) =>
+    route.fulfill({ json: { proposals: [] } }),
+  );
+  const saved: { value?: string }[] = [];
+  await page.route("**/api/settings/secrets/AI_API_KEY", async (route) => {
+    saved.push((await route.request().postDataJSON()) as { value?: string });
+    await route.fulfill({ json: { secret: { name: "AI_API_KEY" } } });
+  });
+
+  await page.goto("/copilot");
+  await expect(page.getByText("Workspace key")).toBeVisible();
+
+  await page.getByRole("button", { name: "Replace key" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Replace the AI provider key");
+  await expect(dialog).toContainText("Saving a new key replaces it immediately");
+  await dialog.getByLabel(/Provider API key/).fill("sk-replacement");
+  await dialog.getByRole("button", { name: "Replace key" }).click();
+
+  await expect(page.getByText("AI provider key replaced.")).toBeVisible();
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({ value: "sk-replacement" });
+});

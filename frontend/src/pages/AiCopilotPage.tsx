@@ -402,6 +402,7 @@ export default function AiCopilotPage() {
   const [rejecting, setRejecting] = useState<AiProposal | null>(null);
   const [lastTask, setLastTask] = useState<{ id: string; title: string } | null>(null);
   const [connectionOpen, setConnectionOpen] = useState(false);
+  const [replacingKey, setReplacingKey] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [savingKey, setSavingKey] = useState(false);
 
@@ -537,7 +538,7 @@ export default function AiCopilotPage() {
       });
       setApiKey("");
       setConnectionOpen(false);
-      toast.success("AI provider connected.");
+      toast.success(replacingKey ? "AI provider key replaced." : "AI provider connected.");
       status.reload();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save the provider key.");
@@ -621,8 +622,28 @@ export default function AiCopilotPage() {
             </Badge>
             <span>{current.provider.model}</span>
             <span>·</span>
+            {current.provider.keySource ? (
+              <>
+                <span>{current.provider.keySource === "environment" ? "Server key" : "Workspace key"}</span>
+                <span>·</span>
+              </>
+            ) : null}
             <span>{current.pendingProposals} pending review</span>
           </div>
+          {configured && user?.role === "super_admin" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<KeyRound size={14} />}
+              onClick={() => {
+                setApiKey("");
+                setReplacingKey(true);
+                setConnectionOpen(true);
+              }}
+            >
+              Replace key
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant="ghost"
@@ -652,7 +673,15 @@ export default function AiCopilotPage() {
             </div>
           </div>
           {user?.role === "super_admin" ? (
-            <Button variant="primary" icon={<KeyRound size={14} />} onClick={() => setConnectionOpen(true)}>
+            <Button
+              variant="primary"
+              icon={<KeyRound size={14} />}
+              onClick={() => {
+                setApiKey("");
+                setReplacingKey(false);
+                setConnectionOpen(true);
+              }}
+            >
               Connect provider
             </Button>
           ) : (
@@ -939,8 +968,12 @@ export default function AiCopilotPage() {
 
       <Modal
         open={connectionOpen}
-        title="Connect an AI provider"
-        subtitle="This stores an encrypted workspace secret. The key never comes back to the browser."
+        title={replacingKey ? "Replace the AI provider key" : "Connect an AI provider"}
+        subtitle={
+          replacingKey
+            ? "Saving a new key replaces the stored workspace key. The key never comes back to the browser."
+            : "This stores an encrypted workspace secret. The key never comes back to the browser."
+        }
         onClose={() => setConnectionOpen(false)}
         footer={
           <>
@@ -948,12 +981,23 @@ export default function AiCopilotPage() {
               Cancel
             </Button>
             <Button variant="primary" loading={savingKey} onClick={() => void saveKey()}>
-              Save provider key
+              {replacingKey ? "Replace key" : "Save provider key"}
             </Button>
           </>
         }
       >
         <div className="stack gap-12">
+          {replacingKey && current.provider.keySource === "environment" ? (
+            <div className="info-box">
+              Copilot is currently using this server's <span className="mono">OPENAI_API_KEY</span>. Saving a key
+              here stores a workspace key that takes precedence over it.
+            </div>
+          ) : replacingKey ? (
+            <div className="info-box">
+              Copilot is currently using this workspace's <span className="mono">AI_API_KEY</span>. Saving a new key
+              replaces it immediately.
+            </div>
+          ) : null}
           <div className="info-box">
             Use an OpenAI-compatible API key. Your server operator controls the endpoint and model through{" "}
             <span className="mono">AI_BASE_URL</span> and <span className="mono">AI_MODEL</span>.
