@@ -279,8 +279,11 @@ function scalarData(
       if (Number.isNaN(date.getTime())) throw new HttpError(400, `${entity.label} field ${key} is not a date.`);
       data[key] = date;
     } else if (field.type === "Boolean") {
-      if (typeof value !== "boolean") throw new HttpError(400, `${entity.label} field ${key} must be boolean.`);
-      data[key] = value;
+      // SQLite journal triggers serialize native booleans as 0/1. Accept those
+      // exact values without treating arbitrary strings or numbers as truthy.
+      if (typeof value === "boolean") data[key] = value;
+      else if (value === 0 || value === 1 || value === "0" || value === "1") data[key] = Number(value) === 1;
+      else throw new HttpError(400, `${entity.label} field ${key} must be boolean.`);
     } else if (field.type === "Int" || field.type === "Float" || field.type === "BigInt") {
       const number = Number(value);
       if (!Number.isFinite(number)) throw new HttpError(400, `${entity.label} field ${key} must be numeric.`);

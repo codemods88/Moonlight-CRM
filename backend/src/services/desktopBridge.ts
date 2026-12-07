@@ -704,11 +704,21 @@ async function applyCloudChange(
   }
   if (!change.payload) return;
   const data = localPayload(entity, change.payload, workspaceId, userMap);
-  if (!existing) {
-    await model.create({ data: { ...data, id: change.entityId } });
-  } else {
-    await model.update({ where: { id: change.entityId }, data });
-  }
+  if (data.createdAt === null) delete data.createdAt;
+  if (data.updatedAt === null) delete data.updatedAt;
+  // Upsert uses Prisma's unchecked update input, which accepts the scalar
+  // foreign keys (ownerId, companyId, ...) present in journal payloads.
+  const updateData = { ...data };
+  delete updateData.id;
+  delete updateData.workspaceId;
+  // Immutable/server-managed timestamps belong to the local row, not this update.
+  delete updateData.createdAt;
+  delete updateData.updatedAt;
+  await model.upsert({
+    where: { id: change.entityId },
+    create: { ...data, id: change.entityId },
+    update: updateData,
+  });
 }
 
 async function pull(link: Link): Promise<Link> {
