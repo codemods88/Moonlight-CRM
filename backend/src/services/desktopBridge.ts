@@ -319,7 +319,12 @@ function normalizeVersion(value: unknown): string | null {
     return Number.isNaN(date.getTime()) ? null : date.toISOString();
   }
   if (typeof value !== "string" || !value.trim()) return null;
-  const date = new Date(value.trim());
+  const text = value.trim();
+  // PostgreSQL journal payloads come from `timestamp without time zone`, so
+  // they carry no offset. Parsing them as local time shifts the stored base
+  // version on desktops outside UTC, which makes every later push look stale.
+  const naive = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(text);
+  const date = new Date(naive ? `${text.replace(" ", "T")}Z` : text);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 

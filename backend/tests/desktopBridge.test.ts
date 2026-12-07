@@ -761,6 +761,66 @@ describe("desktop cloud bridge", () => {
     expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
   });
 
+  it("treats an offset-less PostgreSQL journal timestamp as UTC for the base version", async () => {
+    const entityId = "offsetless-base-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Offsetless",
+        lastName: "Base",
+        email: `offsetless.base.${Date.now()}@example.com`,
+        city: "Original",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    await syncDesktopNow(localWorkspaceId);
+    const key = `contact:${entityId}`;
+
+    // PostgreSQL journals an updated row from `timestamp without time zone`, so
+    // the change payload has no offset even though the instant is UTC.
+    cloudClock += 1000;
+    const instant = new Date(cloudClock).toISOString();
+    const offsetless = instant.replace(/Z$/, "");
+    versions.set(key, instant);
+    serverRows.set(key, {
+      ...(serverRows.get(key) ?? {}),
+      city: "Cloud edit without offset",
+      updatedAt: offsetless,
+    });
+    cloudChanges = [
+      { seq: 25, entityType: "contact", entityId, operation: "upsert", payload: serverRows.get(key) },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+
+    // The stored base is the same instant the cloud reports, not a local-time
+    // reading of the offset-less string.
+    const base = await prismaUnscoped.syncBaseVersion.findUnique({
+      where: {
+        workspaceId_entityType_entityId: {
+          workspaceId: localWorkspaceId,
+          entityType: "contact",
+          entityId,
+        },
+      },
+    });
+    expect(base?.version).toBe(instant);
+
+    // So the next local edit is pushed against that base and applies cleanly.
+    pushBodies.length = 0;
+    await prismaUnscoped.contact.update({ where: { id: entityId }, data: { city: "Local edit after pull" } });
+    await syncDesktopNow(localWorkspaceId);
+    const pushed = pushBodies
+      .flatMap((body) => body.operations)
+      .filter((operation) => operation.entityId === entityId);
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].baseVersion).toBe(instant);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(serverRows.get(key)?.city).toBe("Local edit after pull");
+  });
+
   it("reports offline status when the cloud is unreachable", async () => {
     cloud.stop(true);
     await expect(syncDesktopNow(localWorkspaceId)).rejects.toThrow();
