@@ -24,6 +24,12 @@ jobs:
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run test
+      # Journal timestamps without an offset must be read as UTC. Running this
+      # file in a non-UTC zone is what makes that regression test meaningful.
+      - name: Desktop bridge tests (non-UTC time zone)
+        run: bun test --isolate --timeout 240000 backend/tests/desktopBridge.test.ts
+        env:
+          TZ: Europe/Berlin
       - run: bun run build
 
   postgres:
