@@ -18,6 +18,9 @@ const ADOPTION_KEY = "desktop.adoption";
 const SNAPSHOT_PAGE_SIZE = 250;
 const CHANGE_PAGE_SIZE = 200;
 const PUSH_BATCH_SIZE = 100;
+/** A dependency rejection waits this long, and is retried for this long. */
+const DEPENDENCY_RETRY_DELAY_MS = 60_000;
+const DEPENDENCY_RETRY_WINDOW_MS = 30 * 60_000;
 const WORKER_INTERVAL_MS = 2_000;
 const STREAM_RECONNECT_MS = 5_000;
 
@@ -107,6 +110,7 @@ type PushResult = {
   seq: number | null;
   serverVersion?: string | null;
   serverRow?: Record<string, unknown> | null;
+  reason?: string;
   error?: string;
 };
 
@@ -138,6 +142,8 @@ export type DesktopConflict = {
   serverVersion: string | null;
   /** The cloud deleted the record after the change was refused. */
   serverDeleted: boolean;
+  /** Why the cloud refused: "conflict", "validation" or "dependency". */
+  reason: string;
   createdAt: string;
   local: Record<string, unknown> | null;
   server: Record<string, unknown> | null;
@@ -386,6 +392,7 @@ async function saveConflict(
     serverVersion: normalizeVersion(result?.serverVersion),
     serverRow: result?.serverRow ? JSON.stringify(result.serverRow) : null,
     serverDeleted: false,
+    reason: result?.reason ?? (result?.status === "rejected" ? "validation" : "conflict"),
     error: result?.error ?? "The cloud did not accept this change.",
   };
   await tx.syncConflict.upsert({
@@ -1219,7 +1226,7 @@ async function applyLocalDeletion(
   }
 }
 
-export type DesktopConflictResolution = "keep-local" | "use-cloud";
+export type DesktopConflictResolution = "keep-local" | "use-cloud" | "discard-local";
 
 /** The local edits the cloud refused, with both versions for review. */
 export async function listDesktopConflicts(workspaceId: string): Promise<DesktopConflict[]> {
@@ -1238,6 +1245,7 @@ export async function listDesktopConflicts(workspaceId: string): Promise<Desktop
       baseVersion: row.baseVersion,
       serverVersion: row.serverVersion,
       serverDeleted: row.serverDeleted,
+      reason: row.reason,
       createdAt: row.createdAt.toISOString(),
       local: parseStoredJson(row.payload),
       server: parseStoredJson(row.serverRow),
@@ -1248,7 +1256,9 @@ export async function listDesktopConflicts(workspaceId: string): Promise<Desktop
 /**
  * Settles one refused change. `keep-local` restores the desktop's version and
  * re-pushes it against the current cloud version; `use-cloud` restores the cloud
- * row on this computer. Either way the queued change is removed only now.
+ * row on this computer; `discard-local` drops the local change and accepts
+ * whatever the cloud has, removing the local copy when it has nothing. Either
+ * way the queued change is removed only now.
  */
 export async function resolveDesktopConflict(input: {
   workspaceId: string;
@@ -1257,8 +1267,12 @@ export async function resolveDesktopConflict(input: {
   resolution: DesktopConflictResolution;
 }): Promise<DesktopSyncStatus> {
   if (!desktopMode()) throw new HttpError(404, "Desktop sync is only available in the desktop application.");
-  if (input.resolution !== "keep-local" && input.resolution !== "use-cloud") {
-    throw new HttpError(400, "Choose whether to keep the local version or use the cloud version.");
+  if (
+    input.resolution !== "keep-local" &&
+    input.resolution !== "use-cloud" &&
+    input.resolution !== "discard-local"
+  ) {
+    throw new HttpError(400, "Choose whether to keep the local change, use the cloud version, or discard it.");
   }
   const link = await loadLink(input.workspaceId);
   if (!link) throw new HttpError(404, "This desktop is not linked to a cloud workspace.");
@@ -1289,9 +1303,12 @@ export async function resolveDesktopConflict(input: {
       // edit made since then still raises a new conflict instead of winning.
       await saveBaseVersion(tx, input.workspaceId, conflict.entityType, conflict.entityId, version);
     } else {
-      if (conflict.serverDeleted) {
-        // The cloud no longer has this record, so adopting the cloud copy means
-        // removing the local one instead of restoring a deleted row.
+      // Discarding accepts whatever the cloud has. A deleted record has no row
+      // to restore, and a rejected change the cloud never accepted has nothing
+      // to keep, so both remove the local copy.
+      const removeLocal =
+        conflict.serverDeleted || (input.resolution === "discard-local" && !server);
+      if (removeLocal) {
         await applyLocalDeletion(tx, entity, conflict.entityId);
       } else if (server) {
         await applyCloudChange(
@@ -1314,7 +1331,7 @@ export async function resolveDesktopConflict(input: {
         input.workspaceId,
         conflict.entityType,
         conflict.entityId,
-        conflict.serverDeleted ? null : version,
+        removeLocal ? null : version,
       );
       // Restoring the cloud row is not a local edit; do not echo it back.
       await tx.syncChange.deleteMany({ where: { workspaceId: input.workspaceId, seq: { gt: before } } });
@@ -1322,11 +1339,108 @@ export async function resolveDesktopConflict(input: {
     await tx.syncConflict.delete({ where });
   });
 
-  await syncDesktopNow(input.workspaceId).catch(() => undefined);
+  // Resolving a conflict is what usually supplies a missing dependency, so the
+  // other refused changes referencing it are retried without waiting for the
+  // retry delay.
+  await syncDesktopNow(input.workspaceId, { forceRetry: true }).catch(() => undefined);
   return desktopStatus(input.workspaceId);
 }
 
-async function syncOnceInternal(workspaceId: string): Promise<Link> {
+/**
+ * Re-sends dependency rejections, which usually fail only because the record
+ * they point at had not reached the cloud yet. A conflict is retried once the
+ * delay since its last attempt has passed, and only for a bounded window after
+ * it was created, so a permanently broken reference waits for the user instead
+ * of retrying forever. A user action can ask for a retry immediately, because
+ * resolving another conflict is what usually supplies the missing record.
+ */
+async function retryDependencyConflicts(link: Link, force = false): Promise<void> {
+  const now = Date.now();
+  const conflicts = await prismaUnscoped.syncConflict.findMany({
+    where: {
+      workspaceId: link.localWorkspaceId,
+      reason: "dependency",
+      // A forced pass follows a user action, so the delay and window must not
+      // stand in its way.
+      ...(force
+        ? {}
+        : {
+            createdAt: { gte: new Date(now - DEPENDENCY_RETRY_WINDOW_MS) },
+            updatedAt: { lte: new Date(now - DEPENDENCY_RETRY_DELAY_MS) },
+          }),
+    },
+    orderBy: { createdAt: "asc" },
+  });
+  const entries = conflicts.flatMap((conflict) => {
+      const entity = SYNC_ENTITIES.find((candidate) => candidate.type === conflict.entityType);
+      if (!entity) return [];
+      const payload = parseStoredJson(conflict.payload);
+      if (conflict.operation !== "delete" && !payload) return [];
+      return [
+        {
+          conflict,
+          operation: {
+            opId: `retry_${crypto.randomUUID()}`,
+            entityType: conflict.entityType,
+            entityId: conflict.entityId,
+            operation: conflict.operation === "delete" ? ("delete" as const) : ("upsert" as const),
+            payload: pushPayload(entity, payload, link),
+            baseVersion: conflict.baseVersion,
+          },
+        },
+      ];
+    });
+  if (!entries.length) return;
+
+  const response = await cloudJson<PushResponse>(link, "/sync/push", {
+    method: "POST",
+    body: JSON.stringify({
+      clientId: link.clientId,
+      platform: "desktop",
+      operations: entries.map(({ operation }) => operation),
+    }),
+  });
+  const resultById = new Map(response.results.map((result) => [result.opId, result]));
+  await prismaUnscoped.$transaction(async (tx) => {
+    for (const { conflict, operation } of entries) {
+      const where = {
+        workspaceId_entityType_entityId: {
+          workspaceId: link.localWorkspaceId,
+          entityType: conflict.entityType,
+          entityId: conflict.entityId,
+        },
+      };
+      const result = resultById.get(operation.opId);
+      if (result?.status === "applied") {
+        await saveBaseVersion(
+          tx,
+          link.localWorkspaceId,
+          conflict.entityType,
+          conflict.entityId,
+          operation.operation === "delete" ? null : normalizeVersion(result.serverVersion),
+        );
+        await tx.syncConflict.delete({ where });
+        continue;
+      }
+      // A retry that now sees a real version conflict becomes one the user can
+      // resolve; anything else stays queued for a later retry.
+      await tx.syncConflict.update({
+        where,
+        data: {
+          reason: result?.reason ?? "conflict",
+          error: result?.error ?? conflict.error,
+          serverVersion: result?.serverVersion ?? conflict.serverVersion,
+          serverRow: result?.serverRow ? JSON.stringify(result.serverRow) : conflict.serverRow,
+        },
+      });
+    }
+  });
+}
+
+async function syncOnceInternal(
+  workspaceId: string,
+  options: { forceRetry?: boolean } = {},
+): Promise<Link> {
   let link = await loadLink(workspaceId);
   if (!link) throw new HttpError(404, "This desktop is not linked to a cloud workspace.");
   if (!link.bootstrapped) {
@@ -1336,6 +1450,9 @@ async function syncOnceInternal(workspaceId: string): Promise<Link> {
     link = await seedBaseVersions(link);
   }
   link = await push(link);
+  // The retry gate lives in the query: a refusal created by this pass is too
+  // recent to be retried, and a user action asks for one immediately.
+  await retryDependencyConflicts(link, options.forceRetry === true);
   link = await pull(link);
   const next = {
     ...link,
@@ -1351,10 +1468,18 @@ async function syncOnceInternal(workspaceId: string): Promise<Link> {
 const running = new Map<string, Promise<Link>>();
 
 /** Runs one push-then-pull pass. Concurrent callers share the in-flight pass. */
-export function syncDesktopNow(workspaceId: string): Promise<Link> {
+export function syncDesktopNow(
+  workspaceId: string,
+  options: { forceRetry?: boolean } = {},
+): Promise<Link> {
   const existing = running.get(workspaceId);
-  if (existing) return existing;
-  const task = syncOnceInternal(workspaceId)
+  if (existing) {
+    // A forced pass must not be swallowed by one already in flight: follow it.
+    return options.forceRetry
+      ? existing.catch(() => undefined).then(() => syncDesktopNow(workspaceId, options))
+      : existing;
+  }
+  const task = syncOnceInternal(workspaceId, options)
     .catch(async (error) => {
       const link = await loadLink(workspaceId).catch(() => null);
       if (link) {

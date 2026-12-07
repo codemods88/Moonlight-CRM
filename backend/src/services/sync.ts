@@ -120,6 +120,8 @@ export type SyncPushResult = {
   seq: number | null;
   serverVersion?: string | null;
   serverRow?: Record<string, unknown> | null;
+  /** Machine-readable refusal cause: conflict, validation or dependency. */
+  reason?: string;
   error?: string;
 };
 
@@ -311,8 +313,61 @@ function assertCreateFields(entity: SyncEntity, data: Record<string, unknown>) {
   }
 }
 
-function isUniqueError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { code?: string }).code === "P2002";
+function prismaErrorCode(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null ? (error as { code?: string }).code : undefined;
+}
+
+/** The record a refused operation targeted, but only inside this workspace. */
+async function findEntityRow(
+  entity: SyncEntity,
+  entityId: string,
+  workspaceId: string,
+): Promise<Record<string, unknown> | null> {
+  const model = (prismaUnscoped as unknown as Record<string, any>)[entity.delegate];
+  const row = (await model.findUnique({ where: { id: entityId } })) as Record<string, unknown> | null;
+  if (!row || row.workspaceId !== workspaceId) return null;
+  return row;
+}
+
+/**
+ * Records a refusal so a replay of the same operation returns it instead of
+ * applying again. The server row, when one exists, lets the desktop show both
+ * versions and revert to the cloud copy.
+ */
+async function recordRefusal(
+  workspaceId: string,
+  clientId: string,
+  operation: SyncPushOperation,
+  status: "conflict" | "rejected",
+  reason: "conflict" | "validation" | "dependency",
+  error: string,
+  existing: Record<string, unknown> | null,
+): Promise<SyncPushResult> {
+  const head = await prismaUnscoped.syncState.findUnique({ where: { workspaceId } });
+  const result: SyncPushResult = {
+    opId: operation.opId,
+    entityType: operation.entityType,
+    entityId: operation.entityId,
+    status,
+    seq: head?.lastSeq ?? 0,
+    reason,
+    error,
+    serverVersion: existing?.updatedAt instanceof Date ? existing.updatedAt.toISOString() : null,
+    serverRow: existing ? serializeRow(existing) : null,
+  };
+  await prismaUnscoped.syncReceipt
+    .create({
+      data: {
+        workspaceId,
+        clientId,
+        opId: operation.opId,
+        seq: result.seq ?? 0,
+        status,
+        result: JSON.stringify(result),
+      },
+    })
+    .catch(() => undefined);
+  return result;
 }
 
 function receiptResult(receipt: { result: string }): SyncPushResult {
@@ -342,6 +397,7 @@ async function recordConflict(
     entityId: operation.entityId,
     status: "conflict",
     seq: head?.lastSeq ?? 0,
+    reason: "conflict",
     serverVersion: version instanceof Date ? version.toISOString() : null,
     serverRow: serializeRow(existing),
     error,
@@ -486,11 +542,33 @@ async function applyOperation(workspaceId: string, clientId: string, operation: 
     });
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    if (isUniqueError(error)) {
+    if (prismaErrorCode(error) === "P2002") {
       const receipt = await prismaUnscoped.syncReceipt.findUnique({
         where: { workspaceId_clientId_opId: { workspaceId, clientId, opId: operation.opId } },
       });
       if (receipt) return receiptResult(receipt);
+      return recordRefusal(
+        workspaceId,
+        clientId,
+        operation,
+        "rejected",
+        "validation",
+        "A record with the same unique value already exists in the cloud.",
+        await findEntityRow(entity, operation.entityId, workspaceId),
+      );
+    }
+    if (prismaErrorCode(error) === "P2003") {
+      // Creating a record before the record it points at has synced fails the
+      // foreign key. The desktop retries these once its dependencies arrive.
+      return recordRefusal(
+        workspaceId,
+        clientId,
+        operation,
+        "rejected",
+        "dependency",
+        "This change refers to a record that has not reached the cloud yet.",
+        await findEntityRow(entity, operation.entityId, workspaceId),
+      );
     }
     throw error;
   }
@@ -509,28 +587,17 @@ export async function pushOperations(
     } catch (error) {
       if (error instanceof HttpError && (error.status === 400 || error.status === 409)) {
         const status = error.status === 409 ? "conflict" : "rejected";
-        const head = await prismaUnscoped.syncState.findUnique({ where: { workspaceId } });
-        const result: SyncPushResult = {
-          opId: operation.opId,
-          entityType: entity.type,
-          entityId: operation.entityId,
-          status,
-          seq: head?.lastSeq ?? 0,
-          error: error.message,
-        };
-        await prismaUnscoped.syncReceipt
-          .create({
-            data: {
-              workspaceId,
-              clientId,
-              opId: operation.opId,
-              seq: result.seq,
-              status,
-              result: JSON.stringify(result),
-            },
-          })
-          .catch(() => undefined);
-        results.push(result);
+        results.push(
+          await recordRefusal(
+            workspaceId,
+            clientId,
+            operation,
+            status,
+            status === "conflict" ? "conflict" : "validation",
+            error.message,
+            await findEntityRow(entity, operation.entityId, workspaceId).catch(() => null),
+          ),
+        );
       } else {
         throw error;
       }

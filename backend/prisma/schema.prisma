@@ -1630,6 +1630,9 @@ model SyncConflict {
   serverRow     String?
   /// The cloud deleted the record after this change was refused.
   serverDeleted Boolean  @default(false)
+  /// Why the cloud refused the change: "conflict" (version), "validation" or
+  /// "dependency" (a related record has not reached the cloud yet).
+  reason        String   @default("conflict")
   error         String
   createdAt     DateTime @default(now())
   updatedAt     DateTime @default(now()) @updatedAt

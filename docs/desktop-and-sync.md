@@ -84,7 +84,12 @@ and does not write the older local data over the newer edit.
 
 - A refused change is never deleted. The desktop moves it to `SyncConflict` with
   the local payload, the server row and the error, and reports it in the desktop
-  panel and in the status payload (`conflicts`).
+  panel and in the status payload (`conflicts`). Refusals carry a cause: a stale
+  version (`conflict`), an invalid payload (`validation`), or a missing related
+  record (`dependency`). Missing-reference changes are retried after a minute,
+  for up to thirty minutes, while the dependent record arrives, and immediately
+  when another conflict is resolved or **Sync now** is pressed. **Discard my
+  change** drops the local edit, restoring the cloud row when one exists.
 - **Keep my version** rebases the local change on the cloud version it was
   refused against and pushes it again. **Use cloud version** applies the cloud
   row locally. If the cloud row changes again after a resolution, the next push

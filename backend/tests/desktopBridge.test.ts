@@ -166,6 +166,32 @@ function removeFromCloud(entityType: string, entityId: string) {
   versions.delete(stateKey(entityType, entityId));
 }
 
+/** Refuses the next push of a record the way the real sync API would. */
+const rejections = new Map<
+  string,
+  {
+    status: "rejected" | "conflict";
+    reason?: string;
+    error: string;
+    withServerRow?: boolean;
+    remaining: number;
+  }
+>();
+function rejectNext(
+  entityType: string,
+  entityId: string,
+  rejection: {
+    status: "rejected" | "conflict";
+    reason?: string;
+    error: string;
+    /** Like the real API, a refused update returns the existing cloud row. */
+    withServerRow?: boolean;
+  },
+  times = 1,
+) {
+  rejections.set(stateKey(entityType, entityId), { ...rejection, remaining: times });
+}
+
 const cloud = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -225,6 +251,21 @@ const cloud = Bun.serve({
         const key = stateKey(entityType, entityId);
         const base = typeof operation.baseVersion === "string" ? operation.baseVersion : null;
         const current = versions.get(key) ?? null;
+        const scripted = rejections.get(key);
+        if (scripted && scripted.remaining > 0) {
+          scripted.remaining -= 1;
+          return {
+            opId: String(operation.opId),
+            entityType,
+            entityId,
+            status: scripted.status,
+            seq: 14,
+            serverVersion: scripted.withServerRow ? (current ?? null) : null,
+            serverRow: scripted.withServerRow ? (serverRows.get(key) ?? null) : null,
+            reason: scripted.reason,
+            error: scripted.error,
+          };
+        }
         if (base && current && base !== current) {
           return {
             opId: String(operation.opId),
@@ -819,6 +860,296 @@ describe("desktop cloud bridge", () => {
     expect(pushed[0].baseVersion).toBe(instant);
     expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
     expect(serverRows.get(key)?.city).toBe("Local edit after pull");
+  });
+
+  it("discards a rejected local change instead of keeping it forever", async () => {
+    const entityId = "rejected-validation-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Rejected",
+        lastName: "Validation",
+        email: `rejected.validation.${Date.now()}@example.com`,
+        city: "Invalid data",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    rejectNext("contact", entityId, {
+      status: "rejected",
+      reason: "validation",
+      error: "Contact field email must be text.",
+    });
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].reason).toBe("validation");
+    // A rejected create has no cloud copy to fall back to.
+    expect(conflicts[0].server).toBeNull();
+    expect(serverRows.has(`contact:${entityId}`)).toBe(false);
+
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId,
+      resolution: "discard-local",
+    });
+
+    expect(status.conflicts).toBe(0);
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: entityId } }))?.deletedAt).not.toBeNull();
+    // Discarding is not a local delete that should be pushed.
+    expect(pushBodies.flatMap((body) => body.operations)).toHaveLength(0);
+    expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+  });
+
+  it("reverts a rejected update to the cloud row when the local change is discarded", async () => {
+    const entityId = "rejected-update-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Rejected",
+        lastName: "Update",
+        email: `rejected.update.${Date.now()}@example.com`,
+        city: "Cloud city",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    await syncDesktopNow(localWorkspaceId);
+    const cloudVersion = versions.get(`contact:${entityId}`);
+    expect(cloudVersion).toBeTruthy();
+    if (!cloudVersion) throw new Error("Expected a cloud version for the contact.");
+
+    await prismaUnscoped.contact.update({ where: { id: entityId }, data: { city: "Rejected local edit" } });
+    rejectNext("contact", entityId, {
+      status: "rejected",
+      reason: "validation",
+      error: "Contact field city must be text.",
+      withServerRow: true,
+    });
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].reason).toBe("validation");
+    // The refused update carries both sides, so the panel can show the change.
+    expect(conflicts[0].local?.city).toBe("Rejected local edit");
+    expect(conflicts[0].server?.city).toBe("Cloud city");
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: entityId } }))?.city).toBe(
+      "Rejected local edit",
+    );
+
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId,
+      resolution: "discard-local",
+    });
+
+    expect(status.conflicts).toBe(0);
+    // Discarding restores the cloud row on this computer rather than deleting
+    // the record or keeping the rejected value.
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: entityId } }))?.city).toBe("Cloud city");
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: entityId } }))?.deletedAt).toBeNull();
+    const base = await prismaUnscoped.syncBaseVersion.findUnique({
+      where: {
+        workspaceId_entityType_entityId: {
+          workspaceId: localWorkspaceId,
+          entityType: "contact",
+          entityId,
+        },
+      },
+    });
+    expect(base?.version).toBe(cloudVersion);
+    // Reverting is not a local edit to push back, and the cloud row is unchanged.
+    expect(pushBodies.flatMap((body) => body.operations)).toHaveLength(0);
+    expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(serverRows.get(`contact:${entityId}`)?.city).toBe("Cloud city");
+  });
+
+  it("waits for the retry delay before resending a dependency rejection", async () => {
+    const entityId = "delayed-dependency-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Waiting",
+        lastName: "On dependency",
+        email: `dependency.retry.${Date.now()}@example.com`,
+        city: "Pending dependency",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    rejectNext("contact", entityId, {
+      status: "rejected",
+      reason: "dependency",
+      error: "This change refers to a record that has not reached the cloud yet.",
+    });
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].reason).toBe("dependency");
+    expect(conflicts[0].server).toBeNull();
+    expect(serverRows.has(`contact:${entityId}`)).toBe(false);
+
+    // A pass straight after the refusal must not spend the retry: the cloud has
+    // had no chance to supply the missing record yet.
+    pushBodies.length = 0;
+    await syncDesktopNow(localWorkspaceId);
+    expect(pushBodies).toHaveLength(0);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(1);
+    expect(serverRows.has(`contact:${entityId}`)).toBe(false);
+
+    // Once the delay has passed the next pass retries and applies the change.
+    await prismaUnscoped.syncConflict.update({
+      where: {
+        workspaceId_entityType_entityId: {
+          workspaceId: localWorkspaceId,
+          entityType: "contact",
+          entityId,
+        },
+      },
+      data: { updatedAt: new Date(Date.now() - 61_000) },
+    });
+    await syncDesktopNow(localWorkspaceId);
+
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(serverRows.get(`contact:${entityId}`)?.city).toBe("Pending dependency");
+    expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(
+      await prismaUnscoped.syncBaseVersion.findUnique({
+        where: {
+          workspaceId_entityType_entityId: {
+            workspaceId: localWorkspaceId,
+            entityType: "contact",
+            entityId,
+          },
+        },
+      }),
+    ).not.toBeNull();
+  });
+
+  it("leaves a dependency rejection alone once the retry window has passed", async () => {
+    const entityId = "stale-dependency-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Stale",
+        lastName: "Dependency",
+        email: `stale.dependency.${Date.now()}@example.com`,
+        city: "Never syncs",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    rejectNext("contact", entityId, {
+      status: "rejected",
+      reason: "dependency",
+      error: "This change refers to a record that has not reached the cloud yet.",
+    });
+    await syncDesktopNow(localWorkspaceId);
+
+    const key = {
+      workspaceId_entityType_entityId: {
+        workspaceId: localWorkspaceId,
+        entityType: "contact",
+        entityId,
+      },
+    };
+    const longAgo = new Date(Date.now() - 31 * 60_000);
+    await prismaUnscoped.syncConflict.update({
+      where: key,
+      data: { createdAt: longAgo, updatedAt: longAgo },
+    });
+    pushBodies.length = 0;
+    await syncDesktopNow(localWorkspaceId);
+
+    // Too old to retry automatically; the record waits for the user instead.
+    expect(pushBodies).toHaveLength(0);
+    const conflict = await prismaUnscoped.syncConflict.findUnique({ where: key });
+    expect(conflict?.reason).toBe("dependency");
+    expect(serverRows.has(`contact:${entityId}`)).toBe(false);
+
+    // Leave no dependency conflict behind for the forced-retry test below.
+    await prismaUnscoped.syncConflict.delete({ where: key });
+  });
+
+  it("retries a dependency rejection immediately when another conflict is resolved", async () => {
+    const entityId = "forced-dependency-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Forced",
+        lastName: "Dependency",
+        email: `forced.dependency.${Date.now()}@example.com`,
+        city: "Waiting on resolution",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    rejectNext("contact", entityId, {
+      status: "rejected",
+      reason: "dependency",
+      error: "This change refers to a record that has not reached the cloud yet.",
+    });
+    await syncDesktopNow(localWorkspaceId);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(1);
+
+    // A second record gets a version conflict, so resolving it is the user
+    // action that should supply the missing record straight away.
+    const blockingId = "forced-dependency-blocker";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: blockingId,
+        workspaceId: localWorkspaceId,
+        firstName: "Blocking",
+        lastName: "Conflict",
+        email: `forced.blocker.${Date.now()}@example.com`,
+        city: "Cloud blocker",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    await syncDesktopNow(localWorkspaceId);
+    await prismaUnscoped.contact.update({ where: { id: blockingId }, data: { city: "Local blocker" } });
+    advanceCloud("contact", blockingId, { city: "Cloud blocker edited" });
+    await syncDesktopNow(localWorkspaceId);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(2);
+
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId: blockingId,
+      resolution: "keep-local",
+    });
+
+    // The dependency conflict was retried inside the resolution's sync, without
+    // waiting out its delay.
+    expect(status.conflicts).toBe(0);
+    expect(
+      pushBodies
+        .flatMap((body) => body.operations)
+        .filter((operation) => operation.entityId === entityId),
+    ).toHaveLength(1);
+    expect(serverRows.get(`contact:${entityId}`)?.city).toBe("Waiting on resolution");
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
   });
 
   it("reports offline status when the cloud is unreachable", async () => {

@@ -56,7 +56,9 @@ desktop.post("/desktop/sync/link", async (c) => {
 desktop.post("/desktop/sync/now", async (c) => {
   try {
     const session = await requireAdmin(c);
-    await syncDesktopNow(session.workspaceId);
+    // An explicit Sync now is the user asking for every pending retry, including
+    // one still inside its dependency retry delay.
+    await syncDesktopNow(session.workspaceId, { forceRetry: true });
     c.header("Cache-Control", "no-store");
     return c.json(await desktopStatus(session.workspaceId));
   } catch (error) {
@@ -88,8 +90,12 @@ desktop.post("/desktop/sync/conflicts/resolve", async (c) => {
     if (typeof input.entityType !== "string" || typeof input.entityId !== "string") {
       return jsonError(c, 400, "Choose the conflicting record to resolve.");
     }
-    if (input.resolution !== "keep-local" && input.resolution !== "use-cloud") {
-      return jsonError(c, 400, "Choose whether to keep the local version or use the cloud version.");
+    if (
+      input.resolution !== "keep-local" &&
+      input.resolution !== "use-cloud" &&
+      input.resolution !== "discard-local"
+    ) {
+      return jsonError(c, 400, "Choose whether to keep the local change, use the cloud version, or discard it.");
     }
     c.header("Cache-Control", "no-store");
     return c.json(

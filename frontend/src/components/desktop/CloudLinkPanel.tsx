@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { Cloud, CloudOff, HardDrive, Link2, RefreshCw, Unlink } from "lucide-react";
 import { Badge, Button, ConfirmDialog, Field, LoadingState, TextInput } from "../ui";
 import { ApiError, api } from "../../lib/api";
-import { formatDateTime } from "../../lib/format";
+import { formatDate, formatDateTime, truncate } from "../../lib/format";
 import { useToast } from "../../lib/toast";
 
 export type DesktopSyncStatus = {
@@ -24,8 +24,103 @@ type DesktopConflict = {
   operation: string;
   error: string;
   serverDeleted?: boolean;
+  reason?: string;
   createdAt: string;
+  local?: Record<string, unknown> | null;
+  server?: Record<string, unknown> | null;
 };
+
+const CONFLICT_HIDDEN_FIELDS = new Set(["id", "workspaceId", "createdAt", "updatedAt", "deletedAt"]);
+const CONFLICT_FIELD_LIMIT = 5;
+
+function isComplexValue(value: unknown): boolean {
+  return typeof value === "object" && value !== null;
+}
+
+function isDateField(field: string): boolean {
+  return field.endsWith("At") || field.endsWith("Date");
+}
+
+/** Desktop journal dates are epoch milliseconds; cloud rows are ISO text. */
+function conflictTimestamp(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+/** Blank strings and missing values read the same to a person. */
+function conflictValuesMatch(field: string, left: unknown, right: unknown): boolean {
+  if (isDateField(field)) {
+    const leftTime = conflictTimestamp(left);
+    const rightTime = conflictTimestamp(right);
+    // Compare the instant, not the encoding, so the same moment is not listed.
+    if (leftTime !== null && rightTime !== null) return leftTime === rightTime;
+  }
+  const normalize = (value: unknown) =>
+    value === null || value === undefined || value === "" ? "" : String(value);
+  return normalize(left) === normalize(right);
+}
+
+function conflictFieldLabel(field: string): string {
+  const spaced = field.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function conflictValue(field: string, value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  const dateField = isDateField(field);
+  const dateOnly = field.endsWith("Date") && !field.endsWith("At");
+  const format = (date: Date) => (dateOnly ? formatDate(date) : formatDateTime(date));
+  if (typeof value === "number") {
+    if (dateField && Number.isFinite(value)) return format(new Date(value));
+    return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  }
+  const text = String(value);
+  if (dateField) {
+    const date = new Date(text);
+    if (!Number.isNaN(date.getTime())) return format(date);
+  }
+  return truncate(text, 60);
+}
+
+/**
+ * The fields where the desktop and the cloud disagree, so the version choice is
+ * informed. Opaque reference ids and structured values are left out.
+ */
+function conflictChanges(conflict: DesktopConflict): {
+  rows: { field: string; label: string; local: string; cloud: string }[];
+  hidden: number;
+  hasBoth: boolean;
+} {
+  const local = conflict.local;
+  const server = conflict.server;
+  if (!local || !server) return { rows: [], hidden: 0, hasBoth: false };
+  const fields = [...new Set([...Object.keys(local), ...Object.keys(server)])].sort();
+  const rows: { field: string; label: string; local: string; cloud: string }[] = [];
+  let hidden = 0;
+  for (const field of fields) {
+    if (CONFLICT_HIDDEN_FIELDS.has(field) || field.endsWith("Id")) continue;
+    const left = local[field];
+    const right = server[field];
+    if (isComplexValue(left) || isComplexValue(right)) continue;
+    if (conflictValuesMatch(field, left, right)) continue;
+    if (rows.length >= CONFLICT_FIELD_LIMIT) {
+      hidden += 1;
+      continue;
+    }
+    rows.push({
+      field,
+      label: conflictFieldLabel(field),
+      local: conflictValue(field, left),
+      cloud: conflictValue(field, right),
+    });
+  }
+  return { rows, hidden, hasBoth: true };
+}
 
 type DesktopWindow = Window & { desktop?: { isDesktop?: boolean } };
 
@@ -96,6 +191,7 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
   const [conflicts, setConflicts] = useState<DesktopConflict[]>([]);
   const [resolveBusy, setResolveBusy] = useState<string | null>(null);
   const [useCloudTarget, setUseCloudTarget] = useState<DesktopConflict | null>(null);
+  const [discardTarget, setDiscardTarget] = useState<DesktopConflict | null>(null);
   const requestSequence = useRef(0);
   const mounted = useRef(true);
 
@@ -201,7 +297,10 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
     }
   };
 
-  const resolveConflict = async (conflict: DesktopConflict, resolution: "keep-local" | "use-cloud") => {
+  const resolveConflict = async (
+    conflict: DesktopConflict,
+    resolution: "keep-local" | "use-cloud" | "discard-local",
+  ) => {
     const key = `${conflict.entityType}:${conflict.entityId}`;
     setResolveBusy(key);
     try {
@@ -211,12 +310,15 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
         resolution,
       });
       setUseCloudTarget(null);
+      setDiscardTarget(null);
       toast.success(
         resolution === "keep-local"
           ? "Your version was saved on this computer and sent to the cloud."
-          : conflict.serverDeleted
-            ? "The local copy was removed because the cloud record was deleted."
-            : "The cloud version replaced the local copy.",
+          : resolution === "discard-local"
+            ? "The local change was discarded."
+            : conflict.serverDeleted
+              ? "The local copy was removed because the cloud record was deleted."
+              : "The cloud version replaced the local copy.",
       );
       await refresh(true);
     } catch (error) {
@@ -342,13 +444,15 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
                   <h3 className="section-title">Changes that could not sync</h3>
                   <p className="small muted" style={{ marginTop: 4 }}>
                     {status.conflicts === 1
-                      ? "1 local change was not applied because the record changed in the cloud at the same time."
-                      : `${(status.conflicts ?? 0).toLocaleString("en-US")} local changes were not applied because their records changed in the cloud at the same time.`}{" "}
-                    Each one is kept on this computer until you choose a version.
+                      ? "1 local change could not be applied."
+                      : `${(status.conflicts ?? 0).toLocaleString("en-US")} local changes could not be applied.`}{" "}
+                    Each one is kept on this computer until you choose what to do with it.
                   </p>
                 </div>
                 {conflicts.map((conflict) => {
                   const key = `${conflict.entityType}:${conflict.entityId}`;
+                  const rejected = conflict.reason === "validation" || conflict.reason === "dependency";
+                  const comparison = conflictChanges(conflict);
                   return (
                     <div className="info-box" key={key}>
                       <span className="strong">{conflict.label}</span>{" "}
@@ -360,6 +464,37 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
                       <p className="small muted" style={{ marginTop: 4 }}>
                         {conflict.error}
                       </p>
+                      {comparison.rows.length ? (
+                        <div className="table-scroll" style={{ marginTop: 10 }}>
+                          <table className="mapping-table">
+                            <thead>
+                              <tr>
+                                <th>Field</th>
+                                <th>This computer</th>
+                                <th>Cloud</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {comparison.rows.map((change) => (
+                                <tr key={change.field}>
+                                  <td>{change.label}</td>
+                                  <td>{change.local}</td>
+                                  <td>{change.cloud}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : comparison.hasBoth ? (
+                        <p className="small muted" style={{ marginTop: 6 }}>
+                          The local and cloud copies differ in fields this panel does not show.
+                        </p>
+                      ) : null}
+                      {comparison.hidden > 0 ? (
+                        <p className="small muted" style={{ marginTop: 4 }}>
+                          {comparison.hidden} more field{comparison.hidden === 1 ? "" : "s"} differ.
+                        </p>
+                      ) : null}
                       <div className="desktop-sync-actions" style={{ marginTop: 10 }}>
                         <Button
                           variant="primary"
@@ -369,13 +504,23 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
                         >
                           Keep my version
                         </Button>
-                        <Button
-                          variant="secondary"
-                          disabled={!canManage || resolveBusy !== null}
-                          onClick={() => setUseCloudTarget(conflict)}
-                        >
-                          Use cloud version
-                        </Button>
+                        {rejected ? (
+                          <Button
+                            variant="secondary"
+                            disabled={!canManage || resolveBusy !== null}
+                            onClick={() => setDiscardTarget(conflict)}
+                          >
+                            Discard my change
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            disabled={!canManage || resolveBusy !== null}
+                            onClick={() => setUseCloudTarget(conflict)}
+                          >
+                            Use cloud version
+                          </Button>
+                        )}
                       </div>
                     </div>
                   );
@@ -529,6 +674,24 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
         onCancel={() => setUseCloudTarget(null)}
         onConfirm={() => {
           if (useCloudTarget) void resolveConflict(useCloudTarget, "use-cloud");
+        }}
+      />
+
+      <ConfirmDialog
+        open={discardTarget !== null}
+        title="Discard the local change?"
+        message={
+          <>
+            This throws away the change saved on this computer for this{" "}
+            {discardTarget?.label.toLowerCase() ?? "record"}. If the cloud has a copy, that copy replaces the local
+            record; if the cloud never accepted it, the local record is removed. This cannot be undone.
+          </>
+        }
+        confirmLabel="Discard my change"
+        loading={resolveBusy !== null}
+        onCancel={() => setDiscardTarget(null)}
+        onConfirm={() => {
+          if (discardTarget) void resolveConflict(discardTarget, "discard-local");
         }}
       />
 

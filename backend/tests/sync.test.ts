@@ -30,6 +30,7 @@ type PushResult = {
     seq: number | null;
     serverVersion?: string | null;
     serverRow?: Record<string, unknown> | null;
+    reason?: string;
     error?: string;
   }[];
   newCursor: number;
@@ -322,6 +323,76 @@ describe("sync journal", () => {
     });
     expect(current.results[0].status).toBe("applied");
     expect((await prismaUnscoped.contact.findUnique({ where: { id } }))?.deletedAt).toBeTruthy();
+  });
+
+  it("classifies a missing related record as a retryable dependency rejection", async () => {
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const id = `sync-dependency-${stamp}`;
+    const body = await apiJson<PushResult>(dana, "/api/sync/push", {
+      method: "POST",
+      json: {
+        clientId: "test-desktop",
+        operations: [
+          {
+            opId: `dependency-${stamp}`,
+            entityType: "contact",
+            entityId: id,
+            operation: "upsert",
+            payload: {
+              ...contactPayload(id, `dependency.${stamp}@example.com`),
+              companyId: `missing-company-${stamp}`,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(body.results[0].status).toBe("rejected");
+    expect(body.results[0].reason).toBe("dependency");
+    // Nothing was created, so there is no server row to fall back to.
+    expect(body.results[0].serverRow).toBeNull();
+    expect(await prismaUnscoped.contact.findUnique({ where: { id } })).toBeNull();
+  });
+
+  it("classifies an invalid update as a validation rejection with the server row", async () => {
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const id = `sync-validation-${stamp}`;
+    await apiJson<PushResult>(dana, "/api/sync/push", {
+      method: "POST",
+      json: {
+        clientId: "test-desktop",
+        operations: [
+          {
+            opId: `create-validation-${stamp}`,
+            entityType: "contact",
+            entityId: id,
+            operation: "upsert",
+            payload: contactPayload(id, `validation.${stamp}@example.com`),
+          },
+        ],
+      },
+    });
+
+    const body = await apiJson<PushResult>(dana, "/api/sync/push", {
+      method: "POST",
+      json: {
+        clientId: "test-desktop",
+        operations: [
+          {
+            opId: `invalid-${stamp}`,
+            entityType: "contact",
+            entityId: id,
+            operation: "upsert",
+            payload: { ...contactPayload(id, `validation.${stamp}@example.com`), lastActivityAt: "not-a-date" },
+          },
+        ],
+      },
+    });
+
+    expect(body.results[0].status).toBe("rejected");
+    expect(body.results[0].reason).toBe("validation");
+    // The existing row lets the desktop discard the local edit and revert.
+    expect(body.results[0].serverRow?.email).toBe(`validation.${stamp}@example.com`);
   });
 
   it("accepts read-only API keys for pull but not push", async () => {
