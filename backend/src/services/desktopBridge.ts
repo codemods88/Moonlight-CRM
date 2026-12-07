@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { isPostgres } from "../lib/database";
 import { HttpError } from "../lib/http";
 import { prismaUnscoped } from "../lib/prisma";
 import { decryptWorkspaceSecret, encryptWorkspaceSecret } from "../lib/workspaceSecretsCrypto";
@@ -597,9 +598,18 @@ async function localHead(workspaceId: string): Promise<number> {
   return row?.lastSeq ?? 0;
 }
 
+/**
+ * Replacing or importing a workspace touches tables out of dependency order.
+ * SQLite defers its foreign keys for the transaction; PostgreSQL enforces them
+ * immediately, so it relies on the delete/insert order instead.
+ */
+async function deferForeignKeys(tx: Prisma.TransactionClient): Promise<void> {
+  if (!isPostgres()) await tx.$executeRawUnsafe("PRAGMA defer_foreign_keys = ON");
+}
+
 async function clearLocalRecords(workspaceId: string): Promise<void> {
   await prismaUnscoped.$transaction(async (tx) => {
-    await tx.$executeRawUnsafe("PRAGMA defer_foreign_keys = ON");
+    await deferForeignKeys(tx);
     await tx.user.updateMany({ where: { workspaceId }, data: { teamId: null } });
     const order = [
       "payment",
@@ -706,7 +716,7 @@ async function importPage(
 ): Promise<void> {
   const entity = entityMeta(page.entityType);
   await prismaUnscoped.$transaction(async (tx) => {
-    await tx.$executeRawUnsafe("PRAGMA defer_foreign_keys = ON");
+    await deferForeignKeys(tx);
     const versions: { workspaceId: string; entityType: string; entityId: string; version: string }[] = [];
     for (const record of page.records) {
       if (entity.type === "user") {
@@ -858,20 +868,45 @@ async function pull(link: Link): Promise<Link> {
     if (page.changes.length) {
       await prismaUnscoped.$transaction(async (tx) => {
         const before = (await tx.syncState.findUnique({ where: { workspaceId: current.localWorkspaceId } }))?.lastSeq ?? 0;
-        // A record with an unsent local edit is resolved by the push, not by
-        // overwriting it with the cloud copy here.
+        // A record with an unsent local edit, or one whose edit was refused and
+        // is waiting for the user's choice, is settled by the push or the
+        // conflict resolution, never by overwriting it with the cloud copy here.
+        const queuedChanges = await tx.syncChange.findMany({
+          where: { workspaceId: current.localWorkspaceId },
+          select: { entityType: true, entityId: true },
+        });
+        const queuedConflicts = await tx.syncConflict.findMany({
+          where: { workspaceId: current.localWorkspaceId },
+          select: { entityType: true, entityId: true },
+        });
+        const conflicted = new Set(queuedConflicts.map((row) => versionKey(row.entityType, row.entityId)));
         const pending = new Set(
-          (
-            await tx.syncChange.findMany({
-              where: { workspaceId: current.localWorkspaceId },
-              select: { entityType: true, entityId: true },
-            })
-          )
+          [...queuedChanges, ...queuedConflicts]
             .filter((row) => SYNC_ENTITIES.find((entity) => entity.type === row.entityType)?.push !== false)
             .map((row) => versionKey(row.entityType, row.entityId)),
         );
         for (const change of page.changes) {
-          if (pending.has(versionKey(change.entityType, change.entityId))) continue;
+          if (pending.has(versionKey(change.entityType, change.entityId))) {
+            // The record is skipped, but the cloud copy it is compared against
+            // may have moved again. Keep the queued conflict current so
+            // resolving with the cloud version restores the newest row.
+            if (conflicted.has(versionKey(change.entityType, change.entityId)) && change.operation !== "delete") {
+              await tx.syncConflict.update({
+                where: {
+                  workspaceId_entityType_entityId: {
+                    workspaceId: current.localWorkspaceId,
+                    entityType: change.entityType,
+                    entityId: change.entityId,
+                  },
+                },
+                data: {
+                  serverVersion: payloadVersion(change.payload),
+                  serverRow: change.payload ? JSON.stringify(change.payload) : null,
+                },
+              });
+            }
+            continue;
+          }
           await applyCloudChange(tx, current.localWorkspaceId, change, current.userMap);
           const entity = SYNC_ENTITIES.find((candidate) => candidate.type === change.entityType);
           if (entity && entity.type !== "user") {

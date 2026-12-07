@@ -92,8 +92,11 @@ and does not write the older local data over the newer edit.
 - Deletes are tombstones and only apply when the version still matches; deleting
   a record that was edited elsewhere is a conflict, and restoring a tombstone
   requires the matching version.
-- While a record has an unsent local change, a pull skips that record so the
-  user's edit stays visible until the push resolves it.
+- While a record has an unsent local change, or a refused change waiting in the
+  conflict queue, a pull skips that record so the local copy stays visible until
+  the push or the user's choice resolves it. A newer cloud change for a skipped
+  record refreshes the queued conflict, so choosing the cloud version restores
+  the newest cloud copy rather than a stale one.
 - Append-only records (activities, notes, comments) use client-generated IDs so
   two offline authors cannot overwrite each other.
 - A client whose cursor is older than journal retention receives a `resync`

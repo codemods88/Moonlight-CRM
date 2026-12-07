@@ -364,8 +364,12 @@ describe("desktop cloud bridge", () => {
   it("keeps a local edit the cloud changed at the same time instead of overwriting it", async () => {
     pushBodies.length = 0;
     await prismaUnscoped.contact.update({ where: { id: "cloud-contact" }, data: { city: "Offline edit" } });
-    // Another device edits the same contact before this desktop pushes.
-    advanceCloud("contact", "cloud-contact", { city: "Cloud edit" });
+    // Another device edits the same contact before this desktop pushes, and the
+    // change is waiting in the cloud journal when this desktop pulls.
+    const cloudEdit = advanceCloud("contact", "cloud-contact", { city: "Cloud edit" });
+    cloudChanges = [
+      { seq: 15, entityType: "contact", entityId: "cloud-contact", operation: "upsert", payload: cloudEdit },
+    ];
 
     await syncDesktopNow(localWorkspaceId);
 
@@ -385,6 +389,28 @@ describe("desktop cloud bridge", () => {
     // The local row still holds the desktop's edit; the cloud keeps its own.
     expect((await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } }))?.city).toBe("Offline edit");
     expect(serverRows.get("contact:cloud-contact")?.city).toBe("Cloud edit");
+  });
+
+  it("refreshes a queued conflict when the cloud changes again before it is resolved", async () => {
+    const newer = advanceCloud("contact", "cloud-contact", { city: "Cloud edit again" });
+    cloudChanges = [
+      { seq: 16, entityType: "contact", entityId: "cloud-contact", operation: "upsert", payload: newer },
+    ];
+
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    // The queued conflict points at the newest cloud copy, not the one this
+    // desktop already replaced, so choosing it cannot restore a stale row.
+    expect(conflicts[0].server?.city).toBe("Cloud edit again");
+    expect(conflicts[0].serverVersion).toBe(String(newer.updatedAt));
+    conflictServerVersion = conflicts[0].serverVersion;
+
+    // The desktop's own edit is still the local copy until the user chooses.
+    expect(conflicts[0].local?.city).toBe("Offline edit");
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } }))?.city).toBe("Offline edit");
+    expect(serverRows.get("contact:cloud-contact")?.city).toBe("Cloud edit again");
   });
 
   it("re-pushes a kept local version against the current cloud version", async () => {
