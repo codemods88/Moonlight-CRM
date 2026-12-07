@@ -237,6 +237,24 @@ const cloud = Bun.serve({
             error: "The record was updated on another device after this desktop last synced it.",
           };
         }
+        // Like the real sync API, a soft-deleted record is a tombstone: an
+        // ordinary upsert is refused, while an explicit restore (deletedAt
+        // cleared on the version the desktop saw) brings the record back.
+        const row = serverRows.get(key);
+        const tombstone = Boolean(row && row.deletedAt);
+        const deletedAt = (operation.payload as Record<string, unknown> | undefined)?.deletedAt;
+        if (tombstone && !(deletedAt === null && base !== null && base === current)) {
+          return {
+            opId: String(operation.opId),
+            entityType,
+            entityId,
+            status: "conflict",
+            seq: 14,
+            serverVersion: current,
+            serverRow: row ?? null,
+            error: "The record was deleted on another device. Restore it explicitly to overwrite the tombstone.",
+          };
+        }
         if (operation.operation === "delete") {
           versions.delete(key);
           serverRows.delete(key);
@@ -598,6 +616,76 @@ describe("desktop cloud bridge", () => {
     expect(local?.deletedAt).toBeNull();
     expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
     expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+  });
+
+  it("re-creates a record whose deletion arrives as an update with deletedAt set", async () => {
+    const entityId = "soft-deleted-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Soft",
+        lastName: "Deleted",
+        email: `soft.deleted.${Date.now()}@example.com`,
+        city: "Original",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    await syncDesktopNow(localWorkspaceId);
+    expect(serverRows.get(`contact:${entityId}`)?.deletedAt).toBeNull();
+
+    await prismaUnscoped.contact.update({ where: { id: entityId }, data: { city: "Local edit survives" } });
+    const cloudEdit = advanceCloud("contact", entityId, { city: "Cloud edit before delete" });
+    cloudChanges = [
+      { seq: 21, entityType: "contact", entityId, operation: "upsert", payload: cloudEdit },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(1);
+
+    // The production shape of a soft delete: the cloud journals the updated
+    // row with deletedAt set instead of a bare delete operation.
+    const tombstone = advanceCloud("contact", entityId, { deletedAt: "2026-01-02T00:00:00.000Z" });
+    cloudChanges = [
+      { seq: 22, entityType: "contact", entityId, operation: "upsert", payload: tombstone },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    // Not a hard delete: the conflict keeps the tombstone's version so the
+    // local copy can be restored on top of it.
+    expect(conflicts[0].serverDeleted).toBe(false);
+    expect(conflicts[0].serverVersion).toBe(String(tombstone.updatedAt));
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: entityId } }))?.city).toBe("Local edit survives");
+
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId,
+      resolution: "keep-local",
+    });
+
+    expect(status.conflicts).toBe(0);
+    // The restore must land on the cloud as an active row again, not stay a
+    // tombstone or be refused as a stale update.
+    const recreated = serverRows.get(`contact:${entityId}`);
+    expect(recreated?.city).toBe("Local edit survives");
+    expect(recreated?.deletedAt).toBeNull();
+    expect(versions.get(`contact:${entityId}`)).toBeTruthy();
+    const pushed = pushBodies
+      .flatMap((body) => body.operations)
+      .filter((operation) => operation.entityId === entityId);
+    expect(pushed).toHaveLength(1);
+    // Explicit restore: the tombstone is the base and deletedAt is cleared.
+    expect(pushed[0].baseVersion).toBe(String(tombstone.updatedAt));
+    expect(pushed[0].payload).toMatchObject({ deletedAt: null });
+    const local = await prismaUnscoped.contact.findUnique({ where: { id: entityId } });
+    expect(local?.city).toBe("Local edit survives");
+    expect(local?.deletedAt).toBeNull();
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
   });
 
   it("reports offline status when the cloud is unreachable", async () => {
