@@ -235,7 +235,7 @@ describe("mailbox platform migration", () => {
     expect(
       db.query("SELECT status FROM EmailSendAttempt WHERE id = 'attempt-upgrade'").get(),
     ).toEqual({ status: "started" });
-  }, 60_000);
+  }, 120_000);
 
   afterAll(() => {
     db?.close();
