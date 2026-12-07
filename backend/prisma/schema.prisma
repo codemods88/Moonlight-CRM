@@ -1601,6 +1601,41 @@ model SyncClient {
   @@index([workspaceId, lastSeenSeq])
 }
 
+/// Last cloud version a desktop has applied locally for an entity. The next
+/// local push sends it as `baseVersion`, so a concurrent cloud edit is
+/// reported as a conflict instead of being silently overwritten.
+model SyncBaseVersion {
+  workspaceId String
+  entityType  String
+  entityId    String
+  version     String
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@id([workspaceId, entityType, entityId])
+  @@index([workspaceId, updatedAt])
+}
+
+/// A local change the cloud did not accept because the record changed
+/// elsewhere or the payload was invalid. The local payload is retained so the
+/// user can keep their version or adopt the cloud row; nothing is dropped
+/// silently.
+model SyncConflict {
+  workspaceId   String
+  entityType    String
+  entityId      String
+  operation     String
+  payload       String?
+  baseVersion   String?
+  serverVersion String?
+  serverRow     String?
+  error         String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @default(now()) @updatedAt
+
+  @@id([workspaceId, entityType, entityId])
+  @@index([workspaceId, createdAt])
+}
+
 model EmailOutbox {
   id             String    @id @default(cuid())
   workspaceId    String

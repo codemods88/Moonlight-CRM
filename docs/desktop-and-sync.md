@@ -53,10 +53,14 @@ The cloud workspace is authoritative. Every accepted mutation receives a
 per-workspace monotonically increasing sequence number inside the same database
 transaction as the change. Clients pull changes by sequence, never by timestamp.
 
-Desktop has two local tables:
+Desktop has four local tables:
 
 - `SyncChange` records local business mutations that still need to be pushed.
 - `SyncState` stores the last fully applied cloud sequence and link metadata.
+- `SyncBaseVersion` stores the last cloud version this desktop applied for a
+  record, and is sent as `baseVersion` when the next local edit is pushed.
+- `SyncConflict` keeps a change the cloud refused, next to the server row, until
+  the user chooses which version to keep.
 
 ### Protocol
 
@@ -73,8 +77,23 @@ Desktop has two local tables:
 
 ### Conflict policy
 
-- Server sequence order wins when two devices change the same field.
-- Deletes are tombstones and win over stale updates.
+Local pushes are conflict-aware. Each desktop records the cloud version it last
+applied for a record and sends it as `baseVersion`. If the cloud row moved on in
+the meantime, the server refuses the operation, returns its own version and row,
+and does not write the older local data over the newer edit.
+
+- A refused change is never deleted. The desktop moves it to `SyncConflict` with
+  the local payload, the server row and the error, and reports it in the desktop
+  panel and in the status payload (`conflicts`).
+- **Keep my version** rebases the local change on the cloud version it was
+  refused against and pushes it again. **Use cloud version** applies the cloud
+  row locally. If the cloud row changes again after a resolution, the next push
+  conflicts again rather than overwriting it.
+- Deletes are tombstones and only apply when the version still matches; deleting
+  a record that was edited elsewhere is a conflict, and restoring a tombstone
+  requires the matching version.
+- While a record has an unsent local change, a pull skips that record so the
+  user's edit stays visible until the push resolves it.
 - Append-only records (activities, notes, comments) use client-generated IDs so
   two offline authors cannot overwrite each other.
 - A client whose cursor is older than journal retention receives a `resync`

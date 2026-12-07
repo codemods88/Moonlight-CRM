@@ -11,9 +11,19 @@ export type DesktopSyncStatus = {
   online: boolean;
   lastSyncAt: string | null;
   pending: number;
+  conflicts?: number;
   localRecords: number;
   adoptionPending: boolean;
   lastError: string | null;
+};
+
+type DesktopConflict = {
+  entityType: string;
+  entityId: string;
+  label: string;
+  operation: string;
+  error: string;
+  createdAt: string;
 };
 
 type DesktopWindow = Window & { desktop?: { isDesktop?: boolean } };
@@ -82,6 +92,9 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
   const [adoptOpen, setAdoptOpen] = useState(false);
   const [adoptBusy, setAdoptBusy] = useState(false);
   const [pendingLink, setPendingLink] = useState<{ cloudUrl: string; token: string } | null>(null);
+  const [conflicts, setConflicts] = useState<DesktopConflict[]>([]);
+  const [resolveBusy, setResolveBusy] = useState<string | null>(null);
+  const [useCloudTarget, setUseCloudTarget] = useState<DesktopConflict | null>(null);
   const requestSequence = useRef(0);
   const mounted = useRef(true);
 
@@ -93,6 +106,12 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
       if (!mounted.current || requestId !== requestSequence.current) return;
       setStatus(next);
       setStatusError(null);
+      if (next.linked && (next.conflicts ?? 0) > 0) {
+        const list = await api.get<{ conflicts: DesktopConflict[] }>("/desktop/sync/conflicts");
+        if (mounted.current && requestId === requestSequence.current) setConflicts(list.conflicts);
+      } else if (mounted.current && requestId === requestSequence.current) {
+        setConflicts([]);
+      }
     } catch (error) {
       if (!mounted.current || requestId !== requestSequence.current) return;
       setStatusError(errorMessage(error, "Could not read the desktop sync status."));
@@ -178,6 +197,29 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
       toast.error(errorMessage(error, "Could not start a sync."));
     } finally {
       setSyncBusy(false);
+    }
+  };
+
+  const resolveConflict = async (conflict: DesktopConflict, resolution: "keep-local" | "use-cloud") => {
+    const key = `${conflict.entityType}:${conflict.entityId}`;
+    setResolveBusy(key);
+    try {
+      await api.post("/desktop/sync/conflicts/resolve", {
+        entityType: conflict.entityType,
+        entityId: conflict.entityId,
+        resolution,
+      });
+      setUseCloudTarget(null);
+      toast.success(
+        resolution === "keep-local"
+          ? "Your version was saved on this computer and sent to the cloud."
+          : "The cloud version replaced the local copy.",
+      );
+      await refresh(true);
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not resolve that change."));
+    } finally {
+      setResolveBusy(null);
     }
   };
 
@@ -288,6 +330,53 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
             {status.lastError ? (
               <div className="danger-box" role="alert" style={{ marginTop: 14 }}>
                 <span className="strong">Last sync error:</span> {status.lastError}
+              </div>
+            ) : null}
+
+            {status.linked && (status.conflicts ?? 0) > 0 ? (
+              <div className="stack gap-12" style={{ marginTop: 18 }}>
+                <div>
+                  <h3 className="section-title">Changes that could not sync</h3>
+                  <p className="small muted" style={{ marginTop: 4 }}>
+                    {status.conflicts === 1
+                      ? "1 local change was not applied because the record changed in the cloud at the same time."
+                      : `${(status.conflicts ?? 0).toLocaleString("en-US")} local changes were not applied because their records changed in the cloud at the same time.`}{" "}
+                    Each one is kept on this computer until you choose a version.
+                  </p>
+                </div>
+                {conflicts.map((conflict) => {
+                  const key = `${conflict.entityType}:${conflict.entityId}`;
+                  return (
+                    <div className="info-box" key={key}>
+                      <span className="strong">{conflict.label}</span>{" "}
+                      <span className="small muted">
+                        {conflict.operation === "delete"
+                          ? "was deleted on this computer"
+                          : "was edited on this computer"}
+                      </span>
+                      <p className="small muted" style={{ marginTop: 4 }}>
+                        {conflict.error}
+                      </p>
+                      <div className="desktop-sync-actions" style={{ marginTop: 10 }}>
+                        <Button
+                          variant="primary"
+                          loading={resolveBusy === key}
+                          disabled={!canManage || resolveBusy !== null}
+                          onClick={() => void resolveConflict(conflict, "keep-local")}
+                        >
+                          Keep my version
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          disabled={!canManage || resolveBusy !== null}
+                          onClick={() => setUseCloudTarget(conflict)}
+                        >
+                          Use cloud version
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
 
@@ -414,6 +503,23 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
           setPendingLink(null);
         }}
         onConfirm={() => void connectPending()}
+      />
+
+      <ConfirmDialog
+        open={useCloudTarget !== null}
+        title="Use the cloud version?"
+        message={
+          <>
+            This discards the local change to this {useCloudTarget?.label.toLowerCase() ?? "record"} and replaces it
+            with the copy from the cloud workspace. The local record is not deleted. This cannot be undone.
+          </>
+        }
+        confirmLabel="Use cloud version"
+        loading={resolveBusy !== null}
+        onCancel={() => setUseCloudTarget(null)}
+        onConfirm={() => {
+          if (useCloudTarget) void resolveConflict(useCloudTarget, "use-cloud");
+        }}
       />
 
       <ConfirmDialog

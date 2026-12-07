@@ -5,6 +5,8 @@ import {
   desktopMode,
   desktopStatus,
   linkDesktop,
+  listDesktopConflicts,
+  resolveDesktopConflict,
   syncDesktopNow,
 } from "../services/desktopBridge";
 
@@ -57,6 +59,47 @@ desktop.post("/desktop/sync/now", async (c) => {
     await syncDesktopNow(session.workspaceId);
     c.header("Cache-Control", "no-store");
     return c.json(await desktopStatus(session.workspaceId));
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+desktop.get("/desktop/sync/conflicts", async (c) => {
+  try {
+    const session = await requireAdmin(c);
+    c.header("Cache-Control", "no-store");
+    return c.json({ conflicts: await listDesktopConflicts(session.workspaceId) });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+desktop.post("/desktop/sync/conflicts/resolve", async (c) => {
+  try {
+    const session = await requireAdmin(c);
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return jsonError(c, 400, "The resolve request must be valid JSON.");
+    }
+    if (!body || typeof body !== "object") return jsonError(c, 400, "The resolve request is invalid.");
+    const input = body as Record<string, unknown>;
+    if (typeof input.entityType !== "string" || typeof input.entityId !== "string") {
+      return jsonError(c, 400, "Choose the conflicting record to resolve.");
+    }
+    if (input.resolution !== "keep-local" && input.resolution !== "use-cloud") {
+      return jsonError(c, 400, "Choose whether to keep the local version or use the cloud version.");
+    }
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      await resolveDesktopConflict({
+        workspaceId: session.workspaceId,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        resolution: input.resolution,
+      }),
+    );
   } catch (error) {
     return handleRouteError(c, error);
   }

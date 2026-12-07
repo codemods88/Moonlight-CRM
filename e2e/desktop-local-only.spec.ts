@@ -9,10 +9,22 @@ type SyncStatus = {
   online: boolean;
   lastSyncAt: string | null;
   pending: number;
+  conflicts?: number;
   localRecords: number;
   adoptionPending: boolean;
   lastError: string | null;
 };
+
+type SyncConflict = {
+  entityType: string;
+  entityId: string;
+  label: string;
+  operation: string;
+  error: string;
+  createdAt: string;
+};
+
+type ResolveBody = { entityType: string; entityId: string; resolution: string };
 
 const LOCAL_ONLY_STATUS: SyncStatus = {
   linked: false,
@@ -31,9 +43,12 @@ async function mockDesktopBridge(
   page: Page,
   initialStatus: SyncStatus,
   onLink: (body: LinkBody, attempt: number) => { status: number; body: unknown },
-): Promise<{ posts: LinkBody[] }> {
+  options: { conflicts?: SyncConflict[] } = {},
+): Promise<{ posts: LinkBody[]; resolves: ResolveBody[] }> {
   let status = initialStatus;
+  let conflicts = options.conflicts ?? [];
   const posts: LinkBody[] = [];
+  const resolves: ResolveBody[] = [];
 
   await page.addInitScript(() => {
     (window as Window & { desktop?: { isDesktop?: boolean } }).desktop = { isDesktop: true };
@@ -42,6 +57,20 @@ async function mockDesktopBridge(
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path === "/api/desktop/sync/status" && request.method() === "GET") {
+      await route.fulfill({ json: status });
+      return;
+    }
+    if (path === "/api/desktop/sync/conflicts" && request.method() === "GET") {
+      await route.fulfill({ json: { conflicts } });
+      return;
+    }
+    if (path === "/api/desktop/sync/conflicts/resolve" && request.method() === "POST") {
+      const body = request.postDataJSON() as ResolveBody;
+      resolves.push(body);
+      conflicts = conflicts.filter(
+        (conflict) => !(conflict.entityType === body.entityType && conflict.entityId === body.entityId),
+      );
+      status = { ...status, conflicts: conflicts.length, pending: 0 };
       await route.fulfill({ json: status });
       return;
     }
@@ -58,7 +87,7 @@ async function mockDesktopBridge(
     }
     await route.fulfill({ status: 404, json: { error: "Not found" } });
   });
-  return { posts };
+  return { posts, resolves };
 }
 
 async function openDesktopSettings(page: Page): Promise<void> {
@@ -185,4 +214,62 @@ test("a failed upload explains that reconnecting resumes it", async ({ page }) =
   await expect(dialog).toBeHidden();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   expect(bridge.posts.at(-1)).toMatchObject({ adoptLocal: true });
+});
+
+test("a conflicting local change can keep the desktop version or take the cloud one", async ({ page }) => {
+  const bridge = await mockDesktopBridge(
+    page,
+    {
+      ...LOCAL_ONLY_STATUS,
+      linked: true,
+      online: true,
+      cloudUrl: "https://crm.example.com",
+      lastSyncAt: "2026-12-07T12:00:00.000Z",
+      pending: 0,
+      conflicts: 2,
+      lastError:
+        "2 local changes could not be applied because the cloud copy changed. Your version was kept on this computer.",
+    },
+    () => {
+      throw new Error("The conflict panel must not link on its own.");
+    },
+    {
+      conflicts: [
+        {
+          entityType: "contact",
+          entityId: "contact-1",
+          label: "Contact",
+          operation: "upsert",
+          error: "The record was updated on another device after this desktop last synced it.",
+          createdAt: "2026-12-07T12:00:00.000Z",
+        },
+        {
+          entityType: "company",
+          entityId: "company-1",
+          label: "Company",
+          operation: "delete",
+          error: "The record changed on another device after this desktop deleted it.",
+          createdAt: "2026-12-07T12:00:01.000Z",
+        },
+      ],
+    },
+  );
+  await openDesktopSettings(page);
+
+  await expect(page.getByRole("heading", { name: "Changes that could not sync" })).toBeVisible();
+  await expect(page.getByText("2 local changes were not applied", { exact: false })).toBeVisible();
+  await expect(page.getByText("was edited on this computer")).toBeVisible();
+  await expect(page.getByText("was deleted on this computer")).toBeVisible();
+
+  await page.getByRole("button", { name: "Keep my version" }).first().click();
+  await expect(page.getByText("Your version was saved on this computer and sent to the cloud.")).toBeVisible();
+  expect(bridge.resolves[0]).toMatchObject({ entityType: "contact", entityId: "contact-1", resolution: "keep-local" });
+
+  await page.getByRole("button", { name: "Use cloud version" }).last().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Use the cloud version?");
+  await dialog.getByRole("button", { name: "Use cloud version" }).click();
+  await expect(page.getByText("The cloud version replaced the local copy.")).toBeVisible();
+  expect(bridge.resolves[1]).toMatchObject({ entityType: "company", entityId: "company-1", resolution: "use-cloud" });
+  await expect(page.getByRole("heading", { name: "Changes that could not sync" })).toBeHidden();
 });

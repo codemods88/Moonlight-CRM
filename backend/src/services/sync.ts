@@ -319,6 +319,54 @@ function receiptResult(receipt: { result: string }): SyncPushResult {
   return JSON.parse(receipt.result) as SyncPushResult;
 }
 
+/**
+ * Records a refused operation and returns the server copy so the client can
+ * show both versions. The receipt is committed in the same transaction, so a
+ * retry of the same operation id returns the same conflict instead of being
+ * applied.
+ */
+async function recordConflict(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  clientId: string,
+  operation: SyncPushOperation,
+  entity: SyncEntity,
+  existing: Record<string, unknown>,
+  error: string,
+): Promise<SyncPushResult> {
+  const head = await tx.syncState.findUnique({ where: { workspaceId } });
+  const version = existing.updatedAt;
+  const result: SyncPushResult = {
+    opId: operation.opId,
+    entityType: entity.type,
+    entityId: operation.entityId,
+    status: "conflict",
+    seq: head?.lastSeq ?? 0,
+    serverVersion: version instanceof Date ? version.toISOString() : null,
+    serverRow: serializeRow(existing),
+    error,
+  };
+  await tx.syncReceipt.create({
+    data: {
+      workspaceId,
+      clientId,
+      opId: operation.opId,
+      seq: result.seq,
+      status: "conflict",
+      result: JSON.stringify(result),
+    },
+  });
+  return result;
+}
+
+function versionMismatch(baseVersion: string | null | undefined, version: unknown): boolean {
+  if (!baseVersion) return false;
+  if (!(version instanceof Date)) return true;
+  const parsed = new Date(baseVersion);
+  if (Number.isNaN(parsed.getTime())) return true;
+  return parsed.toISOString() !== version.toISOString();
+}
+
 async function applyOperation(workspaceId: string, clientId: string, operation: SyncPushOperation): Promise<SyncPushResult> {
   const entity = ENTITY_BY_TYPE.get(operation.entityType)!;
   const data =
@@ -358,6 +406,18 @@ async function applyOperation(workspaceId: string, clientId: string, operation: 
           });
           return result;
         }
+        // A delete built on an older version would discard a newer cloud edit.
+        if (versionMismatch(operation.baseVersion, existing.updatedAt)) {
+          return recordConflict(
+            tx,
+            workspaceId,
+            clientId,
+            operation,
+            entity,
+            existing,
+            "The record changed on another device after this desktop deleted it. Review both versions and choose which one to keep.",
+          );
+        }
         if (entity.softDelete) {
           await model.update({
             where: { id: operation.entityId },
@@ -376,55 +436,26 @@ async function applyOperation(workspaceId: string, clientId: string, operation: 
           version instanceof Date &&
           version.toISOString() === new Date(operation.baseVersion).toISOString();
         if (tombstone && !explicitRestore) {
-          const head = await tx.syncState.findUnique({ where: { workspaceId } });
-          const result: SyncPushResult = {
-            opId: operation.opId,
-            entityType: entity.type,
-            entityId: operation.entityId,
-            status: "conflict",
-            seq: head?.lastSeq ?? 0,
-            serverVersion: version instanceof Date ? version.toISOString() : null,
-            serverRow: serializeRow(existing as Record<string, unknown>),
-            error: "The record was deleted on another device. Restore it explicitly to overwrite the tombstone.",
-          };
-          await tx.syncReceipt.create({
-            data: {
-              workspaceId,
-              clientId,
-              opId: operation.opId,
-              seq: result.seq,
-              status: "conflict",
-              result: JSON.stringify(result),
-            },
-          });
-          return result;
+          return recordConflict(
+            tx,
+            workspaceId,
+            clientId,
+            operation,
+            entity,
+            existing as Record<string, unknown>,
+            "The record was deleted on another device. Restore it explicitly to overwrite the tombstone.",
+          );
         }
-        if (
-          operation.baseVersion &&
-          version instanceof Date &&
-          version.toISOString() !== new Date(operation.baseVersion).toISOString()
-        ) {
-          const head = await tx.syncState.findUnique({ where: { workspaceId } });
-          const result: SyncPushResult = {
-            opId: operation.opId,
-            entityType: entity.type,
-            entityId: operation.entityId,
-            status: "conflict",
-            seq: head?.lastSeq ?? 0,
-            serverVersion: version.toISOString(),
-            serverRow: serializeRow(existing as Record<string, unknown>),
-          };
-          await tx.syncReceipt.create({
-            data: {
-              workspaceId,
-              clientId,
-              opId: operation.opId,
-              seq: result.seq,
-              status: "conflict",
-              result: JSON.stringify(result),
-            },
-          });
-          return result;
+        if (versionMismatch(operation.baseVersion, version)) {
+          return recordConflict(
+            tx,
+            workspaceId,
+            clientId,
+            operation,
+            entity,
+            existing as Record<string, unknown>,
+            "The record was updated on another device after this desktop last synced it. Review both versions and choose which one to keep.",
+          );
         }
 
         if (!existing) {

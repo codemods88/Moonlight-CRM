@@ -38,6 +38,8 @@ type StoredLink = {
   userMap: Record<string, string>;
   /** Local users that do not have cloud accounts; their records map to the API-key owner. */
   userAliases: Record<string, string>;
+  /** Base versions have been seeded from a snapshot for this link. */
+  versionsSeeded?: boolean;
 };
 
 type Link = Omit<StoredLink, "tokenCiphertext"> & { token: string };
@@ -118,9 +120,24 @@ export type DesktopSyncStatus = {
   online: boolean;
   lastSyncAt: string | null;
   pending: number;
+  /** Local changes the cloud refused because the record changed elsewhere. */
+  conflicts: number;
   localRecords: number;
   adoptionPending: boolean;
   lastError: string | null;
+};
+
+export type DesktopConflict = {
+  entityType: string;
+  entityId: string;
+  label: string;
+  operation: string;
+  error: string;
+  baseVersion: string | null;
+  serverVersion: string | null;
+  createdAt: string;
+  local: Record<string, unknown> | null;
+  server: Record<string, unknown> | null;
 };
 
 export function desktopMode(): boolean {
@@ -282,6 +299,98 @@ async function pendingCount(link: Link): Promise<number> {
   });
 }
 
+function versionKey(entityType: string, entityId: string): string {
+  return `${entityType}:${entityId}`;
+}
+
+/**
+ * Journal payloads reach the desktop in the database's own encoding: SQLite
+ * serializes DateTime columns as epoch milliseconds while PostgreSQL emits ISO
+ * strings. Every stored base version is normalized to ISO so a comparison with
+ * the cloud's `updatedAt` is exact.
+ */
+function normalizeVersion(value: unknown): string | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+  if (typeof value !== "string" || !value.trim()) return null;
+  const date = new Date(value.trim());
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function payloadVersion(payload: Record<string, unknown> | null | undefined): string | null {
+  return normalizeVersion(payload?.updatedAt);
+}
+
+async function loadBaseVersions(
+  workspaceId: string,
+  entities: { entityType: string; entityId: string }[],
+): Promise<Map<string, string>> {
+  if (!entities.length) return new Map();
+  const rows = await prismaUnscoped.syncBaseVersion.findMany({
+    where: { workspaceId, OR: entities.map(({ entityType, entityId }) => ({ entityType, entityId })) },
+    select: { entityType: true, entityId: true, version: true },
+  });
+  return new Map(rows.map((row) => [versionKey(row.entityType, row.entityId), row.version]));
+}
+
+async function saveBaseVersion(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  entityType: string,
+  entityId: string,
+  version: string | null,
+): Promise<void> {
+  const where = { workspaceId_entityType_entityId: { workspaceId, entityType, entityId } };
+  if (version) {
+    await tx.syncBaseVersion.upsert({
+      where,
+      create: { workspaceId, entityType, entityId, version },
+      update: { version },
+    });
+    return;
+  }
+  await tx.syncBaseVersion.deleteMany({ where: { workspaceId, entityType, entityId } });
+}
+
+/** A local record edit that the cloud refused, kept until the user decides. */
+async function saveConflict(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  operation: SyncPushOperation,
+  localPayload: string | null,
+  baseVersion: string | null,
+  result: PushResult | undefined,
+): Promise<void> {
+  const where = {
+    workspaceId_entityType_entityId: {
+      workspaceId,
+      entityType: operation.entityType,
+      entityId: operation.entityId,
+    },
+  };
+  const data = {
+    operation: operation.operation,
+    payload: localPayload,
+    baseVersion,
+    serverVersion: normalizeVersion(result?.serverVersion),
+    serverRow: result?.serverRow ? JSON.stringify(result.serverRow) : null,
+    error: result?.error ?? "The cloud did not accept this change.",
+  };
+  await tx.syncConflict.upsert({
+    where,
+    create: {
+      workspaceId,
+      entityType: operation.entityType,
+      entityId: operation.entityId,
+      ...data,
+    },
+    update: data,
+  });
+}
+
 const LOCAL_RECORD_TYPES = [
   "contact",
   "company",
@@ -321,6 +430,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
       online: false,
       lastSyncAt: null,
       pending: 0,
+      conflicts: 0,
       localRecords: await localRecordCount(workspaceId),
       adoptionPending: false,
       lastError: error instanceof Error ? error.message : "The desktop cloud link is unreadable.",
@@ -333,6 +443,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
       online: false,
       lastSyncAt: null,
       pending: await prismaUnscoped.syncChange.count({ where: { workspaceId } }),
+      conflicts: await prismaUnscoped.syncConflict.count({ where: { workspaceId } }),
       localRecords: await localRecordCount(workspaceId),
       adoptionPending: Boolean(await loadPendingAdoption(workspaceId)),
       lastError: null,
@@ -344,6 +455,7 @@ export async function desktopStatus(workspaceId: string): Promise<DesktopSyncSta
     online: link.online,
     lastSyncAt: link.lastSyncAt,
     pending: await pendingCount(link),
+    conflicts: await prismaUnscoped.syncConflict.count({ where: { workspaceId } }),
     localRecords: await localRecordCount(workspaceId),
     adoptionPending: false,
     lastError: link.lastError,
@@ -595,19 +707,30 @@ async function importPage(
   const entity = entityMeta(page.entityType);
   await prismaUnscoped.$transaction(async (tx) => {
     await tx.$executeRawUnsafe("PRAGMA defer_foreign_keys = ON");
+    const versions: { workspaceId: string; entityType: string; entityId: string; version: string }[] = [];
     for (const record of page.records) {
       if (entity.type === "user") {
         await importUser(tx, record.payload, workspaceId, userMap, pendingTeams);
       } else {
         await importRecord(tx, entity, record.payload, workspaceId, userMap);
+        const version = payloadVersion(record.payload);
+        if (version) {
+          versions.push({ workspaceId, entityType: entity.type, entityId: record.entityId, version });
+        }
       }
     }
+    // Snapshot rows are the baseline every later local edit is rebased on.
+    if (versions.length) await tx.syncBaseVersion.createMany({ data: versions });
   });
 }
 
 async function bootstrap(link: Link, preserveLocal = false): Promise<Link> {
   const meta = await cloudJson<SnapshotMeta>(link, `/sync/snapshot?clientId=${encodeURIComponent(link.clientId)}&platform=desktop`);
   if (!preserveLocal) await clearLocalRecords(link.localWorkspaceId);
+  // A fresh snapshot replaces the whole local picture, including the versions
+  // local edits are compared against and any queued conflicts.
+  await prismaUnscoped.syncBaseVersion.deleteMany({ where: { workspaceId: link.localWorkspaceId } });
+  await prismaUnscoped.syncConflict.deleteMany({ where: { workspaceId: link.localWorkspaceId } });
 
   // Always map the cloud API-key owner to the local signed-in administrator.
   // Imported records still show other cloud users by name.
@@ -673,6 +796,7 @@ async function bootstrap(link: Link, preserveLocal = false): Promise<Link> {
     cursorSeq: meta.watermarkSeq,
     lastPushedSeq: head,
     bootstrapped: true,
+    versionsSeeded: true,
     online: true,
     lastError: null,
     lastSyncAt: new Date().toISOString(),
@@ -734,8 +858,31 @@ async function pull(link: Link): Promise<Link> {
     if (page.changes.length) {
       await prismaUnscoped.$transaction(async (tx) => {
         const before = (await tx.syncState.findUnique({ where: { workspaceId: current.localWorkspaceId } }))?.lastSeq ?? 0;
+        // A record with an unsent local edit is resolved by the push, not by
+        // overwriting it with the cloud copy here.
+        const pending = new Set(
+          (
+            await tx.syncChange.findMany({
+              where: { workspaceId: current.localWorkspaceId },
+              select: { entityType: true, entityId: true },
+            })
+          )
+            .filter((row) => SYNC_ENTITIES.find((entity) => entity.type === row.entityType)?.push !== false)
+            .map((row) => versionKey(row.entityType, row.entityId)),
+        );
         for (const change of page.changes) {
+          if (pending.has(versionKey(change.entityType, change.entityId))) continue;
           await applyCloudChange(tx, current.localWorkspaceId, change, current.userMap);
+          const entity = SYNC_ENTITIES.find((candidate) => candidate.type === change.entityType);
+          if (entity && entity.type !== "user") {
+            await saveBaseVersion(
+              tx,
+              current.localWorkspaceId,
+              change.entityType,
+              change.entityId,
+              change.operation === "delete" ? null : payloadVersion(change.payload),
+            );
+          }
         }
         // The apply must not be echoed back through the desktop outbox.
         await tx.syncChange.deleteMany({
@@ -786,53 +933,325 @@ async function push(link: Link): Promise<Link> {
       take: PUSH_BATCH_SIZE,
     });
     if (!rows.length) return current;
-    const operations = rows
-      .map((row) => {
-        const entity = SYNC_ENTITIES.find((candidate) => candidate.type === row.entityType);
-        if (!entity || entity.push === false) return null;
-        let payload: Record<string, unknown> | null = null;
-        if (row.operation !== "delete" && row.payload) {
-          try {
-            payload = JSON.parse(row.payload) as Record<string, unknown>;
-          } catch {
-            payload = null;
-          }
+    const maxSeq = rows[rows.length - 1].seq;
+
+    // Records the cloud never accepts back (users, pipeline stages) are
+    // consumed here; they have no operation to send.
+    const operations: {
+      operation: SyncPushOperation;
+      localPayload: string | null;
+      baseVersion: string | null;
+    }[] = [];
+    for (const row of rows) {
+      const entity = SYNC_ENTITIES.find((candidate) => candidate.type === row.entityType);
+      if (!entity || entity.push === false) continue;
+      let payload: Record<string, unknown> | null = null;
+      if (row.operation !== "delete" && row.payload) {
+        try {
+          payload = JSON.parse(row.payload) as Record<string, unknown>;
+        } catch {
+          payload = null;
         }
-        return {
+      }
+      operations.push({
+        operation: {
           opId: row.id,
           entityType: row.entityType,
           entityId: row.entityId,
           operation: row.operation === "delete" ? "delete" : "upsert",
           payload: pushPayload(entity, payload, current),
-        };
-      })
-      .filter((operation): operation is NonNullable<typeof operation> => operation !== null);
-    const maxSeq = rows[rows.length - 1].seq;
+        },
+        localPayload: row.operation === "delete" ? null : row.payload,
+        baseVersion: null,
+      });
+    }
+
     if (!operations.length) {
-      current = { ...current, lastPushedSeq: maxSeq };
       await prismaUnscoped.syncChange.deleteMany({
         where: { workspaceId: current.localWorkspaceId, seq: { lte: maxSeq } },
       });
+      current = { ...current, lastPushedSeq: maxSeq };
       await saveLink(current);
       continue;
     }
+
+    // Send the version this desktop last saw so the cloud can tell a fresh edit
+    // from one that would overwrite a concurrent change.
+    const versions = await loadBaseVersions(
+      current.localWorkspaceId,
+      operations.map(({ operation }) => operation),
+    );
+    for (const entry of operations) {
+      entry.baseVersion = versions.get(versionKey(entry.operation.entityType, entry.operation.entityId)) ?? null;
+    }
+
     const response = await cloudJson<PushResponse>(current, "/sync/push", {
       method: "POST",
-      body: JSON.stringify({ clientId: current.clientId, platform: "desktop", operations }),
+      body: JSON.stringify({
+        clientId: current.clientId,
+        platform: "desktop",
+        operations: operations.map(({ operation, baseVersion }) =>
+          baseVersion ? { ...operation, baseVersion } : operation,
+        ),
+      }),
     });
-    const failures = response.results.filter((result) => result.status !== "applied");
+    const resultById = new Map(response.results.map((result) => [result.opId, result]));
+
+    let failures = 0;
+    await prismaUnscoped.$transaction(async (tx) => {
+      for (const { operation, localPayload, baseVersion } of operations) {
+        const result = resultById.get(operation.opId);
+        if (result?.status === "applied") {
+          await saveBaseVersion(
+            tx,
+            current.localWorkspaceId,
+            operation.entityType,
+            operation.entityId,
+            normalizeVersion(result.serverVersion),
+          );
+          continue;
+        }
+        // Never drop a change the cloud refused. Keep the local payload next to
+        // the server copy so the user can choose which version wins.
+        failures += 1;
+        await saveConflict(tx, current.localWorkspaceId, operation, localPayload, baseVersion, result);
+      }
+      await tx.syncChange.deleteMany({
+        where: { workspaceId: current.localWorkspaceId, seq: { lte: maxSeq } },
+      });
+    });
+
     current = {
       ...current,
       lastPushedSeq: maxSeq,
-      lastError: failures.length
-        ? failures[0].error ?? `${failures.length} local change(s) could not be pushed.`
+      lastError: failures
+        ? `${failures} local change${failures === 1 ? "" : "s"} could not be applied because the cloud copy changed. Your version was kept on this computer.`
         : null,
     };
-    await prismaUnscoped.syncChange.deleteMany({
-      where: { workspaceId: current.localWorkspaceId, seq: { lte: maxSeq } },
-    });
     await saveLink(current);
   }
+}
+
+/**
+ * A link created before conflict detection existed has no base versions. Seed
+ * them from the cloud snapshot once, so the next local edit is compared against
+ * the version the desktop actually last saw.
+ */
+async function seedBaseVersions(link: Link): Promise<Link> {
+  const pending = new Set(
+    (
+      await prismaUnscoped.syncChange.findMany({
+        where: { workspaceId: link.localWorkspaceId },
+        select: { entityType: true, entityId: true },
+      })
+    )
+      .filter((row) => SYNC_ENTITIES.find((entity) => entity.type === row.entityType)?.push !== false)
+      .map((row) => versionKey(row.entityType, row.entityId)),
+  );
+  // A previous attempt may have been interrupted, so never insert a pair twice.
+  const seeded = new Set(
+    (
+      await prismaUnscoped.syncBaseVersion.findMany({
+        where: { workspaceId: link.localWorkspaceId },
+        select: { entityType: true, entityId: true },
+      })
+    ).map((row) => versionKey(row.entityType, row.entityId)),
+  );
+  const meta = await cloudJson<SnapshotMeta>(
+    link,
+    `/sync/snapshot?clientId=${encodeURIComponent(link.clientId)}&platform=desktop`,
+  );
+  for (const { type } of meta.entities) {
+    const entity = SYNC_ENTITIES.find((candidate) => candidate.type === type);
+    if (!entity || entity.type === "user") continue;
+    let after: string | null = null;
+    for (;;) {
+      const suffix: string = after ? `&after=${encodeURIComponent(after)}` : "";
+      const page: SnapshotPage = await cloudJson<SnapshotPage>(
+        link,
+        `/sync/snapshot?entity=${encodeURIComponent(type)}&limit=${SNAPSHOT_PAGE_SIZE}${suffix}`,
+      );
+      const data = page.records
+        .filter(
+          (record) =>
+            !pending.has(versionKey(type, record.entityId)) && !seeded.has(versionKey(type, record.entityId)),
+        )
+        .map((record) => ({
+          workspaceId: link.localWorkspaceId,
+          entityType: type,
+          entityId: record.entityId,
+          version: payloadVersion(record.payload),
+        }))
+        .filter((record): record is { workspaceId: string; entityType: string; entityId: string; version: string } =>
+          record.version !== null,
+        );
+      for (let index = 0; index < data.length; index += 500) {
+        await prismaUnscoped.syncBaseVersion.createMany({ data: data.slice(index, index + 500) });
+      }
+      for (const record of data) seeded.add(versionKey(record.entityType, record.entityId));
+      if (!page.hasMore || !page.nextAfter) break;
+      after = page.nextAfter;
+    }
+  }
+  const next = { ...link, versionsSeeded: true };
+  await saveLink(next);
+  return next;
+}
+
+function parseStoredJson(value: string | null): Record<string, unknown> | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Local ids are already local here, so only the scalar shape is normalized. */
+function recordData(
+  entity: SyncEntity,
+  payload: Record<string, unknown>,
+  workspaceId: string,
+): Record<string, unknown> {
+  const fields = MODEL_FIELDS.get(entity.model);
+  const data: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (key === "id" || key === "workspaceId" || key === "baseVersion") continue;
+    const field = fields?.get(key);
+    if (!field) continue;
+    data[key] = coerceValue(field.type, value);
+  }
+  if (entity.type !== "pipelineStage") data.workspaceId = workspaceId;
+  return data;
+}
+
+async function applyLocalEdit(
+  tx: Prisma.TransactionClient,
+  workspaceId: string,
+  entity: SyncEntity,
+  entityId: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const model = (tx as unknown as Record<string, any>)[entity.delegate];
+  const data = recordData(entity, payload, workspaceId);
+  const existing = await model.findUnique({ where: { id: entityId } });
+  if (!existing) {
+    await model.create({ data: { ...data, id: entityId } });
+    return;
+  }
+  const update = { ...data };
+  delete update.workspaceId;
+  delete update.createdAt;
+  delete update.updatedAt;
+  await model.update({ where: { id: entityId }, data: update });
+}
+
+async function applyLocalDeletion(
+  tx: Prisma.TransactionClient,
+  entity: SyncEntity,
+  entityId: string,
+): Promise<void> {
+  const model = (tx as unknown as Record<string, any>)[entity.delegate];
+  if (entity.softDelete) {
+    await model.updateMany({ where: { id: entityId }, data: { deletedAt: new Date(), updatedAt: new Date() } });
+  } else {
+    await model.deleteMany({ where: { id: entityId } });
+  }
+}
+
+export type DesktopConflictResolution = "keep-local" | "use-cloud";
+
+/** The local edits the cloud refused, with both versions for review. */
+export async function listDesktopConflicts(workspaceId: string): Promise<DesktopConflict[]> {
+  const rows = await prismaUnscoped.syncConflict.findMany({
+    where: { workspaceId },
+    orderBy: { createdAt: "asc" },
+  });
+  return rows.map((row) => {
+    const entity = SYNC_ENTITIES.find((candidate) => candidate.type === row.entityType);
+    return {
+      entityType: row.entityType,
+      entityId: row.entityId,
+      label: entity?.label ?? row.entityType,
+      operation: row.operation,
+      error: row.error,
+      baseVersion: row.baseVersion,
+      serverVersion: row.serverVersion,
+      createdAt: row.createdAt.toISOString(),
+      local: parseStoredJson(row.payload),
+      server: parseStoredJson(row.serverRow),
+    };
+  });
+}
+
+/**
+ * Settles one refused change. `keep-local` restores the desktop's version and
+ * re-pushes it against the current cloud version; `use-cloud` restores the cloud
+ * row on this computer. Either way the queued change is removed only now.
+ */
+export async function resolveDesktopConflict(input: {
+  workspaceId: string;
+  entityType: string;
+  entityId: string;
+  resolution: DesktopConflictResolution;
+}): Promise<DesktopSyncStatus> {
+  if (!desktopMode()) throw new HttpError(404, "Desktop sync is only available in the desktop application.");
+  if (input.resolution !== "keep-local" && input.resolution !== "use-cloud") {
+    throw new HttpError(400, "Choose whether to keep the local version or use the cloud version.");
+  }
+  const link = await loadLink(input.workspaceId);
+  if (!link) throw new HttpError(404, "This desktop is not linked to a cloud workspace.");
+  const where = {
+    workspaceId_entityType_entityId: {
+      workspaceId: input.workspaceId,
+      entityType: input.entityType,
+      entityId: input.entityId,
+    },
+  };
+  const conflict = await prismaUnscoped.syncConflict.findUnique({ where });
+  if (!conflict) return desktopStatus(input.workspaceId);
+  const entity = entityMeta(conflict.entityType);
+  if (entity.type === "user") throw new HttpError(400, "User records are never pushed from a desktop.");
+  const local = parseStoredJson(conflict.payload);
+  const server = parseStoredJson(conflict.serverRow);
+  const version = normalizeVersion(conflict.serverVersion);
+
+  await prismaUnscoped.$transaction(async (tx) => {
+    const before = (await tx.syncState.findUnique({ where: { workspaceId: input.workspaceId } }))?.lastSeq ?? 0;
+    if (input.resolution === "keep-local") {
+      if (conflict.operation === "delete") {
+        await applyLocalDeletion(tx, entity, conflict.entityId);
+      } else if (local) {
+        await applyLocalEdit(tx, input.workspaceId, entity, conflict.entityId, local);
+      }
+      // Rebase on the cloud version the change was refused against, so a third
+      // edit made since then still raises a new conflict instead of winning.
+      await saveBaseVersion(tx, input.workspaceId, conflict.entityType, conflict.entityId, version);
+    } else {
+      if (server) {
+        await applyCloudChange(
+          tx,
+          input.workspaceId,
+          {
+            seq: 0,
+            entityType: conflict.entityType,
+            entityId: conflict.entityId,
+            operation: "upsert",
+            payload: server,
+          },
+          link.userMap,
+        );
+      }
+      await saveBaseVersion(tx, input.workspaceId, conflict.entityType, conflict.entityId, version);
+      // Restoring the cloud row is not a local edit; do not echo it back.
+      await tx.syncChange.deleteMany({ where: { workspaceId: input.workspaceId, seq: { gt: before } } });
+    }
+    await tx.syncConflict.delete({ where });
+  });
+
+  await syncDesktopNow(input.workspaceId).catch(() => undefined);
+  return desktopStatus(input.workspaceId);
 }
 
 async function syncOnceInternal(workspaceId: string): Promise<Link> {
@@ -841,6 +1260,8 @@ async function syncOnceInternal(workspaceId: string): Promise<Link> {
   if (!link.bootstrapped) {
     link = await bootstrap(link);
     await saveLink(link);
+  } else if (!link.versionsSeeded) {
+    link = await seedBaseVersions(link);
   }
   link = await push(link);
   link = await pull(link);

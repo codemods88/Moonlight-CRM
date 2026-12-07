@@ -29,6 +29,7 @@ type PushResult = {
     status: "applied" | "conflict" | "rejected";
     seq: number | null;
     serverVersion?: string | null;
+    serverRow?: Record<string, unknown> | null;
     error?: string;
   }[];
   newCursor: number;
@@ -263,6 +264,64 @@ describe("sync journal", () => {
     expect(second.results[0].status).toBe("conflict");
     const row = await prismaUnscoped.contact.findUnique({ where: { id } });
     expect(row?.title).toBe("Server edit");
+  });
+
+  it("refuses a delete based on a stale version and accepts the current one", async () => {
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const id = `sync-delete-conflict-${stamp}`;
+    const created = await apiJson<PushResult>(dana, "/api/sync/push", {
+      method: "POST",
+      json: {
+        clientId: "test-desktop",
+        operations: [
+          {
+            opId: `delete-create-${stamp}`,
+            entityType: "contact",
+            entityId: id,
+            operation: "upsert",
+            payload: contactPayload(id, `delete.conflict.${stamp}@example.com`),
+          },
+        ],
+      },
+    });
+    const staleVersion = created.results[0].serverVersion!;
+    await apiJson(dana, `/api/contacts/${id}`, { method: "PATCH", json: { title: "Edited in the cloud" } });
+
+    const stale = await apiJson<PushResult>(dana, "/api/sync/push", {
+      method: "POST",
+      json: {
+        clientId: "test-desktop",
+        operations: [
+          {
+            opId: `stale-delete-${stamp}`,
+            entityType: "contact",
+            entityId: id,
+            operation: "delete",
+            baseVersion: staleVersion,
+          },
+        ],
+      },
+    });
+    expect(stale.results[0].status).toBe("conflict");
+    expect(stale.results[0].serverRow?.title).toBe("Edited in the cloud");
+
+    const current = await apiJson<PushResult>(dana, "/api/sync/push", {
+      method: "POST",
+      json: {
+        clientId: "test-desktop",
+        operations: [
+          {
+            opId: `current-delete-${stamp}`,
+            entityType: "contact",
+            entityId: id,
+            operation: "delete",
+            baseVersion: stale.results[0].serverVersion,
+          },
+        ],
+      },
+    });
+    expect(current.results[0].status).toBe("applied");
+    expect((await prismaUnscoped.contact.findUnique({ where: { id } }))?.deletedAt).toBeTruthy();
   });
 
   it("accepts read-only API keys for pull but not push", async () => {

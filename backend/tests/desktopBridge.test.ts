@@ -5,6 +5,8 @@ import {
   clearDesktopLink,
   desktopStatus,
   linkDesktop,
+  listDesktopConflicts,
+  resolveDesktopConflict,
   syncDesktopNow,
 } from "../src/services/desktopBridge";
 
@@ -18,6 +20,7 @@ const pushBodies: { operations: Record<string, unknown>[] }[] = [];
 let localWorkspaceId = "";
 let localUserId = "";
 let cloudChanges: Record<string, unknown>[] = [];
+let conflictServerVersion: string | null = null;
 
 const cloudData: Record<string, SnapshotRecord[]> = {
   user: [
@@ -128,6 +131,35 @@ const cloudData: Record<string, SnapshotRecord[]> = {
   ],
 };
 
+// The mock cloud tracks versions like the real sync API so a stale push is a
+// conflict, and can advance a row without telling the desktop about it.
+const versions = new Map<string, string>();
+const serverRows = new Map<string, Record<string, unknown>>();
+let cloudClock = Date.parse("2026-01-01T00:00:03.000Z");
+
+function stateKey(entityType: string, entityId: string): string {
+  return `${entityType}:${entityId}`;
+}
+
+for (const [type, records] of Object.entries(cloudData)) {
+  for (const record of records) {
+    serverRows.set(stateKey(type, record.entityId), record.payload);
+    if (typeof record.payload.updatedAt === "string") {
+      versions.set(stateKey(type, record.entityId), record.payload.updatedAt);
+    }
+  }
+}
+
+/** Simulates another device editing the cloud copy without a pull arriving. */
+function advanceCloud(entityType: string, entityId: string, patch: Record<string, unknown>) {
+  cloudClock += 1000;
+  const updatedAt = new Date(cloudClock).toISOString();
+  const next = { ...(serverRows.get(stateKey(entityType, entityId)) ?? {}), ...patch, updatedAt };
+  serverRows.set(stateKey(entityType, entityId), next);
+  versions.set(stateKey(entityType, entityId), updatedAt);
+  return next;
+}
+
 const cloud = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -154,39 +186,74 @@ const cloud = Bun.serve({
     }
     if (url.pathname === "/api/sync/snapshot") {
       const type = url.searchParams.get("entity") ?? "";
+      const records = [...serverRows.entries()]
+        .filter(([key]) => key.startsWith(`${type}:`))
+        .map(([key, payload]) => ({ entityId: key.slice(type.length + 1), payload }));
       return Response.json({
         watermarkSeq: 12,
         serverSeq: 12,
         entityType: type,
-        records: cloudData[type] ?? [],
+        records,
         nextAfter: null,
         hasMore: false,
       });
     }
     if (url.pathname === "/api/sync/changes") {
+      const since = Number(url.searchParams.get("since") ?? "0");
+      const changes = cloudChanges.filter((change) => Number(change.seq) > since);
+      const last = changes.length ? Number(changes[changes.length - 1].seq) : since;
       return Response.json({
-        changes: cloudChanges,
-        nextCursor: 12 + cloudChanges.length,
+        changes,
+        nextCursor: last,
         hasMore: false,
-        serverSeq: 12 + cloudChanges.length,
+        serverSeq: Math.max(12, last),
         retentionFloorSeq: 0,
       });
     }
     if (url.pathname === "/api/sync/push" && request.method === "POST") {
       const body = (await request.json()) as { operations?: Record<string, unknown>[] };
       pushBodies.push({ operations: body.operations ?? [] });
-      return Response.json({
-        results: (body.operations ?? []).map((operation) => ({
+      const results = (body.operations ?? []).map((operation) => {
+        const entityType = String(operation.entityType);
+        const entityId = String(operation.entityId);
+        const key = stateKey(entityType, entityId);
+        const base = typeof operation.baseVersion === "string" ? operation.baseVersion : null;
+        const current = versions.get(key) ?? null;
+        if (base && current && base !== current) {
+          return {
+            opId: String(operation.opId),
+            entityType,
+            entityId,
+            status: "conflict",
+            seq: 14,
+            serverVersion: current,
+            serverRow: serverRows.get(key) ?? null,
+            error: "The record was updated on another device after this desktop last synced it.",
+          };
+        }
+        if (operation.operation === "delete") {
+          versions.delete(key);
+          serverRows.delete(key);
+          return { opId: String(operation.opId), entityType, entityId, status: "applied", seq: 14, serverVersion: null, serverRow: null };
+        }
+        cloudClock += 1000;
+        const saved = {
+          ...((operation.payload as Record<string, unknown> | undefined) ?? {}),
+          updatedAt: new Date(cloudClock).toISOString(),
+        };
+        versions.set(key, String(saved.updatedAt));
+        serverRows.set(key, saved);
+        return {
           opId: String(operation.opId),
-          entityType: String(operation.entityType),
-          entityId: String(operation.entityId),
+          entityType,
+          entityId,
           status: "applied",
-          seq: 13,
-          serverVersion: "2026-01-01T00:00:01.000Z",
-          serverRow: null,
-        })),
-        newCursor: 13,
+          seq: 14,
+          serverVersion: String(saved.updatedAt),
+          serverRow: saved,
+        };
       });
+      return Response.json({ results, newCursor: 14 });
     }
     return Response.json({ error: "Not found" }, { status: 404 });
   },
@@ -267,32 +334,120 @@ describe("desktop cloud bridge", () => {
   });
 
   it("applies a cloud change without adding it back to the local outbox", async () => {
+    const changed = advanceCloud("contact", "cloud-contact", { lastName: "Changed" });
     cloudChanges = [
       {
         seq: 13,
         entityType: "contact",
         entityId: "cloud-contact",
         operation: "upsert",
-        payload: {
-          id: "cloud-contact",
-          workspaceId: cloudWorkspaceId,
-          firstName: "Cloud",
-          lastName: "Changed",
-          email: `cloud.contact.${Date.now()}@example.com`,
-          city: "London",
-          lifecycleStage: "Lead",
-          leadStatus: "New",
-          ownerId: cloudUserId,
-          companyId: "cloud-company",
-          createdAt: "2026-01-01T00:00:00.000Z",
-          updatedAt: "2026-01-01T00:00:02.000Z",
-        },
+        payload: changed,
       },
     ];
     await syncDesktopNow(localWorkspaceId);
     const contact = await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } });
     expect(contact?.lastName).toBe("Changed");
     expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+  });
+
+  it("sends the applied cloud version as the base for the next local edit", async () => {
+    pushBodies.length = 0;
+    await prismaUnscoped.contact.update({ where: { id: "cloud-contact" }, data: { city: "Bristol" } });
+    const knownVersion = versions.get("contact:cloud-contact");
+    await syncDesktopNow(localWorkspaceId);
+    const pushed = pushBodies.flatMap((body) => body.operations).filter((operation) => operation.entityId === "cloud-contact");
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].baseVersion).toBe(knownVersion);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+  });
+
+  it("keeps a local edit the cloud changed at the same time instead of overwriting it", async () => {
+    pushBodies.length = 0;
+    await prismaUnscoped.contact.update({ where: { id: "cloud-contact" }, data: { city: "Offline edit" } });
+    // Another device edits the same contact before this desktop pushes.
+    advanceCloud("contact", "cloud-contact", { city: "Cloud edit" });
+
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toMatchObject({ entityType: "contact", entityId: "cloud-contact", operation: "upsert" });
+    expect(conflicts[0].local?.city).toBe("Offline edit");
+    expect(conflicts[0].server?.city).toBe("Cloud edit");
+    conflictServerVersion = conflicts[0].serverVersion;
+
+    // The refused change is queued for review, not silently deleted.
+    const status = await desktopStatus(localWorkspaceId);
+    expect(status.conflicts).toBe(1);
+    expect(status.pending).toBe(0);
+    expect(status.lastError).toContain("kept on this computer");
+
+    // The local row still holds the desktop's edit; the cloud keeps its own.
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } }))?.city).toBe("Offline edit");
+    expect(serverRows.get("contact:cloud-contact")?.city).toBe("Cloud edit");
+  });
+
+  it("re-pushes a kept local version against the current cloud version", async () => {
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId: "cloud-contact",
+      resolution: "keep-local",
+    });
+
+    expect(status.conflicts).toBe(0);
+    const pushed = pushBodies.flatMap((body) => body.operations).filter((operation) => operation.entityId === "cloud-contact");
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].baseVersion).toBe(conflictServerVersion);
+    expect(serverRows.get("contact:cloud-contact")?.city).toBe("Offline edit");
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } }))?.city).toBe("Offline edit");
+  });
+
+  it("replaces the local copy when the cloud version is chosen", async () => {
+    await prismaUnscoped.contact.update({ where: { id: "cloud-contact" }, data: { city: "Second local edit" } });
+    advanceCloud("contact", "cloud-contact", { city: "Second cloud edit" });
+    await syncDesktopNow(localWorkspaceId);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(1);
+
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId: "cloud-contact",
+      resolution: "use-cloud",
+    });
+
+    expect(status.conflicts).toBe(0);
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } }))?.city).toBe("Second cloud edit");
+    // Adopting the cloud row must not be echoed back as a local edit.
+    expect(pushBodies.flatMap((body) => body.operations).filter((operation) => operation.entityId === "cloud-contact")).toHaveLength(0);
+  });
+
+  it("seeds base versions for a link created before conflict detection", async () => {
+    const stored = await prismaUnscoped.appSetting.findUnique({
+      where: { workspaceId_key: { workspaceId: localWorkspaceId, key: "desktop.cloudLink" } },
+    });
+    const link = JSON.parse(stored!.value) as Record<string, unknown>;
+    delete link.versionsSeeded;
+    await prismaUnscoped.appSetting.update({
+      where: { workspaceId_key: { workspaceId: localWorkspaceId, key: "desktop.cloudLink" } },
+      data: { value: JSON.stringify(link) },
+    });
+    await prismaUnscoped.syncBaseVersion.deleteMany({ where: { workspaceId: localWorkspaceId } });
+
+    await syncDesktopNow(localWorkspaceId);
+
+    const seeded = await prismaUnscoped.syncBaseVersion.findUnique({
+      where: {
+        workspaceId_entityType_entityId: {
+          workspaceId: localWorkspaceId,
+          entityType: "contact",
+          entityId: "cloud-contact",
+        },
+      },
+    });
+    expect(seeded?.version).toBe(versions.get("contact:cloud-contact")!);
   });
 
   it("reports offline status when the cloud is unreachable", async () => {
