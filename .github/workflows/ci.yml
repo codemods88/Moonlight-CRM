@@ -60,6 +60,24 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      # The runner's default client is newer than the service image (18 vs 16),
+      # and pg_dump 18 writes SET transaction_timeout = 0, which a 16 server
+      # rejects, so the backup round-trip test fails. Pin the dump tools to the
+      # server's major version and keep the distro libpq they link against.
+      - name: Install PostgreSQL 16 client tools
+        run: |
+          set -euo pipefail
+          curl -fsSL https://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz \
+            | gunzip > /tmp/noble-packages
+          path=$(awk -v pkg=postgresql-client-16 'BEGIN{RS="";FS="\n"} {name="";file=""; for (i=1;i<=NF;i++) {if ($i ~ /^Package: /) name=substr($i,10); if ($i ~ /^Filename: /) file=substr($i,11)} if (name == pkg) {print file; exit}}' /tmp/noble-packages)
+          test -n "$path"
+          curl -fsSL -o /tmp/postgresql-client-16.deb "https://archive.ubuntu.com/ubuntu/$path"
+          sudo mkdir -p /opt/postgresql-16
+          sudo dpkg-deb -x /tmp/postgresql-client-16.deb /opt/postgresql-16
+          sudo ln -sf /opt/postgresql-16/usr/lib/postgresql/16/bin/pg_dump /usr/local/bin/pg_dump
+          sudo ln -sf /opt/postgresql-16/usr/lib/postgresql/16/bin/pg_restore /usr/local/bin/pg_restore
+          pg_dump --version
+          pg_restore --version
       - run: bun run db:validate
       - run: bun run db:generate:postgres
       - run: bun run db:deploy:postgres
