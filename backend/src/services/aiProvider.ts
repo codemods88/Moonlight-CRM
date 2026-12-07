@@ -17,7 +17,10 @@ export type AiChatResult = {
 };
 
 export class AiProviderError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
     super(message);
     this.name = "AiProviderError";
   }
@@ -79,7 +82,11 @@ export async function runAiChat(request: AiChatRequest): Promise<AiChatResult> {
 
   if (!response.ok) {
     // Provider bodies can echo request details; keep them out of user responses.
-    throw new AiProviderError(`The AI provider rejected the request (${response.status}).`);
+    const message =
+      response.status === 401
+        ? "The AI provider rejected the API key (401). Check AI_API_KEY and AI_BASE_URL."
+        : `The AI provider rejected the request (${response.status}).`;
+    throw new AiProviderError(message, response.status);
   }
 
   let body: {

@@ -164,3 +164,43 @@ test("shows which key is in use and lets a Super Admin replace the stored key", 
   expect(saved).toHaveLength(1);
   expect(saved[0]).toMatchObject({ value: "sk-replacement" });
 });
+
+test("a Super Admin can remove the workspace key and fall back to the server key", async ({ page }) => {
+  await login(page);
+
+  let keySource: "workspace" | "environment" | null = "workspace";
+  await page.route("**/api/ai/status", (route) =>
+    route.fulfill({
+      json: {
+        plan: { id: "scale", name: "Scale" },
+        provider: { configured: true, model: "test-model", keySource },
+        budget: { used: 0, limit: 2_000_000, remaining: 2_000_000 },
+        pendingProposals: 0,
+      },
+    }),
+  );
+  await page.route(/\/api\/ai\/proposals\?status=pending$/, (route) =>
+    route.fulfill({ json: { proposals: [] } }),
+  );
+  const deleted: string[] = [];
+  await page.route("**/api/settings/secrets/*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    deleted.push(new URL(route.request().url()).pathname.split("/").pop() ?? "");
+    keySource = "environment";
+    await route.fulfill({ json: { ok: true } });
+  });
+
+  await page.goto("/copilot");
+  await expect(page.getByText("Workspace key")).toBeVisible();
+
+  await page.getByRole("button", { name: "Replace key" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove workspace key" }).click();
+
+  const confirm = page.getByRole("dialog", { name: "Remove the workspace key?" });
+  await expect(confirm).toContainText("fall back to the server's OPENAI_API_KEY");
+  await confirm.getByRole("button", { name: "Remove key" }).click();
+
+  await expect(page.getByText("Workspace key removed.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Server key")).toBeVisible();
+  expect(deleted).toEqual(["AI_API_KEY", "OPENAI_API_KEY"]);
+});

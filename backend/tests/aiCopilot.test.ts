@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
 import { clearWorkspacePlan, setWorkspacePlan } from "../src/services/entitlements";
 import { getUsageSummary, reserveUsage, usagePeriod } from "../src/services/usage";
 import {
   AiProviderError,
+  runAiChat,
   setAiProviderForTests,
   type AiChat,
   type AiChatRequest,
@@ -366,6 +367,62 @@ describe("AI Copilot confirmation gates", () => {
     });
     expect(response.status).toBe(502);
     expect(await aiTokensUsed()).toBe(before);
+  });
+
+  it("logs the provider status, model and host when a call fails", async () => {
+    provider = async () => {
+      throw new AiProviderError(
+        "The AI provider rejected the API key (401). Check AI_API_KEY and AI_BASE_URL.",
+        401,
+      );
+    };
+    const warn = spyOn(console, "warn");
+    try {
+      const response = await request(admin, "/api/ai/summarize", {
+        method: "POST",
+        json: { entityType: "contact", entityId: contactId },
+      });
+      expect(response.status).toBe(502);
+      expect(((await response.json()) as { error: string }).error).toContain("AI_API_KEY");
+      const line = warn.mock.calls
+        .map((call) => String(call[0]))
+        .find((entry) => entry.includes('"message":"ai.provider_failed"'));
+      expect(line).toBeTruthy();
+      expect(JSON.parse(line!)).toMatchObject({
+        message: "ai.provider_failed",
+        status: 401,
+        model: "test-model",
+        host: "ai.example.test",
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("names the key and base URL when the provider returns 401", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: { message: "invalid api key" } }), {
+        status: 401,
+      })) as unknown as typeof fetch;
+    try {
+      const error = (await runAiChat({
+        apiKey: "bad-key",
+        baseUrl: "https://ai.example.test/v1",
+        model: "test-model",
+        system: "system",
+        user: "user",
+        maxOutputTokens: 16,
+        timeoutMs: 5_000,
+      }).catch((caught) => caught)) as AiProviderError;
+      expect(error).toBeInstanceOf(AiProviderError);
+      expect(error.status).toBe(401);
+      expect(error.message).toBe(
+        "The AI provider rejected the API key (401). Check AI_API_KEY and AI_BASE_URL.",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("refuses a reservation that would exceed the monthly budget", async () => {

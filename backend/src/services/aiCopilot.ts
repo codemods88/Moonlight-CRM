@@ -90,6 +90,14 @@ function positiveInteger(value: string | undefined, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function providerHost(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return "invalid-url";
+  }
+}
+
 export async function resolveAiConfig(workspaceId: string): Promise<AiConfig> {
   const workspaceKey =
     (await readWorkspaceSecret(workspaceId, "AI_API_KEY")) ??
@@ -178,7 +186,17 @@ async function runCompletion(options: {
         error: releaseError instanceof Error ? releaseError.message : String(releaseError),
       });
     });
-    if (error instanceof AiProviderError) throw new HttpError(502, error.message);
+    if (error instanceof AiProviderError) {
+      // Status, model and host are enough to diagnose a rejected key without
+      // recording anything the provider sent back.
+      logger.warn("ai.provider_failed", {
+        workspaceId: options.workspaceId,
+        status: error.status ?? null,
+        model: config.model,
+        host: providerHost(config.baseUrl),
+      });
+      throw new HttpError(502, error.message);
+    }
     throw error;
   }
 

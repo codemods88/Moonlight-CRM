@@ -30,7 +30,7 @@ import {
   TextInput,
   priorityTone,
 } from "../components/ui";
-import { api } from "../lib/api";
+import { ApiError, api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi, useClickOutside, useDebounced, useTitle } from "../lib/hooks";
 import { dueLabel, formatDate, formatNumber } from "../lib/format";
@@ -403,6 +403,8 @@ export default function AiCopilotPage() {
   const [lastTask, setLastTask] = useState<{ id: string; title: string } | null>(null);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [replacingKey, setReplacingKey] = useState(false);
+  const [removeKeyOpen, setRemoveKeyOpen] = useState(false);
+  const [removingKey, setRemovingKey] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [savingKey, setSavingKey] = useState(false);
 
@@ -544,6 +546,27 @@ export default function AiCopilotPage() {
       toast.error(err instanceof Error ? err.message : "Could not save the provider key.");
     } finally {
       setSavingKey(false);
+    }
+  };
+
+  const removeStoredKey = async () => {
+    setRemovingKey(true);
+    try {
+      // Clear either name the server may read as a workspace AI key so a stale
+      // secret cannot keep shadowing the deployment's OPENAI_API_KEY.
+      for (const name of ["AI_API_KEY", "OPENAI_API_KEY"]) {
+        await api.del(`/settings/secrets/${name}`).catch((err) => {
+          if (!(err instanceof ApiError) || err.status !== 404) throw err;
+        });
+      }
+      setRemoveKeyOpen(false);
+      setConnectionOpen(false);
+      toast.success("Workspace key removed. Copilot uses the server key if one is configured.");
+      status.reload();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not remove the provider key.");
+    } finally {
+      setRemovingKey(false);
     }
   };
 
@@ -977,6 +1000,17 @@ export default function AiCopilotPage() {
         onClose={() => setConnectionOpen(false)}
         footer={
           <>
+            {replacingKey && current.provider.keySource === "workspace" ? (
+              <Button
+                variant="danger"
+                onClick={() => {
+                  setConnectionOpen(false);
+                  setRemoveKeyOpen(true);
+                }}
+              >
+                Remove workspace key
+              </Button>
+            ) : null}
             <Button variant="outline" onClick={() => setConnectionOpen(false)}>
               Cancel
             </Button>
@@ -1017,6 +1051,16 @@ export default function AiCopilotPage() {
           </Field>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={removeKeyOpen}
+        title="Remove the workspace key?"
+        message="Copilot will fall back to the server's OPENAI_API_KEY. If the server has no key, Copilot stops until a key is stored again."
+        confirmLabel="Remove key"
+        loading={removingKey}
+        onCancel={() => setRemoveKeyOpen(false)}
+        onConfirm={() => void removeStoredKey()}
+      />
 
       <ConfirmDialog
         open={Boolean(confirming)}
