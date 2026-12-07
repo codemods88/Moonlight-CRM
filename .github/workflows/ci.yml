@@ -90,7 +90,7 @@ jobs:
       POSTGRES_PASSWORD: docker-ci-postgres-password
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Validate Compose files
         run: |
           set -euo pipefail
