@@ -1628,6 +1628,8 @@ model SyncConflict {
   baseVersion   String?
   serverVersion String?
   serverRow     String?
+  /// The cloud deleted the record after this change was refused.
+  serverDeleted Boolean  @default(false)
   error         String
   createdAt     DateTime @default(now())
   updatedAt     DateTime @default(now()) @updatedAt

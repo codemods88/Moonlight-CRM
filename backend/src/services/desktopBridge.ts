@@ -136,6 +136,8 @@ export type DesktopConflict = {
   error: string;
   baseVersion: string | null;
   serverVersion: string | null;
+  /** The cloud deleted the record after the change was refused. */
+  serverDeleted: boolean;
   createdAt: string;
   local: Record<string, unknown> | null;
   server: Record<string, unknown> | null;
@@ -378,6 +380,7 @@ async function saveConflict(
     baseVersion,
     serverVersion: normalizeVersion(result?.serverVersion),
     serverRow: result?.serverRow ? JSON.stringify(result.serverRow) : null,
+    serverDeleted: false,
     error: result?.error ?? "The cloud did not accept this change.",
   };
   await tx.syncConflict.upsert({
@@ -888,9 +891,11 @@ async function pull(link: Link): Promise<Link> {
         for (const change of page.changes) {
           if (pending.has(versionKey(change.entityType, change.entityId))) {
             // The record is skipped, but the cloud copy it is compared against
-            // may have moved again. Keep the queued conflict current so
-            // resolving with the cloud version restores the newest row.
-            if (conflicted.has(versionKey(change.entityType, change.entityId)) && change.operation !== "delete") {
+            // may have moved again, or been deleted. Keep the queued conflict
+            // current so resolving with the cloud version reflects the newest
+            // cloud state instead of restoring a stale row.
+            if (conflicted.has(versionKey(change.entityType, change.entityId))) {
+              const deleted = change.operation === "delete";
               await tx.syncConflict.update({
                 where: {
                   workspaceId_entityType_entityId: {
@@ -900,8 +905,9 @@ async function pull(link: Link): Promise<Link> {
                   },
                 },
                 data: {
-                  serverVersion: payloadVersion(change.payload),
-                  serverRow: change.payload ? JSON.stringify(change.payload) : null,
+                  serverDeleted: deleted,
+                  serverVersion: deleted ? null : payloadVersion(change.payload),
+                  serverRow: deleted || !change.payload ? null : JSON.stringify(change.payload),
                 },
               });
             }
@@ -1213,6 +1219,7 @@ export async function listDesktopConflicts(workspaceId: string): Promise<Desktop
       error: row.error,
       baseVersion: row.baseVersion,
       serverVersion: row.serverVersion,
+      serverDeleted: row.serverDeleted,
       createdAt: row.createdAt.toISOString(),
       local: parseStoredJson(row.payload),
       server: parseStoredJson(row.serverRow),
@@ -1264,7 +1271,11 @@ export async function resolveDesktopConflict(input: {
       // edit made since then still raises a new conflict instead of winning.
       await saveBaseVersion(tx, input.workspaceId, conflict.entityType, conflict.entityId, version);
     } else {
-      if (server) {
+      if (conflict.serverDeleted) {
+        // The cloud no longer has this record, so adopting the cloud copy means
+        // removing the local one instead of restoring a deleted row.
+        await applyLocalDeletion(tx, entity, conflict.entityId);
+      } else if (server) {
         await applyCloudChange(
           tx,
           input.workspaceId,

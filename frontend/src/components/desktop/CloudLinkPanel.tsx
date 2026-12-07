@@ -23,6 +23,7 @@ type DesktopConflict = {
   label: string;
   operation: string;
   error: string;
+  serverDeleted?: boolean;
   createdAt: string;
 };
 
@@ -213,7 +214,9 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
       toast.success(
         resolution === "keep-local"
           ? "Your version was saved on this computer and sent to the cloud."
-          : "The cloud version replaced the local copy.",
+          : conflict.serverDeleted
+            ? "The local copy was removed because the cloud record was deleted."
+            : "The cloud version replaced the local copy.",
       );
       await refresh(true);
     } catch (error) {
@@ -509,10 +512,17 @@ export function CloudLinkPanel({ canManage }: { canManage: boolean }) {
         open={useCloudTarget !== null}
         title="Use the cloud version?"
         message={
-          <>
-            This discards the local change to this {useCloudTarget?.label.toLowerCase() ?? "record"} and replaces it
-            with the copy from the cloud workspace. The local record is not deleted. This cannot be undone.
-          </>
+          useCloudTarget?.serverDeleted ? (
+            <>
+              This {useCloudTarget?.label.toLowerCase() ?? "record"} no longer exists in the cloud workspace. Choosing
+              the cloud version removes the local copy from this computer. This cannot be undone.
+            </>
+          ) : (
+            <>
+              This discards the local change to this {useCloudTarget?.label.toLowerCase() ?? "record"} and replaces it
+              with the copy from the cloud workspace. The local record is not deleted. This cannot be undone.
+            </>
+          )
         }
         confirmLabel="Use cloud version"
         loading={resolveBusy !== null}

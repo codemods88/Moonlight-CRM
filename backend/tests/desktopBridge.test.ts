@@ -160,6 +160,12 @@ function advanceCloud(entityType: string, entityId: string, patch: Record<string
   return next;
 }
 
+/** Simulates another device deleting the cloud copy. */
+function removeFromCloud(entityType: string, entityId: string) {
+  serverRows.delete(stateKey(entityType, entityId));
+  versions.delete(stateKey(entityType, entityId));
+}
+
 const cloud = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -474,6 +480,63 @@ describe("desktop cloud bridge", () => {
       },
     });
     expect(seeded?.version).toBe(versions.get("contact:cloud-contact")!);
+  });
+
+  it("removes the local copy when the cloud deletes a record with a queued conflict", async () => {
+    await prismaUnscoped.contact.update({ where: { id: "cloud-contact" }, data: { city: "Kept locally" } });
+    const changed = advanceCloud("contact", "cloud-contact", { city: "Cloud before delete" });
+    cloudChanges = [
+      { seq: 17, entityType: "contact", entityId: "cloud-contact", operation: "upsert", payload: changed },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(1);
+
+    // The other device deletes the record before this desktop resolves it.
+    removeFromCloud("contact", "cloud-contact");
+    cloudChanges = [
+      { seq: 18, entityType: "contact", entityId: "cloud-contact", operation: "delete", payload: null },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].serverDeleted).toBe(true);
+    expect(conflicts[0].server).toBeNull();
+    expect(conflicts[0].serverVersion).toBeNull();
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } }))?.city).toBe("Kept locally");
+
+    pushBodies.length = 0;
+    await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId: "cloud-contact",
+      resolution: "use-cloud",
+    });
+
+    // Contact uses soft deletes, so the local copy is removed the same way a
+    // cloud delete is applied: hidden from the app, not physically dropped.
+    const localAfterDelete = await prismaUnscoped.contact.findUnique({ where: { id: "cloud-contact" } });
+    expect(localAfterDelete?.deletedAt).not.toBeNull();
+    expect(
+      await prismaUnscoped.contact.findFirst({
+        where: { id: "cloud-contact", workspaceId: localWorkspaceId, deletedAt: null },
+      }),
+    ).toBeNull();
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(
+      await prismaUnscoped.syncBaseVersion.findUnique({
+        where: {
+          workspaceId_entityType_entityId: {
+            workspaceId: localWorkspaceId,
+            entityType: "contact",
+            entityId: "cloud-contact",
+          },
+        },
+      }),
+    ).toBeNull();
+    // Removing the local copy is adopting the cloud state, not a new local delete.
+    expect(pushBodies.flatMap((body) => body.operations)).toHaveLength(0);
+    expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
   });
 
   it("reports offline status when the cloud is unreachable", async () => {
