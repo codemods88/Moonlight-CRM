@@ -895,7 +895,18 @@ async function pull(link: Link): Promise<Link> {
             // current so resolving with the cloud version reflects the newest
             // cloud state instead of restoring a stale row.
             if (conflicted.has(versionKey(change.entityType, change.entityId))) {
-              const deleted = change.operation === "delete";
+              const entity = SYNC_ENTITIES.find((candidate) => candidate.type === change.entityType);
+              // A cloud delete is either a delete change or, for a soft-deleted
+              // record, an update whose row carries deletedAt. Both leave only a
+              // tombstone on the cloud.
+              const tombstone = Boolean(
+                change.operation !== "delete" &&
+                  entity?.softDelete &&
+                  change.payload &&
+                  change.payload.deletedAt != null,
+              );
+              const deleted = change.operation === "delete" || tombstone;
+              const version = change.payload ? payloadVersion(change.payload) : null;
               await tx.syncConflict.update({
                 where: {
                   workspaceId_entityType_entityId: {
@@ -906,7 +917,9 @@ async function pull(link: Link): Promise<Link> {
                 },
                 data: {
                   serverDeleted: deleted,
-                  serverVersion: deleted ? null : payloadVersion(change.payload),
+                  // A tombstone keeps its version: choosing keep-local must be
+                  // able to restore the record on top of exactly that version.
+                  serverVersion: deleted && !tombstone ? null : version,
                   serverRow: deleted || !change.payload ? null : JSON.stringify(change.payload),
                 },
               });
@@ -1289,7 +1302,15 @@ export async function resolveDesktopConflict(input: {
           link.userMap,
         );
       }
-      await saveBaseVersion(tx, input.workspaceId, conflict.entityType, conflict.entityId, version);
+      // A deleted record has no version to compare against, so the next local
+      // edit is checked against the tombstone instead of a stale row.
+      await saveBaseVersion(
+        tx,
+        input.workspaceId,
+        conflict.entityType,
+        conflict.entityId,
+        conflict.serverDeleted ? null : version,
+      );
       // Restoring the cloud row is not a local edit; do not echo it back.
       await tx.syncChange.deleteMany({ where: { workspaceId: input.workspaceId, seq: { gt: before } } });
     }

@@ -97,8 +97,10 @@ and does not write the older local data over the newer edit.
   the push or the user's choice resolves it. A newer cloud change for a skipped
   record refreshes the queued conflict, so choosing the cloud version restores
   the newest cloud copy rather than a stale one. If the cloud deletes the record
-  while its conflict is queued, choosing the cloud version removes the local
-  copy instead of restoring a row the cloud no longer has.
+  while its conflict is queued - a delete change, or an update whose row has
+  `deletedAt` set - choosing the cloud version removes the local copy instead of
+  restoring a row the cloud no longer has, while keeping the local version
+  restores it on top of the tombstone's version.
 - Append-only records (activities, notes, comments) use client-generated IDs so
   two offline authors cannot overwrite each other.
 - A client whose cursor is older than journal retention receives a `resync`

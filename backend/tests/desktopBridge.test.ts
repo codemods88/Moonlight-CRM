@@ -654,9 +654,10 @@ describe("desktop cloud bridge", () => {
 
     const conflicts = await listDesktopConflicts(localWorkspaceId);
     expect(conflicts).toHaveLength(1);
-    // Not a hard delete: the conflict keeps the tombstone's version so the
-    // local copy can be restored on top of it.
-    expect(conflicts[0].serverDeleted).toBe(false);
+    // The update is treated as a deletion, but the conflict keeps the
+    // tombstone's version so the local copy can be restored on top of it.
+    expect(conflicts[0].serverDeleted).toBe(true);
+    expect(conflicts[0].server).toBeNull();
     expect(conflicts[0].serverVersion).toBe(String(tombstone.updatedAt));
     expect((await prismaUnscoped.contact.findUnique({ where: { id: entityId } }))?.city).toBe("Local edit survives");
 
@@ -686,6 +687,78 @@ describe("desktop cloud bridge", () => {
     expect(local?.city).toBe("Local edit survives");
     expect(local?.deletedAt).toBeNull();
     expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+  });
+
+  it("removes the local copy when the cloud deletion arrives as an update with deletedAt set", async () => {
+    const entityId = "tombstone-use-cloud-contact";
+    await prismaUnscoped.contact.create({
+      data: {
+        id: entityId,
+        workspaceId: localWorkspaceId,
+        firstName: "Tombstone",
+        lastName: "Use Cloud",
+        email: `tombstone.use.cloud.${Date.now()}@example.com`,
+        city: "Original",
+        lifecycleStage: "Lead",
+        leadStatus: "New",
+        ownerId: localUserId,
+      },
+    });
+    await syncDesktopNow(localWorkspaceId);
+    expect(serverRows.get(`contact:${entityId}`)?.city).toBe("Original");
+
+    await prismaUnscoped.contact.update({ where: { id: entityId }, data: { city: "Local edit to drop" } });
+    const cloudEdit = advanceCloud("contact", entityId, { city: "Cloud edit before delete" });
+    cloudChanges = [
+      { seq: 23, entityType: "contact", entityId, operation: "upsert", payload: cloudEdit },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(1);
+
+    const tombstone = advanceCloud("contact", entityId, { deletedAt: "2026-01-02T00:00:00.000Z" });
+    cloudChanges = [
+      { seq: 24, entityType: "contact", entityId, operation: "upsert", payload: tombstone },
+    ];
+    await syncDesktopNow(localWorkspaceId);
+
+    const conflicts = await listDesktopConflicts(localWorkspaceId);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].serverDeleted).toBe(true);
+    expect(conflicts[0].server).toBeNull();
+    expect((await prismaUnscoped.contact.findUnique({ where: { id: entityId } }))?.city).toBe("Local edit to drop");
+
+    pushBodies.length = 0;
+    const status = await resolveDesktopConflict({
+      workspaceId: localWorkspaceId,
+      entityType: "contact",
+      entityId,
+      resolution: "use-cloud",
+    });
+
+    expect(status.conflicts).toBe(0);
+    // Choosing the cloud version removes the local copy instead of restoring a
+    // row the cloud has already deleted.
+    const localAfter = await prismaUnscoped.contact.findUnique({ where: { id: entityId } });
+    expect(localAfter?.deletedAt).not.toBeNull();
+    expect(
+      await prismaUnscoped.contact.findFirst({
+        where: { id: entityId, workspaceId: localWorkspaceId, deletedAt: null },
+      }),
+    ).toBeNull();
+    expect(pushBodies.flatMap((body) => body.operations).filter((operation) => operation.entityId === entityId)).toHaveLength(0);
+    expect(
+      await prismaUnscoped.syncBaseVersion.findUnique({
+        where: {
+          workspaceId_entityType_entityId: {
+            workspaceId: localWorkspaceId,
+            entityType: "contact",
+            entityId,
+          },
+        },
+      }),
+    ).toBeNull();
+    expect(await prismaUnscoped.syncConflict.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
+    expect(await prismaUnscoped.syncChange.count({ where: { workspaceId: localWorkspaceId } })).toBe(0);
   });
 
   it("reports offline status when the cloud is unreachable", async () => {
