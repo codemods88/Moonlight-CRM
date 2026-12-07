@@ -257,7 +257,7 @@ test("a conflicting local change can keep the desktop version or take the cloud 
   await openDesktopSettings(page);
 
   await expect(page.getByRole("heading", { name: "Changes that could not sync" })).toBeVisible();
-  await expect(page.getByText("2 local changes were not applied", { exact: false })).toBeVisible();
+  await expect(page.getByText(/^2 local changes could not be applied/)).toBeVisible();
   await expect(page.getByText("was edited on this computer")).toBeVisible();
   await expect(page.getByText("was deleted on this computer")).toBeVisible();
 
