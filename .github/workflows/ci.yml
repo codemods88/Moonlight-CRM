@@ -64,6 +64,12 @@ jobs:
       - run: bun run db:generate:postgres
       - run: bun run db:deploy:postgres
       - run: bun run test:postgres
+      # Real PostgreSQL journal payloads are what carry offset-less timestamps,
+      # so run the desktop bridge file on this service in a non-UTC zone too.
+      - name: Desktop bridge tests (PostgreSQL, non-UTC time zone)
+        run: bun test --isolate --timeout 240000 backend/tests/desktopBridge.test.ts
+        env:
+          TZ: Europe/Berlin
       - run: bun run db:smoke:postgres
 
   e2e:
