@@ -587,6 +587,7 @@ export default function AiCopilotPage() {
       toast.error(err instanceof Error ? err.message : "Could not test the AI provider.");
     } finally {
       setTestingConnection(false);
+      status.reload();
     }
   };
 
@@ -650,7 +651,10 @@ export default function AiCopilotPage() {
   if (current.provider.lastCheck) {
     const check = current.provider.lastCheck;
     const outcome = check.status === null ? "no HTTP response" : `HTTP ${check.status}`;
-    diagnostics.push(`Last check ${check.ok ? "passed" : "failed"} (${outcome}, ${formatDateTime(check.at)})`);
+    const detail = check.error ? `: ${check.error}` : "";
+    diagnostics.push(
+      `Last check ${check.ok ? "passed" : "failed"} (${outcome} at ${check.host}, ${formatDateTime(check.at)})${detail}`,
+    );
   }
   if (current.provider.lastFailure) {
     const failure = current.provider.lastFailure;

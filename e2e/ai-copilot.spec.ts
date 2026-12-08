@@ -172,7 +172,7 @@ test("shows which key is in use and lets a Super Admin replace the stored key", 
 
   await page.goto("/copilot");
   await expect(page.getByText("Workspace key")).toBeVisible();
-  await expect(page.getByText("ai.example.test")).toBeVisible();
+  await expect(page.getByText("ai.example.test", { exact: true })).toBeVisible();
   await expect(page.getByText("…abcd")).toBeVisible();
   await expect(page.getByText(/Last check failed \(HTTP 401/)).toBeVisible();
 
