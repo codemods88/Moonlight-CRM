@@ -81,6 +81,8 @@ Provider states on the AI Copilot page:
 
 A Super Admin can press **Test connection** on the page to send a tiny request for a `{"ok":true}` JSON reply, parsed the same way task proposals are, and see the provider's HTTP status and host. A provider that answers but cannot return that JSON fails the check. A `400`/`404` failure also consults the provider's `/models` list and says when `AI_MODEL` is not offered there. The check runs outside the workspace token budget, so it is limited to that role; like every `/api/ai/*` route it shares the 30 requests a minute per client limit.
 
+The same key form and **Test connection** action live in **Settings → Workspace plan** and **Settings → AI provider**. That card is not behind the Copilot entitlement, so a key can be stored and verified before the plan that uses it is assigned; its check is limited to 10 requests a minute.
+
 Each check and each failed call is recorded for the page — time, HTTP status, host, model and the safe error text. **Last check** and **Last failure** stay visible after a reload, so an operator can confirm a fix instead of watching a toast disappear. The records never contain the key or the provider's response body.
 
 When the provider rejects a call the API returns `502` and logs `ai.provider_failed` with the workspace, HTTP status, model and host — never the key or the provider's response body. A logged `401` means the resolved key is wrong for the resolved host: fix the key source shown on the page, or `AI_BASE_URL`/`AI_MODEL` when the host or model looks wrong.

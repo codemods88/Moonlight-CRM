@@ -431,6 +431,56 @@ settings.delete("/settings/teams/:id", async (c) => {
   }
 });
 
+/**
+ * Access-review export for administrators: the directory, role, scope and
+ * sign-in posture in one file, so permissions can be reconciled off-platform.
+ */
+settings.get("/settings/users/export", async (c) => {
+  try {
+    const { user: actor, workspaceId } = await requireWorkspace(c);
+    const users = await prisma.user.findMany({
+      include: { team: { select: { name: true } } },
+      orderBy: { name: "asc" },
+    });
+    const csv = toCsv(
+      [
+        { key: "name", label: "Name" },
+        { key: "email", label: "Email" },
+        { key: "role", label: "Role" },
+        { key: "status", label: "Status" },
+        { key: "team", label: "Team" },
+        { key: "jobTitle", label: "Job title" },
+        { key: "dataScope", label: "Record scope" },
+        { key: "permissions", label: "Explicit permissions" },
+        { key: "twoFactor", label: "MFA" },
+        { key: "emailVerified", label: "Email verified" },
+        { key: "lastActiveAt", label: "Last active" },
+        { key: "createdAt", label: "Created at" },
+      ],
+      users.map((row) => ({
+        name: row.name,
+        email: row.email,
+        role: row.role,
+        status: row.disabledAt ? "Suspended" : "Active",
+        team: row.team?.name ?? "",
+        jobTitle: row.jobTitle ?? "",
+        dataScope: row.dataScope,
+        permissions: (parsePermissionList(row.permissions) ?? []).join(" "),
+        twoFactor: row.twoFactorEnabled ? "Yes" : "No",
+        emailVerified: row.emailVerified ? "Yes" : "No",
+        lastActiveAt: row.lastActiveAt ? row.lastActiveAt.toISOString() : "",
+        createdAt: row.createdAt.toISOString(),
+      })),
+    );
+    await audit(actor.id, "users.exported", "workspace", workspaceId, `Exported ${users.length} users`, {
+      count: users.length,
+    });
+    return csvResponse(csv, "moonlight-users.csv");
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
 settings.patch("/settings/users/:id", async (c) => {
   try {
     const { user: actor } = await requireWorkspace(c);

@@ -132,7 +132,11 @@ export function requiredPermission(
   if (normalized.startsWith("/automation")) return "automation.manage";
   if (normalized.startsWith("/calendar")) return null;
   if (normalized.startsWith("/settings/audit")) return "audit.read";
-  if (normalized.startsWith("/settings/plan") || normalized.startsWith("/settings/secrets")) {
+  if (
+    normalized.startsWith("/settings/plan") ||
+    normalized.startsWith("/settings/secrets") ||
+    normalized.startsWith("/settings/ai-provider")
+  ) {
     return "settings.manage";
   }
   if (normalized.startsWith("/settings/users")) return "users.manage";

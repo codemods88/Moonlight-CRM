@@ -119,6 +119,45 @@ describe("AI Copilot entitlement and configuration", () => {
     await setPlan();
   });
 
+  it("keeps the provider settings card usable without the Copilot entitlement", async () => {
+    await clearWorkspacePlan(workspaceId);
+    try {
+      const status = await apiJson<{
+        provider: { configured: boolean; host: string; keySource: string; fingerprint: string | null };
+        budget: { limit: number };
+      }>(admin, "/api/settings/ai-provider");
+      expect(status.provider.configured).toBe(true);
+      expect(status.provider.host).toBe("ai.example.test");
+      expect(status.provider.keySource).toBe("workspace");
+      expect(status.provider.fingerprint).toBe(`…${SECRET.slice(-4)}`);
+      expect(JSON.stringify(status)).not.toContain(SECRET);
+
+      provider = async () => ({
+        status: 200,
+        content: '{"ok":true}',
+        model: "test-model",
+        promptTokens: 1,
+        completionTokens: 1,
+        totalTokens: 2,
+      });
+      const result = await apiJson<ConnectionTest>(admin, "/api/settings/ai-provider/test", { method: "POST" });
+      expect(result).toEqual({
+        ok: true,
+        httpStatus: 200,
+        host: "ai.example.test",
+        model: "test-model",
+        error: null,
+      });
+      const audited = await prismaUnscoped.auditLog.findFirst({
+        where: { workspaceId, action: "ai.provider_tested" },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(audited?.summary).toContain("Tested the AI provider from settings (ok)");
+    } finally {
+      await setPlan();
+    }
+  });
+
   it("reports the configured provider and monthly token budget", async () => {
     const status = await apiJson<{
       plan: { id: string };
@@ -224,6 +263,12 @@ describe("AI Copilot entitlement and configuration", () => {
     const result = await apiJson<ConnectionTest>(admin, "/api/ai/test", { method: "POST" });
     expect(result).toMatchObject({ ok: false, httpStatus: 401, host: "ai.example.test" });
     expect(result.error).toContain("rejected the API key");
+
+    const status = await apiJson<{
+      provider: { lastFailure: { status: number | null; host: string; error: string } | null };
+    }>(admin, "/api/settings/ai-provider");
+    expect(status.provider.lastFailure).toMatchObject({ status: 401, host: "ai.example.test" });
+    expect(status.provider.lastFailure?.error).toContain("rejected the API key");
   });
 
   it("names AI_MODEL when the provider's model list does not offer it", async () => {

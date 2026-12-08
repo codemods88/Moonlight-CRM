@@ -232,6 +232,17 @@ export async function testAiConnection(workspaceId: string): Promise<AiConnectio
     };
   }
   await recordProviderCheck(workspaceId, result);
+  // A failed check is also the latest provider failure, so the diagnostics
+  // panel does not keep showing an older, unrelated failure.
+  if (!result.ok) {
+    await recordProviderFailure({
+      workspaceId,
+      status: result.httpStatus,
+      host: result.host,
+      model: result.model,
+      error: result.error ?? "The provider check failed.",
+    });
+  }
   return result;
 }
 

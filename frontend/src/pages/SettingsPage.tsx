@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Zap,
   Mail,
   MonitorSmartphone,
@@ -50,6 +51,7 @@ import { BackupsSection } from "../components/settings/BackupsSection";
 import { ApiAccessSection } from "../components/settings/ApiAccessSection";
 import { SecuritySection } from "../components/settings/SecuritySection";
 import { WorkspacePlanSection } from "../components/settings/WorkspacePlanSection";
+import { AiProviderSection } from "../components/settings/AiProviderSection";
 import { BillingSection } from "../components/settings/BillingSection";
 import { AutomationSection } from "../components/settings/AutomationSection";
 import { CloudLinkPanel, isDesktopRuntime } from "../components/desktop/CloudLinkPanel";
@@ -127,6 +129,7 @@ const SECTIONS = [
   { key: "workspace", label: "Workspace & access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
   { key: "billing", label: "Billing & subscription", icon: <ReceiptText size={15} strokeWidth={1.75} /> },
   { key: "plan", label: "Workspace plan", icon: <CreditCard size={15} strokeWidth={1.75} /> },
+  { key: "ai", label: "AI provider", icon: <Sparkles size={15} strokeWidth={1.75} /> },
   { key: "security", label: "Security", icon: <ShieldCheck size={15} strokeWidth={1.75} /> },
   { key: "api", label: "API access", icon: <KeyRound size={15} strokeWidth={1.75} /> },
   { key: "automation", label: "Automation & integrations", icon: <Zap size={15} strokeWidth={1.75} /> },
@@ -183,7 +186,8 @@ export default function SettingsPage() {
   const isAdmin = isSuperAdmin || currentUser?.role === "admin";
   const visibleSections = SECTIONS.filter(
     (item) =>
-      ((item.key !== "mailboxes" && item.key !== "plan" && item.key !== "billing") || isSuperAdmin) &&
+      ((item.key !== "mailboxes" && item.key !== "plan" && item.key !== "billing" && item.key !== "ai") ||
+        isSuperAdmin) &&
       (item.key !== "api" || Boolean(data?.canManageApiKeys)) &&
       (item.key !== "backups" || Boolean(data?.canManageBackups)),
   );
@@ -201,6 +205,14 @@ export default function SettingsPage() {
   const [resetLinkOpener, setResetLinkOpener] = useState<HTMLElement | null>(null);
   const [resetLinkLoading, setResetLinkLoading] = useState<string | null>(null);
   const [testEmailBusy, setTestEmailBusy] = useState(false);
+  const [usersExportBusy, setUsersExportBusy] = useState(false);
+  const [auditVerifyBusy, setAuditVerifyBusy] = useState(false);
+  const [auditVerification, setAuditVerification] = useState<{
+    ok: boolean;
+    checked: number;
+    legacy: boolean;
+    reason: string | null;
+  } | null>(null);
 
   useEffect(() => {
     const applyHash = () => {
@@ -300,6 +312,38 @@ export default function SettingsPage() {
       toast.error(err instanceof Error ? err.message : "Could not delete this member.");
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const exportUsers = async () => {
+    setUsersExportBusy(true);
+    try {
+      await api.download("/settings/users/export", "moonlight-users.csv");
+      toast.success("User directory exported.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not export the user directory.");
+    } finally {
+      setUsersExportBusy(false);
+    }
+  };
+
+  const verifyAudit = async () => {
+    setAuditVerifyBusy(true);
+    setAuditVerification(null);
+    try {
+      const result = await api.get<{ ok: boolean; checked: number; legacy: boolean; reason: string | null }>(
+        "/settings/audit/verify",
+      );
+      setAuditVerification(result);
+      if (result.ok) {
+        toast.success(`Audit chain verified across ${result.checked} entries.`);
+      } else {
+        toast.error(result.reason ?? "The audit chain could not be verified.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not verify the audit chain.");
+    } finally {
+      setAuditVerifyBusy(false);
     }
   };
 
@@ -591,7 +635,22 @@ export default function SettingsPage() {
                   <h2 className="section-title">Users &amp; Teams</h2>
                   <p className="small muted">Roles and team membership for your workspace.</p>
                 </div>
-                <Badge tone="neutral">{data.users.length} {data.users.length === 1 ? "user" : "users"}</Badge>
+                <div className="inline" style={{ gap: 8 }}>
+                  <Badge tone="neutral">
+                    {data.users.length} {data.users.length === 1 ? "user" : "users"}
+                  </Badge>
+                  {data.canManage ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Download size={14} />}
+                      loading={usersExportBusy}
+                      onClick={() => void exportUsers()}
+                    >
+                      Export users
+                    </Button>
+                  ) : null}
+                </div>
               </div>
               {data.users.map((user) => (
                 <div className="user-row" key={user.id} style={{ flexWrap: "wrap" }}>
@@ -854,7 +913,13 @@ export default function SettingsPage() {
           {section === "fields" ? <CustomFieldsSection isAdmin={isAdmin} /> : null}
           {section === "outbox" ? <OutboxSection isAdmin={isAdmin} /> : null}
           {section === "billing" && isSuperAdmin ? <BillingSection /> : null}
-          {section === "plan" && isSuperAdmin ? <WorkspacePlanSection /> : null}
+          {section === "plan" && isSuperAdmin ? (
+            <div className="stack gap-16">
+              <WorkspacePlanSection />
+              <AiProviderSection />
+            </div>
+          ) : null}
+          {section === "ai" && isSuperAdmin ? <AiProviderSection /> : null}
           {section === "mailboxes" && isSuperAdmin ? <MailboxesSection /> : null}
           {section === "backups" && data.canManageBackups ? <BackupsSection /> : null}
           {section === "trash" ? <TrashSection isAdmin={isAdmin} /> : null}
@@ -1030,10 +1095,32 @@ export default function SettingsPage() {
                 <div className="settings-card">
                   <div className="row-between" style={{ marginBottom: 8 }}>
                     <h2 className="section-title" style={{ margin: 0 }}>Audit log</h2>
-                    <Button size="sm" variant="outline" icon={<Download size={14} />} onClick={() => void exportAudit()}>
-                      Export CSV
-                    </Button>
+                    <div className="inline" style={{ gap: 8 }}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={<ShieldCheck size={14} />}
+                        loading={auditVerifyBusy}
+                        onClick={() => void verifyAudit()}
+                      >
+                        Verify chain
+                      </Button>
+                      <Button size="sm" variant="outline" icon={<Download size={14} />} onClick={() => void exportAudit()}>
+                        Export CSV
+                      </Button>
+                    </div>
                   </div>
+                  {auditVerification ? (
+                    <div
+                      className={auditVerification.ok ? "success-box" : "danger-box"}
+                      role="status"
+                      style={{ marginBottom: 10 }}
+                    >
+                      {auditVerification.ok
+                        ? `Chain intact across ${auditVerification.checked} entries${auditVerification.legacy ? " (legacy entries before checksums)" : ""}.`
+                        : auditVerification.reason ?? "The audit chain could not be verified."}
+                    </div>
+                  ) : null}
                   <div className="inline" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
                     <TextInput
                       value={auditQuery}

@@ -16,6 +16,7 @@ import {
 } from "../services/workspaceSecrets";
 import { audit } from "../services/recordWrite";
 import { billingConfigured } from "../services/billing";
+import { getAiStatus, testAiConnection } from "../services/aiCopilot";
 
 const commercialSpine = new Hono();
 
@@ -70,11 +71,16 @@ commercialSpine.get("/entitlements", async (c) => {
 commercialSpine.get("/settings/plan", async (c) => {
   try {
     const { user, workspaceId } = await requirePlanViewer(c);
-    const current = await getWorkspaceEntitlements(workspaceId);
+    const [current, usage] = await Promise.all([
+      getWorkspaceEntitlements(workspaceId),
+      getUsageSummary(workspaceId),
+    ]);
+    c.header("Cache-Control", "private, no-store");
     return c.json({
       current,
       plans: PLAN_CATALOG,
       modules: MODULES,
+      usage,
       canManagePlan: canManagePlan(user),
     });
   } catch (error) {
@@ -124,6 +130,41 @@ commercialSpine.delete("/settings/plan", async (c) => {
       { before: before.plan.id, after: current.plan.id },
     );
     return c.json({ current, plans: PLAN_CATALOG, modules: MODULES });
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+/**
+ * Provider status for the Super Admin settings card. Unlike /ai/status this
+ * route is not behind the Copilot entitlement, so a key can be configured and
+ * checked before the plan that uses it is assigned.
+ */
+commercialSpine.get("/settings/ai-provider", async (c) => {
+  try {
+    const { workspaceId } = await requirePlanViewer(c);
+    const status = await getAiStatus(workspaceId);
+    c.header("Cache-Control", "private, no-store");
+    return c.json(status);
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+commercialSpine.post("/settings/ai-provider/test", async (c) => {
+  try {
+    const { user, workspaceId } = await requirePlanViewer(c);
+    const result = await testAiConnection(workspaceId);
+    await audit(
+      user.id,
+      "ai.provider_tested",
+      "workspace",
+      workspaceId,
+      `Tested the AI provider from settings (${result.ok ? "ok" : "failed"})`,
+      { ok: result.ok, status: result.httpStatus, host: result.host, model: result.model },
+    );
+    c.header("Cache-Control", "private, no-store");
+    return c.json(result);
   } catch (error) {
     return handleRouteError(c, error);
   }

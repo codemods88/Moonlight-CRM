@@ -222,6 +222,8 @@ export async function startServer() {
   app.use("/api/workspaces", rateLimit("workspace-create", 10, 60_000));
   app.use("/api/settings/test-email", rateLimit("settings-test-email", 5, 15 * 60_000));
   app.use("/api/ai/*", rateLimit("ai-copilot", 30, 60_000));
+  // The settings check calls the provider outside the token budget.
+  app.use("/api/settings/ai-provider/*", rateLimit("ai-provider-test", 10, 60_000));
   app.use("/api/workspaces/accept", rateLimit("invite-accept", 20, 60_000));
   app.use("/api/workspaces/invite", rateLimit("invite-preview", 60, 60_000));
   app.use("/api/workspaces/invite/*", rateLimit("invite-preview", 60, 60_000));

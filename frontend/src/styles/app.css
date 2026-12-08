@@ -876,6 +876,13 @@ ul, ol { margin: 0; padding-left: 20px; }
 .template-token-bar { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
 .login-page .btn-block { margin-top: 2px; }
 .settings-card { background: #fff; border: 1px solid var(--border); border-radius: 3px; padding: 20px; }
+.usage-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 18px; margin-top: 12px; }
+.usage-item { border: 1px solid var(--border); border-radius: 3px; padding: 10px 12px; }
+.usage-item-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.usage-meter { height: 6px; border-radius: 4px; background: #e7edf3; overflow: hidden; margin-top: 8px; }
+.usage-meter > span { display: block; height: 100%; background: #0f8a83; transition: width 220ms ease; }
+.usage-meter.warning > span { background: #d99a1f; }
+.usage-meter.danger > span { background: #c0393f; }
 .desktop-sync-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
 .desktop-sync-metric { border: 1px solid var(--border); border-radius: 3px; padding: 12px; min-width: 0; }
 .desktop-sync-metric-label { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 5px; }

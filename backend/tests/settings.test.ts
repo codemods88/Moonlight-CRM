@@ -120,6 +120,18 @@ describe("settings administration", () => {
     expect(csv).toContain("workspace.joined");
   });
 
+  it("exports the user directory for access review and refuses members", async () => {
+    const exported = await request(dana, "/api/settings/users/export");
+    expect(exported.status).toBe(200);
+    expect(exported.headers.get("content-type")).toContain("text/csv");
+    const csv = await exported.text();
+    expect(csv.split("\n")[0]).toContain("Name,Email,Role,Status,Team");
+    expect(csv).toContain(memberEmail);
+
+    const denied = await request(member, "/api/settings/users/export");
+    expect(denied.status).toBe(403);
+  });
+
   it("records before/after metadata on access changes", async () => {
     await apiJson(dana, `/api/settings/users/${member.userId}`, {
       method: "PATCH",

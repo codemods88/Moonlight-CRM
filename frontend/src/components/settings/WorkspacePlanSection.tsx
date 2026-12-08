@@ -30,9 +30,19 @@ type CurrentPlan = {
   limits: PlanLimits;
 };
 
+type UsageRow = {
+  metric: string;
+  label: string;
+  unit: string;
+  used: number;
+  limit: number;
+  remaining: number;
+};
+
 type PlanResponse = {
   current: CurrentPlan;
   plans: Plan[];
+  usage: UsageRow[];
   canManagePlan: boolean;
 };
 
@@ -130,6 +140,34 @@ export function WorkspacePlanSection() {
             {module.name}
           </Badge>
         ))}
+      </div>
+
+      <div style={{ marginTop: 20 }}>
+        <div className="row-between">
+          <div>
+            <div className="strong">Usage this month</div>
+            <div className="tiny muted">Metered against the limits included in this plan.</div>
+          </div>
+        </div>
+        <div className="usage-list">
+          {(data.usage ?? []).map((row) => {
+            const percent = row.limit > 0 ? Math.min(100, Math.round((row.used / row.limit) * 100)) : 0;
+            const tone = percent >= 100 ? "danger" : percent >= 80 ? "warning" : "";
+            return (
+              <div key={row.metric} className="usage-item">
+                <div className="usage-item-head">
+                  <span className="strong">{row.label}</span>
+                  <span className="tiny muted">
+                    {formatNumber(row.used)} / {formatNumber(row.limit)}
+                  </span>
+                </div>
+                <div className={`usage-meter ${tone}`} role="presentation">
+                  <span style={{ width: `${percent}%` }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {data.canManagePlan ? (

@@ -33,6 +33,7 @@ const CASES: Array<[method: string, path: string, permission: ReturnType<typeof 
   ["GET", "/api/settings/audit", "audit.read"],
   ["GET", "/api/settings/audit/export.json", "audit.read"],
   ["GET", "/api/settings/users", "users.manage"],
+  ["GET", "/api/settings/users/export", "users.manage"],
   ["POST", "/api/workspaces/invites", "users.invite"],
   ["DELETE", "/api/workspaces/invites/abc", "users.invite"],
 
@@ -47,6 +48,8 @@ const CASES: Array<[method: string, path: string, permission: ReturnType<typeof 
   ["PUT", "/api/settings/plan", "settings.manage"],
   ["GET", "/api/settings/secrets", "settings.manage"],
   ["PUT", "/api/settings/secrets/OPENAI_API_KEY", "settings.manage"],
+  ["GET", "/api/settings/ai-provider", "settings.manage"],
+  ["POST", "/api/settings/ai-provider/test", "settings.manage"],
 
   // Automation and integrations
   ["GET", "/api/automation", "automation.manage"],
