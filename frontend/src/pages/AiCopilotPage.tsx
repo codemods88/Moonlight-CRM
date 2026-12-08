@@ -17,6 +17,7 @@ import {
   Users,
   Wand2,
   XCircle,
+  Zap,
 } from "lucide-react";
 import {
   Badge,
@@ -35,7 +36,7 @@ import { useAuth } from "../lib/auth";
 import { useApi, useClickOutside, useDebounced, useTitle } from "../lib/hooks";
 import { dueLabel, formatDate, formatNumber } from "../lib/format";
 import { useToast } from "../lib/toast";
-import type { AiEntityType, AiProposal, AiStatus, AiTaskProposal, AiUsage } from "../types";
+import type { AiConnectionTest, AiEntityType, AiProposal, AiStatus, AiTaskProposal, AiUsage } from "../types";
 
 type CopilotTab = "summary" | "draft" | "task";
 type DraftKind = "email" | "note";
@@ -407,6 +408,7 @@ export default function AiCopilotPage() {
   const [removingKey, setRemovingKey] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [savingKey, setSavingKey] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
 
   const configured = Boolean(status.data?.provider.configured);
   const pending = proposals.data?.proposals ?? [];
@@ -570,6 +572,24 @@ export default function AiCopilotPage() {
     }
   };
 
+  const testConnection = async () => {
+    setTestingConnection(true);
+    try {
+      const result = await api.post<AiConnectionTest>("/ai/test");
+      const outcome = result.httpStatus === null ? "no HTTP response" : `HTTP ${result.httpStatus}`;
+      if (result.ok) {
+        toast.success(`Provider answered ${outcome} at ${result.host} for ${result.model}.`);
+      } else {
+        const detail = result.error ? ` ${result.error}` : "";
+        toast.error(`Connection test failed: ${outcome} at ${result.host}.${detail}`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not test the AI provider.");
+    } finally {
+      setTestingConnection(false);
+    }
+  };
+
   if (status.loading && !status.data) {
     return (
       <div className="page">
@@ -645,6 +665,8 @@ export default function AiCopilotPage() {
             </Badge>
             <span>{current.provider.model}</span>
             <span>·</span>
+            <span className="mono">{current.provider.host}</span>
+            <span>·</span>
             {current.provider.keySource ? (
               <>
                 <span>{current.provider.keySource === "environment" ? "Server key" : "Workspace key"}</span>
@@ -665,6 +687,17 @@ export default function AiCopilotPage() {
               }}
             >
               Replace key
+            </Button>
+          ) : null}
+          {configured && user?.role === "super_admin" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              loading={testingConnection}
+              icon={<Zap size={14} />}
+              onClick={() => void testConnection()}
+            >
+              Test connection
             </Button>
           ) : null}
           <Button

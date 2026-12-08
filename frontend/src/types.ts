@@ -182,10 +182,19 @@ export type AiStatus = {
   provider: {
     configured: boolean;
     model: string;
+    host: string;
     keySource: "workspace" | "environment" | null;
   };
   budget: AiBudget;
   pendingProposals: number;
+};
+
+export type AiConnectionTest = {
+  ok: boolean;
+  httpStatus: number | null;
+  host: string;
+  model: string;
+  error: string | null;
 };
 
 export type AiTaskProposal = {

@@ -23,6 +23,12 @@ import {
 
 type Health = { ok: boolean; app: string; db: string; code?: string };
 
+const AI_CURL = [
+  "curl -sS -o /dev/null -w '%{http_code}\\n' \\",
+  '  "${AI_BASE_URL:-https://api.openai.com/v1}/models" \\',
+  '  -H "Authorization: Bearer ${OPENAI_API_KEY:?set OPENAI_API_KEY}"',
+].join("\n");
+
 const ERROR_HELP: Array<{
   code: string;
   status: string;
@@ -354,6 +360,60 @@ export default function TroubleshootingPage() {
               person to copy the reference shown there.
             </div>
           )}
+        </section>
+
+        <section className="settings-card" style={{ marginTop: 18 }}>
+          <div className="row-between" style={{ gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <h2 className="section-title">4. AI Copilot provider and key</h2>
+              <p className="small muted">
+                The AI Copilot page shows the resolved model, endpoint host and key source, so a wrong provider
+                is visible without server access.
+              </p>
+            </div>
+            <Badge tone="info">AI Copilot</Badge>
+          </div>
+          <ul className="troubleshooting-list">
+            <li>
+              <strong>Key precedence.</strong> The workspace secret <code>AI_API_KEY</code> wins, then the
+              workspace secret <code>OPENAI_API_KEY</code>, then the server's <code>OPENAI_API_KEY</code>. A
+              stored workspace key shadows the server key until it is removed.
+            </li>
+            <li>
+              <strong>Provider connected</strong> means a key resolved and calls use the monthly token budget;{" "}
+              <strong>Provider not connected</strong> means no key anywhere, so AI requests return <code>409</code>{" "}
+              until a Super Admin stores one.
+            </li>
+            <li>
+              <strong>Workspace key</strong> means the request uses the workspace secret; <strong>Server key</strong>{" "}
+              means it fell back to <code>OPENAI_API_KEY</code> on the API server.
+            </li>
+            <li>
+              <strong>Model and host</strong> are the resolved <code>AI_MODEL</code> and the host part of{" "}
+              <code>AI_BASE_URL</code>. A host that is not your provider means the variable is wrong, and a{" "}
+              <code>502</code> that says the provider rejected the API key means the key does not belong to that
+              host.
+            </li>
+            <li>
+              A rejected call is logged as <code>ai.provider_failed</code> with the workspace, HTTP status, model
+              and host. Search the JSON logs for it; the key and the provider's response body are never logged.
+            </li>
+          </ul>
+          <div className="row-between" style={{ gap: 12, flexWrap: "wrap", marginTop: 14 }}>
+            <p className="small muted" style={{ margin: 0 }}>
+              Run this on the API server to check its endpoint and server key together:
+            </p>
+            <Button variant="outline" size="sm" onClick={() => void copy("ai-curl", AI_CURL)}>
+              {copied === "ai-curl" ? <ClipboardCheck size={14} /> : <Copy size={14} />}
+              {copied === "ai-curl" ? "Copied" : "Copy command"}
+            </Button>
+          </div>
+          <pre
+            className="info-box mono"
+            style={{ margin: "10px 0 0", whiteSpace: "pre-wrap", overflowX: "auto" }}
+          >
+            {AI_CURL}
+          </pre>
         </section>
 
         <div className="troubleshooting-grid" style={{ marginTop: 18 }}>

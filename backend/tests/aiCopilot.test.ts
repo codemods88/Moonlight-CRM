@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { prismaUnscoped } from "../src/lib/prisma";
 import { clearWorkspacePlan, setWorkspacePlan } from "../src/services/entitlements";
 import { getUsageSummary, reserveUsage, usagePeriod } from "../src/services/usage";
@@ -21,6 +21,14 @@ let companyId: string;
 let providerRequests: AiChatRequest[];
 let provider: AiChat;
 
+type ConnectionTest = {
+  ok: boolean;
+  httpStatus: number | null;
+  host: string;
+  model: string;
+  error: string | null;
+};
+
 async function setPlan(): Promise<void> {
   await setWorkspacePlan({ workspaceId, planId: "scale", assignedById: admin.userId });
 }
@@ -32,6 +40,19 @@ async function aiTokensUsed(): Promise<number> {
 
 async function taskCount(title: string): Promise<number> {
   return prismaUnscoped.task.count({ where: { workspaceId, title } });
+}
+
+function defaultProvider(): AiChat {
+  return async () => {
+    throw new Error("Test provider was not configured for this call.");
+  };
+}
+
+function installTestProvider(): void {
+  setAiProviderForTests((requestBody) => {
+    providerRequests.push(requestBody);
+    return provider(requestBody);
+  });
 }
 
 beforeAll(async () => {
@@ -63,13 +84,13 @@ beforeAll(async () => {
   process.env.AI_MODEL = "test-model";
   process.env.AI_BASE_URL = "https://ai.example.test/v1";
   providerRequests = [];
-  provider = async () => {
-    throw new Error("Test provider was not configured for this call.");
-  };
-  setAiProviderForTests((requestBody) => {
-    providerRequests.push(requestBody);
-    return provider(requestBody);
-  });
+  provider = defaultProvider();
+  installTestProvider();
+});
+
+afterEach(() => {
+  provider = defaultProvider();
+  installTestProvider();
 });
 
 afterAll(async () => {
@@ -93,23 +114,84 @@ describe("AI Copilot entitlement and configuration", () => {
   it("reports the configured provider and monthly token budget", async () => {
     const status = await apiJson<{
       plan: { id: string };
-      provider: { configured: boolean; model: string; keySource: string };
+      provider: { configured: boolean; model: string; host: string; keySource: string };
       budget: { used: number; limit: number; remaining: number };
       pendingProposals: number;
     }>(admin, "/api/ai/status");
     expect(status.plan.id).toBe("scale");
     expect(status.provider.configured).toBe(true);
     expect(status.provider.model).toBe("test-model");
+    expect(status.provider.host).toBe("ai.example.test");
     expect(status.provider.keySource).toBe("workspace");
     expect(status.budget.limit).toBe(2_000_000);
     expect(status.budget.remaining).toBe(2_000_000 - status.budget.used);
     expect(status.pendingProposals).toBe(0);
   });
 
+  it("tests the resolved provider with a minimal request", async () => {
+    provider = async () => ({
+      status: 200,
+      content: "ok",
+      model: "test-model",
+      promptTokens: 1,
+      completionTokens: 1,
+      totalTokens: 2,
+    });
+    const result = await apiJson<ConnectionTest>(admin, "/api/ai/test", { method: "POST" });
+    expect(result).toEqual({
+      ok: true,
+      httpStatus: 200,
+      host: "ai.example.test",
+      model: "test-model",
+      error: null,
+    });
+    expect(providerRequests.at(-1)).toMatchObject({
+      baseUrl: "https://ai.example.test/v1",
+      model: "test-model",
+      maxOutputTokens: 1,
+    });
+  });
+
+  it("reports an unexpected 2xx instead of calling it healthy", async () => {
+    provider = async () => ({
+      status: 201,
+      content: "ok",
+      model: "test-model",
+      promptTokens: 1,
+      completionTokens: 1,
+      totalTokens: 2,
+    });
+    const result = await apiJson<ConnectionTest>(admin, "/api/ai/test", { method: "POST" });
+    expect(result).toMatchObject({ ok: false, httpStatus: 201, host: "ai.example.test" });
+    expect(result.error).toContain("HTTP 201");
+  });
+
+  it("reports a rejected key without exposing the provider body", async () => {
+    provider = async () => {
+      throw new AiProviderError(
+        "The AI provider rejected the API key (401). Check the key source and endpoint host on the AI Copilot page.",
+        401,
+      );
+    };
+    const result = await apiJson<ConnectionTest>(admin, "/api/ai/test", { method: "POST" });
+    expect(result).toMatchObject({ ok: false, httpStatus: 401, host: "ai.example.test" });
+    expect(result.error).toContain("rejected the API key");
+  });
+
+  it("lets only a Super Admin run the connection test", async () => {
+    const member = await login("priya.raman@brightwavesolar.example");
+    const response = await request(member, "/api/ai/test", { method: "POST" });
+    expect(response.status).toBe(403);
+    expect(((await response.json()) as { error: string }).error).toContain("Super Admin");
+  });
+
   it("refuses AI calls until a workspace key is configured", async () => {
     await request(admin, "/api/settings/secrets/AI_API_KEY", { method: "DELETE" });
     const status = await apiJson<{ provider: { configured: boolean } }>(admin, "/api/ai/status");
     expect(status.provider.configured).toBe(false);
+
+    const connectionTest = await request(admin, "/api/ai/test", { method: "POST" });
+    expect(connectionTest.status).toBe(409);
 
     const response = await request(admin, "/api/ai/summarize", {
       method: "POST",
@@ -131,6 +213,7 @@ describe("AI Copilot read-only assistance", () => {
     const before = await aiTokensUsed();
     providerRequests = [];
     provider = async () => ({
+      status: 200,
       content: "- Customer is evaluating a solar proposal.\n- Next: confirm the site survey.",
       model: "test-model",
       promptTokens: 120,
@@ -165,6 +248,7 @@ describe("AI Copilot read-only assistance", () => {
   it("drafts without writing a CRM record", async () => {
     const beforeTasks = await prismaUnscoped.task.count({ where: { workspaceId } });
     provider = async () => ({
+      status: 200,
       content: "Hi there,\n\nThanks for your time. Would next Tuesday work for the survey?",
       model: "test-model",
       promptTokens: 80,
@@ -192,6 +276,7 @@ describe("AI Copilot confirmation gates", () => {
     const title = `Copilot follow-up ${Date.now()}`;
     const dueDateInput = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     provider = async () => ({
+      status: 200,
       content: JSON.stringify({
         title,
         dueDate: dueDateInput,
@@ -296,6 +381,7 @@ describe("AI Copilot confirmation gates", () => {
   it("rejects a pending proposal without creating a task", async () => {
     const title = `Rejected Copilot task ${Date.now()}`;
     provider = async () => ({
+      status: 200,
       content: JSON.stringify({
         title,
         dueDate: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
@@ -326,6 +412,7 @@ describe("AI Copilot confirmation gates", () => {
   it("refuses to confirm an expired proposal", async () => {
     const title = `Expired Copilot task ${Date.now()}`;
     provider = async () => ({
+      status: 200,
       content: JSON.stringify({
         title,
         dueDate: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
@@ -371,10 +458,7 @@ describe("AI Copilot confirmation gates", () => {
 
   it("logs the provider status, model and host when a call fails", async () => {
     provider = async () => {
-      throw new AiProviderError(
-        "The AI provider rejected the API key (401). Check AI_API_KEY and AI_BASE_URL.",
-        401,
-      );
+      throw new AiProviderError("The AI provider rejected the request (401).", 401);
     };
     const warn = spyOn(console, "warn");
     try {
@@ -383,7 +467,6 @@ describe("AI Copilot confirmation gates", () => {
         json: { entityType: "contact", entityId: contactId },
       });
       expect(response.status).toBe(502);
-      expect(((await response.json()) as { error: string }).error).toContain("AI_API_KEY");
       const line = warn.mock.calls
         .map((call) => String(call[0]))
         .find((entry) => entry.includes('"message":"ai.provider_failed"'));
@@ -400,6 +483,8 @@ describe("AI Copilot confirmation gates", () => {
   });
 
   it("names the key and base URL when the provider returns 401", async () => {
+    // Bypass the stub so this exercises the real provider response mapping.
+    setAiProviderForTests(null);
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ error: { message: "invalid api key" } }), {
@@ -418,10 +503,11 @@ describe("AI Copilot confirmation gates", () => {
       expect(error).toBeInstanceOf(AiProviderError);
       expect(error.status).toBe(401);
       expect(error.message).toBe(
-        "The AI provider rejected the API key (401). Check AI_API_KEY and AI_BASE_URL.",
+        "The AI provider rejected the API key (401). Check the key source and endpoint host on the AI Copilot page.",
       );
     } finally {
       globalThis.fetch = originalFetch;
+      installTestProvider();
     }
   });
 

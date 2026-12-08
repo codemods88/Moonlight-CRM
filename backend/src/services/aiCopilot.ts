@@ -129,11 +129,62 @@ export async function getAiStatus(workspaceId: string) {
     provider: {
       configured: config.configured,
       model: config.model,
+      // The host only, never the full URL: enough to spot a wrong AI_BASE_URL.
+      host: providerHost(config.baseUrl),
       keySource: config.keySource,
     },
     budget,
     pendingProposals,
   };
+}
+
+export type AiConnectionTest = {
+  ok: boolean;
+  httpStatus: number | null;
+  host: string;
+  model: string;
+  error: string | null;
+};
+
+/**
+ * Sends the smallest possible chat request to the resolved provider. Only the
+ * status, host and model are reported; the key and the provider's body never
+ * leave the server.
+ */
+export async function testAiConnection(workspaceId: string): Promise<AiConnectionTest> {
+  const config = await resolveAiConfig(workspaceId);
+  if (!config.apiKey) {
+    throw new HttpError(409, "Add an AI_API_KEY workspace secret before using AI Copilot.");
+  }
+  const host = providerHost(config.baseUrl);
+  try {
+    const result = await runAiChat({
+      apiKey: config.apiKey,
+      baseUrl: config.baseUrl,
+      model: config.model,
+      system: "You are a connectivity check.",
+      user: "Reply with ok.",
+      maxOutputTokens: 1,
+      timeoutMs: config.timeoutMs,
+    });
+    const ok = result.status === 200;
+    return {
+      ok,
+      httpStatus: result.status,
+      host,
+      model: result.model,
+      error: ok ? null : `The provider answered HTTP ${result.status} instead of 200.`,
+    };
+  } catch (error) {
+    if (!(error instanceof AiProviderError)) throw error;
+    return {
+      ok: false,
+      httpStatus: error.status ?? null,
+      host,
+      model: config.model,
+      error: error.message,
+    };
+  }
 }
 
 function estimateTokens(value: string): number {

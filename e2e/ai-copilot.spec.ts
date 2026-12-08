@@ -135,7 +135,7 @@ test("shows which key is in use and lets a Super Admin replace the stored key", 
     route.fulfill({
       json: {
         plan: { id: "scale", name: "Scale" },
-        provider: { configured: true, model: "test-model", keySource: "workspace" },
+        provider: { configured: true, model: "test-model", host: "ai.example.test", keySource: "workspace" },
         budget: { used: 0, limit: 2_000_000, remaining: 2_000_000 },
         pendingProposals: 0,
       },
@@ -143,6 +143,11 @@ test("shows which key is in use and lets a Super Admin replace the stored key", 
   );
   await page.route(/\/api\/ai\/proposals\?status=pending$/, (route) =>
     route.fulfill({ json: { proposals: [] } }),
+  );
+  await page.route("**/api/ai/test", (route) =>
+    route.fulfill({
+      json: { ok: true, httpStatus: 200, host: "ai.example.test", model: "test-model", error: null },
+    }),
   );
   const saved: { value?: string }[] = [];
   await page.route("**/api/settings/secrets/AI_API_KEY", async (route) => {
@@ -152,6 +157,10 @@ test("shows which key is in use and lets a Super Admin replace the stored key", 
 
   await page.goto("/copilot");
   await expect(page.getByText("Workspace key")).toBeVisible();
+  await expect(page.getByText("ai.example.test")).toBeVisible();
+
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByText("Provider answered HTTP 200 at ai.example.test for test-model.")).toBeVisible();
 
   await page.getByRole("button", { name: "Replace key" }).click();
   const dialog = page.getByRole("dialog");
@@ -173,7 +182,7 @@ test("a Super Admin can remove the workspace key and fall back to the server key
     route.fulfill({
       json: {
         plan: { id: "scale", name: "Scale" },
-        provider: { configured: true, model: "test-model", keySource },
+        provider: { configured: true, model: "test-model", host: "ai.example.test", keySource },
         budget: { used: 0, limit: 2_000_000, remaining: 2_000_000 },
         pendingProposals: 0,
       },

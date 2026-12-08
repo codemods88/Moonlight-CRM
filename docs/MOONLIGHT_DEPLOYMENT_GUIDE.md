@@ -43,6 +43,46 @@ This guide describes the repository as it exists after the 5 December 2026 incre
 
 Never commit secrets. Keep them in the host environment, Docker secrets or the platform secret store.
 
+### AI Copilot (optional)
+
+Copilot calls any OpenAI-compatible chat-completions endpoint. It resolves the provider key for every request in this order:
+
+1. the workspace secret `AI_API_KEY`
+2. the workspace secret `OPENAI_API_KEY`
+3. the server environment's `OPENAI_API_KEY`
+
+A stored workspace key shadows the server key until a Super Admin removes it from the AI Copilot page. The page shows the key source (**Workspace key** or **Server key**) next to the resolved model and the endpoint host, so only the host is exposed — never the key or the full URL.
+
+| Variable | Purpose |
+| --- | --- |
+| `OPENAI_API_KEY` | Server-wide fallback key used when a workspace has no AI key |
+| `AI_BASE_URL` | OpenAI-compatible base URL; default `https://api.openai.com/v1` |
+| `AI_MODEL` | Chat model; default `gpt-4o-mini` |
+| `AI_MAX_OUTPUT_TOKENS` | Maximum completion tokens per request; default 800 |
+| `AI_TIMEOUT_MS` | Provider request timeout in milliseconds; default 30000 |
+
+Check the resolved endpoint and server key from the API server's own environment before blaming the application:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  "${AI_BASE_URL:-https://api.openai.com/v1}/models" \
+  -H "Authorization: Bearer ${OPENAI_API_KEY:?set OPENAI_API_KEY}"
+```
+
+`200` means the URL and key work together. `401` is a rejected key, `403` a key without access to that endpoint, `404` usually a wrong base URL (for example a missing `/v1`), and a DNS/TLS error means the API server cannot reach that host. This checks only the server key; a workspace key is never printed, so compare the host shown on the AI Copilot page and re-test with the workspace key if the source says **Workspace key**.
+
+Provider states on the AI Copilot page:
+
+- **Provider connected** — a key resolved; calls are billed against the workspace's monthly token budget.
+- **Provider not connected** — no workspace or server key; AI requests fail with `409` until a key is stored.
+- **Workspace key** — the request uses the workspace secret, which overrides the server key.
+- **Server key** — the request falls back to the server's `OPENAI_API_KEY`.
+- **Model and host** — the resolved `AI_MODEL` and the host part of `AI_BASE_URL`.
+
+A Super Admin can press **Test connection** on the page to send a one-token request and see the provider's HTTP status and host. The check runs outside the workspace token budget, so it is limited to that role.
+
+When the provider rejects a call the API returns `502` and logs `ai.provider_failed` with the workspace, HTTP status, model and host — never the key or the provider's response body. A logged `401` means the resolved key is wrong for the resolved host: fix the key source shown on the page, or `AI_BASE_URL`/`AI_MODEL` when the host or model looks wrong.
+
 ## 3. Local setup
 
 ```bash

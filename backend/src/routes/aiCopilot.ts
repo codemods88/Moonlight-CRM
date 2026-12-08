@@ -12,6 +12,7 @@ import {
   proposeTask,
   rejectTaskProposal,
   summarizeRecord,
+  testAiConnection,
   type AiDraftKind,
   type AiEntityType,
 } from "../services/aiCopilot";
@@ -44,6 +45,22 @@ aiCopilot.get("/ai/status", async (c) => {
     const status = await getAiStatus(workspaceId);
     c.header("Cache-Control", "private, no-store");
     return c.json(status);
+  } catch (error) {
+    return handleRouteError(c, error);
+  }
+});
+
+aiCopilot.post("/ai/test", async (c) => {
+  try {
+    const { user, workspaceId } = await requireWorkspace(c);
+    // The check calls the provider outside the token budget, so keep it with
+    // the Super Admin who owns the provider configuration.
+    if (user.role !== "super_admin") {
+      throw new HttpError(403, "Only a Super Admin can test the AI provider.");
+    }
+    const result = await testAiConnection(workspaceId);
+    c.header("Cache-Control", "private, no-store");
+    return c.json(result);
   } catch (error) {
     return handleRouteError(c, error);
   }

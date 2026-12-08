@@ -9,6 +9,8 @@ export type AiChatRequest = {
 };
 
 export type AiChatResult = {
+  /** The HTTP status the provider answered with, even when the call succeeded. */
+  status: number;
   content: string;
   model: string;
   promptTokens: number;
@@ -84,7 +86,7 @@ export async function runAiChat(request: AiChatRequest): Promise<AiChatResult> {
     // Provider bodies can echo request details; keep them out of user responses.
     const message =
       response.status === 401
-        ? "The AI provider rejected the API key (401). Check AI_API_KEY and AI_BASE_URL."
+        ? "The AI provider rejected the API key (401). Check the key source and endpoint host on the AI Copilot page."
         : `The AI provider rejected the request (${response.status}).`;
     throw new AiProviderError(message, response.status);
   }
@@ -97,18 +99,19 @@ export async function runAiChat(request: AiChatRequest): Promise<AiChatResult> {
   try {
     body = (await response.json()) as typeof body;
   } catch {
-    throw new AiProviderError("The AI provider returned an unreadable response.");
+    throw new AiProviderError("The AI provider returned an unreadable response.", response.status);
   }
 
   const content = body.choices?.[0]?.message?.content;
   if (typeof content !== "string" || !content.trim()) {
-    throw new AiProviderError("The AI provider returned an empty response.");
+    throw new AiProviderError("The AI provider returned an empty response.", response.status);
   }
 
   const promptTokens = integer(body.usage?.prompt_tokens, 0);
   const completionTokens = integer(body.usage?.completion_tokens, 0);
   const totalTokens = integer(body.usage?.total_tokens, promptTokens + completionTokens);
   return {
+    status: response.status,
     content,
     model: typeof body.model === "string" && body.model ? body.model : request.model,
     promptTokens,
