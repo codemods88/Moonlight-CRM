@@ -51,7 +51,7 @@ import { BackupsSection } from "../components/settings/BackupsSection";
 import { ApiAccessSection } from "../components/settings/ApiAccessSection";
 import { SecuritySection } from "../components/settings/SecuritySection";
 import { WorkspacePlanSection } from "../components/settings/WorkspacePlanSection";
-import { AiProviderSection } from "../components/settings/AiProviderSection";
+import { AiProviderSection, AiProviderSummary } from "../components/settings/AiProviderSection";
 import { BillingSection } from "../components/settings/BillingSection";
 import { AutomationSection } from "../components/settings/AutomationSection";
 import { CloudLinkPanel, isDesktopRuntime } from "../components/desktop/CloudLinkPanel";
@@ -916,7 +916,7 @@ export default function SettingsPage() {
           {section === "plan" && isSuperAdmin ? (
             <div className="stack gap-16">
               <WorkspacePlanSection />
-              <AiProviderSection />
+              <AiProviderSummary onManage={() => changeSection("ai")} />
             </div>
           ) : null}
           {section === "ai" && isSuperAdmin ? <AiProviderSection /> : null}

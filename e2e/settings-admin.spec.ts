@@ -48,15 +48,18 @@ test("Super Admin settings expose the AI provider, usage and access review", asy
   await expect(page.getByText("Usage this month")).toBeVisible();
   await expect(page.getByRole("heading", { name: "AI provider", exact: true })).toBeVisible();
   await expect(page.getByText("Workspace secret AI_API_KEY")).toBeVisible();
+  // The plan page shows a summary, not a second copy of the full card.
+  await expect(page.getByLabel("Provider API key")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Test connection" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Manage AI provider" }).click();
+  await expect(page).toHaveURL(/\/settings#ai$/);
+  await expect(page.getByRole("heading", { name: "AI provider", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Provider API key")).toBeVisible();
 
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByText("The provider answered correctly.")).toBeVisible();
   await expect(page.getByText("HTTP 200 · ai.example.test · gpt-4o-mini")).toBeVisible();
-
-  await page.getByRole("button", { name: "AI provider", exact: true }).click();
-  await expect(page).toHaveURL(/\/settings#ai$/);
-  await expect(page.getByRole("heading", { name: "AI provider", exact: true })).toBeVisible();
-  await expect(page.getByLabel("Provider API key")).toBeVisible();
 
   await page.goto("/settings#users");
   await expect(page.getByRole("button", { name: "Export users" })).toBeVisible();

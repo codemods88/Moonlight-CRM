@@ -22,6 +22,77 @@ function budgetTone(used: number, limit: number): string {
 }
 
 /**
+ * Compact status shown next to the plan. The key form and the check live in the
+ * AI provider section, so the same controls are never rendered twice.
+ */
+export function AiProviderSummary({ onManage }: { onManage: () => void }) {
+  const { data, loading, error } = useApi<AiStatus>("/settings/ai-provider");
+
+  if (loading && !data) {
+    return (
+      <div className="settings-card">
+        <LoadingState label="Loading AI provider" />
+      </div>
+    );
+  }
+  if (error || !data) {
+    return (
+      <div className="settings-card">
+        <h2 className="section-title">AI provider</h2>
+        <div className="danger-box">{error ?? "Could not load the AI provider status."}</div>
+        <Button variant="outline" style={{ marginTop: 12 }} onClick={onManage}>
+          Manage AI provider
+        </Button>
+      </div>
+    );
+  }
+
+  const provider = data.provider;
+  return (
+    <div className="settings-card">
+      <div className="row-between" style={{ gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h2 className="section-title">AI provider</h2>
+          <p className="small muted">
+            The provider key, connection check and diagnostics live in the AI provider section.
+          </p>
+        </div>
+        <Badge tone={provider.configured ? "success" : "warning"}>
+          {provider.configured ? "Configured" : "No key"}
+        </Badge>
+      </div>
+
+      <div className="detail-grid" style={{ marginTop: 14 }}>
+        <div>
+          <div className="detail-item-label">Key source</div>
+          <div className="detail-item-value">
+            {keySourceLabel(provider.keySource)}
+            {provider.fingerprint ? <span className="tiny muted"> {provider.fingerprint}</span> : null}
+          </div>
+        </div>
+        <div>
+          <div className="detail-item-label">Endpoint</div>
+          <div className="detail-item-value">
+            <span className="mono">{provider.host}</span> · <span className="mono">{provider.model}</span>
+          </div>
+        </div>
+      </div>
+
+      {provider.lastCheck ? (
+        <div className="tiny muted" style={{ marginTop: 10 }}>
+          Last check {formatDateTime(provider.lastCheck.at)} · {provider.lastCheck.ok ? "passed" : "failed"} ·{" "}
+          {provider.lastCheck.status === null ? "no HTTP response" : `HTTP ${provider.lastCheck.status}`}
+        </div>
+      ) : null}
+
+      <Button variant="outline" style={{ marginTop: 14 }} onClick={onManage}>
+        Manage AI provider
+      </Button>
+    </div>
+  );
+}
+
+/**
  * Super Admin controls for the AI provider. Unlike the Copilot page this card
  * lives outside the Copilot entitlement, so a workspace can be configured and
  * verified before the plan that spends the tokens is assigned.
