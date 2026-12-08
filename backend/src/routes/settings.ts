@@ -319,7 +319,8 @@ settings.post("/settings/test-email", async (c) => {
     if (!policy.deliveryConfigured) {
       return c.json(
         {
-          error: "Email delivery is not configured. Set SMTP_URL or EMAIL_OUTBOX_DIR.",
+          error:
+            "Email delivery is not configured in this server process. Set SMTP_URL or EMAIL_OUTBOX_DIR in the server environment and restart the API; a mailbox added under Settings → Mailboxes does not deliver verification email.",
           code: "EMAIL_DELIVERY_NOT_CONFIGURED",
         },
         400,

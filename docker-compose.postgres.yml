@@ -38,6 +38,10 @@ services:
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
       INSTANCE_ADMIN_EMAILS: ${INSTANCE_ADMIN_EMAILS:-}
       SEQUENCE_SCHEDULER: ${SEQUENCE_SCHEDULER:-on}
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      EMAIL_OUTBOX_DIR: ${EMAIL_OUTBOX_DIR:-}
+      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-}
     volumes:
       - moonlight-backups:/data/backups
     depends_on:

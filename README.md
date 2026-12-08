@@ -231,6 +231,8 @@ docker compose up --build
 
 The container applies migrations on startup, stores SQLite data in the `moonlight-data` volume, serves the built frontend from `dist/`, and exposes port `8787`. The runtime uses the unprivileged `bun` user, and `/data` is owned by that user.
 
+Compose passes only the variables declared in each service's `environment:` block, including the email settings (`SMTP_URL`, `SMTP_FROM`, `EMAIL_OUTBOX_DIR`, `REQUIRE_EMAIL_VERIFICATION`). Add any other setting to that block before setting it in `.env`; a Compose container does not see the rest of `.env` automatically. Restart the service after changing them.
+
 Both image variants expose a Docker health check that calls `/api/health`; the Compose app services use the same check and the PostgreSQL service waits for its database health check. CI validates both Compose files, builds the SQLite and PostgreSQL images, and boots the SQLite image to verify `/api/health` and the built home page.
 
 Use one application process per SQLite database. For horizontal scaling, use the PostgreSQL path below.

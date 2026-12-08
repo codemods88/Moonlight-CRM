@@ -179,7 +179,7 @@ export function emailVerificationWarnings(workspaceCount: number): SetupWarning[
           ? "Email verification is required, but no SMTP_URL or EMAIL_OUTBOX_DIR is configured, so the first workspace cannot be created."
           : "Email verification is required for new users, but no SMTP_URL or EMAIL_OUTBOX_DIR is configured, so they cannot verify or create workspaces.",
       action:
-        "Configure email delivery, or set REQUIRE_EMAIL_VERIFICATION=false to explicitly allow open unverified signups.",
+        "Set SMTP_URL (or EMAIL_OUTBOX_DIR) in the server environment and restart the API. A mailbox added under Settings → Mailboxes sends CRM mail only and does not deliver verification email. Alternatively set REQUIRE_EMAIL_VERIFICATION=false to explicitly allow open unverified signups.",
     });
   } else if (policy.deliveryMode === "outbox" && process.env.NODE_ENV === "production") {
     warnings.push({
