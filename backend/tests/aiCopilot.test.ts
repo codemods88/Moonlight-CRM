@@ -158,6 +158,33 @@ describe("AI Copilot entitlement and configuration", () => {
     }
   });
 
+  it("refuses regular admins and members the provider settings and checks", async () => {
+    const regularAdmin = await login("marcus.oyelaran@brightwavesolar.example");
+    const member = await login("priya.raman@brightwavesolar.example");
+    expect(regularAdmin.role).toBe("admin");
+    expect(member.role).toBe("member");
+
+    const providerCallsBefore = providerRequests.length;
+    for (const session of [regularAdmin, member]) {
+      const status = await request(session, "/api/settings/ai-provider");
+      expect(status.status).toBe(403);
+
+      // Neither role may spend a check or rotate the key.
+      const tested = await request(session, "/api/settings/ai-provider/test", { method: "POST" });
+      expect(tested.status).toBe(403);
+      const rotated = await request(session, "/api/settings/secrets/AI_API_KEY", {
+        method: "PUT",
+        json: { value: "sk-denied-rotation" },
+      });
+      expect(rotated.status).toBe(403);
+    }
+    expect(providerRequests).toHaveLength(providerCallsBefore);
+
+    // The Super Admin key is untouched by the refused requests.
+    const unchanged = await apiJson<{ provider: { fingerprint: string | null } }>(admin, "/api/settings/ai-provider");
+    expect(unchanged.provider.fingerprint).toBe(`…${SECRET.slice(-4)}`);
+  });
+
   it("reports the configured provider and monthly token budget", async () => {
     const status = await apiJson<{
       plan: { id: string };
