@@ -135,7 +135,22 @@ test("shows which key is in use and lets a Super Admin replace the stored key", 
     route.fulfill({
       json: {
         plan: { id: "scale", name: "Scale" },
-        provider: { configured: true, model: "test-model", host: "ai.example.test", keySource: "workspace" },
+        provider: {
+          configured: true,
+          model: "test-model",
+          host: "ai.example.test",
+          keySource: "workspace",
+          fingerprint: "…abcd",
+          lastCheck: {
+            at: "2026-12-08T00:00:00.000Z",
+            ok: false,
+            status: 401,
+            host: "ai.example.test",
+            model: "test-model",
+            error: "The AI provider rejected the API key (401).",
+          },
+          lastFailure: null,
+        },
         budget: { used: 0, limit: 2_000_000, remaining: 2_000_000 },
         pendingProposals: 0,
       },
@@ -158,6 +173,8 @@ test("shows which key is in use and lets a Super Admin replace the stored key", 
   await page.goto("/copilot");
   await expect(page.getByText("Workspace key")).toBeVisible();
   await expect(page.getByText("ai.example.test")).toBeVisible();
+  await expect(page.getByText("…abcd")).toBeVisible();
+  await expect(page.getByText(/Last check failed \(HTTP 401/)).toBeVisible();
 
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByText("Provider answered HTTP 200 at ai.example.test for test-model.")).toBeVisible();

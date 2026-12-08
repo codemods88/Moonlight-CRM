@@ -177,6 +177,23 @@ export type AiBudget = {
   remaining: number;
 };
 
+export type AiProviderCheck = {
+  at: string;
+  ok: boolean;
+  status: number | null;
+  host: string;
+  model: string;
+  error: string | null;
+};
+
+export type AiProviderFailure = {
+  at: string;
+  status: number | null;
+  host: string;
+  model: string;
+  error: string;
+};
+
 export type AiStatus = {
   plan: { id: string; name: string; description: string };
   provider: {
@@ -184,6 +201,9 @@ export type AiStatus = {
     model: string;
     host: string;
     keySource: "workspace" | "environment" | null;
+    fingerprint: string | null;
+    lastCheck: AiProviderCheck | null;
+    lastFailure: AiProviderFailure | null;
   };
   budget: AiBudget;
   pendingProposals: number;

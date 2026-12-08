@@ -19,6 +19,28 @@ import { rateLimit } from "./lib/rateLimit";
 import { requestLogPath } from "./lib/requestLog";
 import { emailVerificationWarnings, productionBootstrapError } from "./lib/emailVerification";
 
+/** Logs the AI provider shape at boot. No key, no body and no network call. */
+function logAiConfig(): void {
+  const baseUrl = process.env.AI_BASE_URL?.trim() || "https://api.openai.com/v1";
+  let host = "invalid-url";
+  let secure = false;
+  try {
+    const url = new URL(baseUrl);
+    host = url.host;
+    secure = url.protocol === "https:";
+  } catch {
+    /* reported below */
+  }
+  const model = process.env.AI_MODEL?.trim() || "gpt-4o-mini";
+  if (host === "invalid-url") {
+    logger.warn("ai.config_invalid_base_url", { model });
+    return;
+  }
+  const configured = Boolean(process.env.OPENAI_API_KEY?.trim());
+  if (configured && !secure) logger.warn("ai.config_insecure_base_url", { host, model });
+  logger.info("ai.config", { configured, host, model });
+}
+
 function withPortalPageHeaders(response: Response, path: string): Response {
   if (!path.startsWith("/portal/")) return response;
   response.headers.set("Cache-Control", "no-store");
@@ -274,6 +296,7 @@ export async function startServer() {
   startAutomationScheduler();
   startRealtimeFanout();
   startDesktopBridgeWorker();
+  logAiConfig();
   console.log(`[api] Moonlight CRM API listening on http://${hostname}:${server.port}`);
   return server;
 }

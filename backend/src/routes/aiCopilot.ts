@@ -59,6 +59,14 @@ aiCopilot.post("/ai/test", async (c) => {
       throw new HttpError(403, "Only a Super Admin can test the AI provider.");
     }
     const result = await testAiConnection(workspaceId);
+    await audit(
+      user.id,
+      "ai.provider_tested",
+      "workspace",
+      workspaceId,
+      `Tested the AI provider (${result.ok ? "ok" : "failed"})`,
+      { ok: result.ok, status: result.httpStatus, host: result.host, model: result.model },
+    );
     c.header("Cache-Control", "private, no-store");
     return c.json(result);
   } catch (error) {

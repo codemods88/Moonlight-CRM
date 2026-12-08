@@ -82,6 +82,7 @@ model Workspace {
   workspaceSecrets WorkspaceSecret[]
   usageCounters  UsageCounter[]
   aiProposals    AiProposal[]
+  aiProviderState AiProviderState?
   jobs             Job[]
   domainEvents     DomainEvent[]
   webhookEndpoints WebhookEndpoint[]
@@ -1307,6 +1308,25 @@ model AiProposal {
 /// A durable unit of background work. A job is claimed with a conditional
 /// update, so two workers cannot run the same attempt; a failed attempt is
 /// rescheduled with exponential backoff until maxAttempts is reached.
+/// Latest AI provider diagnostics for a workspace. Status, host, model and a
+/// safe error message only — never the key or the provider's response body.
+model AiProviderState {
+  workspaceId String @id
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lastCheckedAt     DateTime?
+  lastCheckOk       Boolean?
+  lastCheckStatus   Int?
+  lastCheckHost     String?
+  lastCheckModel    String?
+  lastCheckError    String?
+  lastFailureAt     DateTime?
+  lastFailureStatus Int?
+  lastFailureHost   String?
+  lastFailureModel  String?
+  lastFailureError  String?
+  updatedAt DateTime @updatedAt
+}
+
 model Job {
   id             String    @id @default(cuid())
   workspaceId    String

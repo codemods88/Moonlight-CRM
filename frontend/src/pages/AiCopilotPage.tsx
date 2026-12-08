@@ -34,7 +34,7 @@ import {
 import { ApiError, api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useApi, useClickOutside, useDebounced, useTitle } from "../lib/hooks";
-import { dueLabel, formatDate, formatNumber } from "../lib/format";
+import { dueLabel, formatDate, formatDateTime, formatNumber } from "../lib/format";
 import { useToast } from "../lib/toast";
 import type { AiConnectionTest, AiEntityType, AiProposal, AiStatus, AiTaskProposal, AiUsage } from "../types";
 
@@ -646,6 +646,20 @@ export default function AiCopilotPage() {
         ? "Tasks link to a contact or company. You can also propose a task without a record."
         : "Optional. Adding a record gives the draft more context.";
 
+  const diagnostics: string[] = [];
+  if (current.provider.lastCheck) {
+    const check = current.provider.lastCheck;
+    const outcome = check.status === null ? "no HTTP response" : `HTTP ${check.status}`;
+    diagnostics.push(`Last check ${check.ok ? "passed" : "failed"} (${outcome}, ${formatDateTime(check.at)})`);
+  }
+  if (current.provider.lastFailure) {
+    const failure = current.provider.lastFailure;
+    const outcome = failure.status === null ? "no HTTP response" : `HTTP ${failure.status}`;
+    diagnostics.push(
+      `Last failure ${outcome} at ${failure.host} (${formatDateTime(failure.at)}): ${failure.error}`,
+    );
+  }
+
   return (
     <div className="page copilot-page">
       <section className="copilot-hero">
@@ -673,8 +687,19 @@ export default function AiCopilotPage() {
                 <span>·</span>
               </>
             ) : null}
+            {current.provider.fingerprint ? (
+              <>
+                <span className="mono" title="Masked tail of the resolved key">
+                  {current.provider.fingerprint}
+                </span>
+                <span>·</span>
+              </>
+            ) : null}
             <span>{current.pendingProposals} pending review</span>
           </div>
+          {configured && diagnostics.length ? (
+            <p className="copilot-diagnostics">{diagnostics.join(" · ")}</p>
+          ) : null}
           {configured && user?.role === "super_admin" ? (
             <Button
               size="sm"

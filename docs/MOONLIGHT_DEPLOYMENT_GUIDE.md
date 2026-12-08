@@ -51,7 +51,7 @@ Copilot calls any OpenAI-compatible chat-completions endpoint. It resolves the p
 2. the workspace secret `OPENAI_API_KEY`
 3. the server environment's `OPENAI_API_KEY`
 
-A stored workspace key shadows the server key until a Super Admin removes it from the AI Copilot page. The page shows the key source (**Workspace key** or **Server key**) next to the resolved model and the endpoint host, so only the host is exposed — never the key or the full URL.
+A stored workspace key shadows the server key until a Super Admin removes it from the AI Copilot page. The page shows the key source (**Workspace key** or **Server key**), a masked fingerprint of the resolved key, the model and the endpoint host, so a rotation is visible without exposing the key or the full URL.
 
 | Variable | Purpose |
 | --- | --- |
@@ -79,9 +79,21 @@ Provider states on the AI Copilot page:
 - **Server key** — the request falls back to the server's `OPENAI_API_KEY`.
 - **Model and host** — the resolved `AI_MODEL` and the host part of `AI_BASE_URL`.
 
-A Super Admin can press **Test connection** on the page to send a one-token request and see the provider's HTTP status and host. The check runs outside the workspace token budget, so it is limited to that role.
+A Super Admin can press **Test connection** on the page to send a tiny request for a `{"ok":true}` JSON reply, parsed the same way task proposals are, and see the provider's HTTP status and host. A provider that answers but cannot return that JSON fails the check. A `400`/`404` failure also consults the provider's `/models` list and says when `AI_MODEL` is not offered there. The check runs outside the workspace token budget, so it is limited to that role; like every `/api/ai/*` route it shares the 30 requests a minute per client limit.
+
+Each check and each failed call is recorded for the page — time, HTTP status, host, model and the safe error text. **Last check** and **Last failure** stay visible after a reload, so an operator can confirm a fix instead of watching a toast disappear. The records never contain the key or the provider's response body.
 
 When the provider rejects a call the API returns `502` and logs `ai.provider_failed` with the workspace, HTTP status, model and host — never the key or the provider's response body. A logged `401` means the resolved key is wrong for the resolved host: fix the key source shown on the page, or `AI_BASE_URL`/`AI_MODEL` when the host or model looks wrong.
+
+To rotate or recover a key:
+
+1. Store the new key with **Replace key**, or remove the workspace key with **Remove workspace key** to fall back to the server's `OPENAI_API_KEY`.
+2. Press **Test connection** and confirm the fingerprint, host and status it reports.
+3. If the check still fails, compare the reported host with `AI_BASE_URL` and the displayed model with `AI_MODEL`; the guide's `curl` above tests the server key alone.
+
+The API logs `ai.config` at startup with the resolved host and model (never the key) and warns when `AI_BASE_URL` is malformed or when a server key would be sent over plain `http`.
+
+Compatibility is limited to OpenAI-style chat completions authenticated with `Authorization: Bearer`. Azure OpenAI (which needs an `api-key` header and deployment paths) and gateways that require extra headers are not supported directly; put an OpenAI-compatible proxy in front of them.
 
 ## 3. Local setup
 

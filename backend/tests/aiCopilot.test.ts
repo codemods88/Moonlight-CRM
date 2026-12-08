@@ -9,6 +9,7 @@ import {
   type AiChat,
   type AiChatRequest,
 } from "../src/services/aiProvider";
+import { testAiConnection } from "../src/services/aiCopilot";
 import { apiJson, login, request, type Session } from "./helpers";
 
 const ADMIN_EMAIL = "dana.whitfield@brightwavesolar.example";
@@ -46,6 +47,13 @@ function defaultProvider(): AiChat {
   return async () => {
     throw new Error("Test provider was not configured for this call.");
   };
+}
+
+/** Clears only the AI route buckets, so other rate limits in a shared test DB stay put. */
+async function clearAiRateLimitBuckets(): Promise<void> {
+  await prismaUnscoped.rateLimitBucket.deleteMany({
+    where: { OR: [{ key: { startsWith: "ai-copilot:" } }, { key: { startsWith: "ai.test:" } }] },
+  });
 }
 
 function installTestProvider(): void {
@@ -114,7 +122,15 @@ describe("AI Copilot entitlement and configuration", () => {
   it("reports the configured provider and monthly token budget", async () => {
     const status = await apiJson<{
       plan: { id: string };
-      provider: { configured: boolean; model: string; host: string; keySource: string };
+      provider: {
+        configured: boolean;
+        model: string;
+        host: string;
+        keySource: string;
+        fingerprint: string | null;
+        lastCheck: unknown;
+        lastFailure: unknown;
+      };
       budget: { used: number; limit: number; remaining: number };
       pendingProposals: number;
     }>(admin, "/api/ai/status");
@@ -123,6 +139,8 @@ describe("AI Copilot entitlement and configuration", () => {
     expect(status.provider.model).toBe("test-model");
     expect(status.provider.host).toBe("ai.example.test");
     expect(status.provider.keySource).toBe("workspace");
+    expect(status.provider.fingerprint).toBe(`…${SECRET.slice(-4)}`);
+    expect(JSON.stringify(status)).not.toContain(SECRET);
     expect(status.budget.limit).toBe(2_000_000);
     expect(status.budget.remaining).toBe(2_000_000 - status.budget.used);
     expect(status.pendingProposals).toBe(0);
@@ -131,7 +149,7 @@ describe("AI Copilot entitlement and configuration", () => {
   it("tests the resolved provider with a minimal request", async () => {
     provider = async () => ({
       status: 200,
-      content: "ok",
+      content: '{"ok":true}',
       model: "test-model",
       promptTokens: 1,
       completionTokens: 1,
@@ -148,8 +166,38 @@ describe("AI Copilot entitlement and configuration", () => {
     expect(providerRequests.at(-1)).toMatchObject({
       baseUrl: "https://ai.example.test/v1",
       model: "test-model",
-      maxOutputTokens: 1,
+      maxOutputTokens: 16,
     });
+    expect(providerRequests.at(-1)?.user).toContain('{"ok":true}');
+
+    const refreshed = await apiJson<{
+      provider: { lastCheck: { ok: boolean; status: number | null; host: string; model: string } | null };
+    }>(admin, "/api/ai/status");
+    expect(refreshed.provider.lastCheck).toMatchObject({
+      ok: true,
+      status: 200,
+      host: "ai.example.test",
+      model: "test-model",
+    });
+    const audited = await prismaUnscoped.auditLog.findFirst({
+      where: { workspaceId, action: "ai.provider_tested" },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(audited?.summary).toContain("Tested the AI provider (ok)");
+  });
+
+  it("fails when the provider answers with text instead of JSON", async () => {
+    provider = async () => ({
+      status: 200,
+      content: "ok, I can hear you.",
+      model: "test-model",
+      promptTokens: 1,
+      completionTokens: 1,
+      totalTokens: 2,
+    });
+    const result = await apiJson<ConnectionTest>(admin, "/api/ai/test", { method: "POST" });
+    expect(result).toMatchObject({ ok: false, httpStatus: 200, host: "ai.example.test" });
+    expect(result.error).toContain("did not return the expected JSON reply");
   });
 
   it("reports an unexpected 2xx instead of calling it healthy", async () => {
@@ -176,6 +224,58 @@ describe("AI Copilot entitlement and configuration", () => {
     const result = await apiJson<ConnectionTest>(admin, "/api/ai/test", { method: "POST" });
     expect(result).toMatchObject({ ok: false, httpStatus: 401, host: "ai.example.test" });
     expect(result.error).toContain("rejected the API key");
+  });
+
+  it("names AI_MODEL when the provider's model list does not offer it", async () => {
+    provider = async () => {
+      throw new AiProviderError(
+        "The AI model or endpoint was not found (404). Check AI_MODEL and AI_BASE_URL.",
+        404,
+      );
+    };
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; authorization: string | null }[] = [];
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        authorization: new Headers(init?.headers).get("authorization"),
+      });
+      return new Response(JSON.stringify({ data: [{ id: "other-model" }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      const result = await testAiConnection(workspaceId);
+      expect(result).toMatchObject({ ok: false, httpStatus: 404, host: "ai.example.test" });
+      expect(result.error).toContain("model list does not include test-model");
+      expect(calls).toHaveLength(1);
+      expect(calls[0].url).toBe("https://ai.example.test/v1/models");
+      expect(JSON.stringify(result)).not.toContain(SECRET);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("rate-limits the AI routes after 30 requests a minute", async () => {
+    await clearAiRateLimitBuckets();
+    provider = async () => ({
+      status: 200,
+      content: '{"ok":true}',
+      model: "test-model",
+      promptTokens: 1,
+      completionTokens: 1,
+      totalTokens: 2,
+    });
+    try {
+      for (let index = 0; index < 30; index += 1) {
+        const response = await request(admin, "/api/ai/test", { method: "POST" });
+        expect(response.status).toBe(200);
+      }
+      const limited = await request(admin, "/api/ai/test", { method: "POST" });
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("retry-after")).toBeTruthy();
+      expect(((await limited.json()) as { code: string }).code).toBe("RATE_LIMITED");
+    } finally {
+      await clearAiRateLimitBuckets();
+    }
   });
 
   it("lets only a Super Admin run the connection test", async () => {
@@ -477,6 +577,11 @@ describe("AI Copilot confirmation gates", () => {
         model: "test-model",
         host: "ai.example.test",
       });
+      const status = await apiJson<{
+        provider: { lastFailure: { status: number | null; host: string; error: string } | null };
+      }>(admin, "/api/ai/status");
+      expect(status.provider.lastFailure).toMatchObject({ status: 401, host: "ai.example.test" });
+      expect(status.provider.lastFailure?.error).toContain("rejected the request (401)");
     } finally {
       warn.mockRestore();
     }

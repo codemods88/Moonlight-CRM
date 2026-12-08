@@ -4,7 +4,7 @@ import { logger } from "../lib/logger";
 import { prisma, prismaUnscoped } from "../lib/prisma";
 import { getWorkspaceEntitlements } from "./entitlements";
 import { createActivity } from "./activity";
-import { AiProviderError, runAiChat, type AiChatRequest } from "./aiProvider";
+import { AiProviderError, listAiModels, runAiChat, type AiChatRequest } from "./aiProvider";
 import { getUsageSummary, releaseUsage, reserveUsage, settleUsage } from "./usage";
 import { readWorkspaceSecret } from "./workspaceSecrets";
 import { PRIORITIES } from "../seed/dataset";
@@ -32,6 +32,8 @@ export type AiConfig = {
   maxOutputTokens: number;
   timeoutMs: number;
   keySource: "workspace" | "environment" | null;
+  /** Masked tail of the resolved key, so a rotation is visible without the key. */
+  fingerprint: string | null;
 };
 
 export type AiUsage = {
@@ -98,6 +100,11 @@ function providerHost(baseUrl: string): string {
   }
 }
 
+function keyFingerprint(key: string | null): string | null {
+  if (!key) return null;
+  return key.length >= 8 ? `…${key.slice(-4)}` : "…";
+}
+
 export async function resolveAiConfig(workspaceId: string): Promise<AiConfig> {
   const workspaceKey =
     (await readWorkspaceSecret(workspaceId, "AI_API_KEY")) ??
@@ -111,17 +118,19 @@ export async function resolveAiConfig(workspaceId: string): Promise<AiConfig> {
     maxOutputTokens: positiveInteger(process.env.AI_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS),
     timeoutMs: positiveInteger(process.env.AI_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
     keySource: workspaceKey ? "workspace" : environmentKey ? "environment" : null,
+    fingerprint: keyFingerprint(workspaceKey ?? environmentKey),
   };
 }
 
 export async function getAiStatus(workspaceId: string) {
-  const [config, entitlements, usage, pendingProposals] = await Promise.all([
+  const [config, entitlements, usage, pendingProposals, state] = await Promise.all([
     resolveAiConfig(workspaceId),
     getWorkspaceEntitlements(workspaceId),
     getUsageSummary(workspaceId),
     prismaUnscoped.aiProposal.count({
       where: { workspaceId, status: "pending", expiresAt: { gt: new Date() } },
     }),
+    prismaUnscoped.aiProviderState.findUnique({ where: { workspaceId } }),
   ]);
   const budget = usage.find((row) => row.metric === "ai.tokens")!;
   return {
@@ -132,6 +141,28 @@ export async function getAiStatus(workspaceId: string) {
       // The host only, never the full URL: enough to spot a wrong AI_BASE_URL.
       host: providerHost(config.baseUrl),
       keySource: config.keySource,
+      fingerprint: config.fingerprint,
+      lastCheck:
+        state?.lastCheckedAt && state.lastCheckOk !== null
+          ? {
+              at: state.lastCheckedAt,
+              ok: state.lastCheckOk,
+              status: state.lastCheckStatus,
+              host: state.lastCheckHost ?? providerHost(config.baseUrl),
+              model: state.lastCheckModel ?? config.model,
+              error: state.lastCheckError,
+            }
+          : null,
+      lastFailure:
+        state?.lastFailureAt && state.lastFailureError
+          ? {
+              at: state.lastFailureAt,
+              status: state.lastFailureStatus,
+              host: state.lastFailureHost ?? providerHost(config.baseUrl),
+              model: state.lastFailureModel ?? config.model,
+              error: state.lastFailureError,
+            }
+          : null,
     },
     budget,
     pendingProposals,
@@ -147,44 +178,131 @@ export type AiConnectionTest = {
 };
 
 /**
- * Sends the smallest possible chat request to the resolved provider. Only the
- * status, host and model are reported; the key and the provider's body never
- * leave the server.
+ * Sends a tiny JSON request to the resolved provider and parses the reply with
+ * the same reader task proposals use, so a provider that cannot follow the
+ * proposal format fails here rather than on a real task. Only the status, host
+ * and model are reported; the key and the provider's body never leave the
+ * server.
  */
 export async function testAiConnection(workspaceId: string): Promise<AiConnectionTest> {
   const config = await resolveAiConfig(workspaceId);
   if (!config.apiKey) {
     throw new HttpError(409, "Add an AI_API_KEY workspace secret before using AI Copilot.");
   }
+  const apiKey = config.apiKey;
   const host = providerHost(config.baseUrl);
+  let result: AiConnectionTest;
   try {
-    const result = await runAiChat({
-      apiKey: config.apiKey,
+    const reply = await runAiChat({
+      apiKey,
       baseUrl: config.baseUrl,
       model: config.model,
-      system: "You are a connectivity check.",
-      user: "Reply with ok.",
-      maxOutputTokens: 1,
+      system: "You are a connectivity check. Reply with JSON only.",
+      user: 'Reply with exactly {"ok":true} and nothing else.',
+      maxOutputTokens: 16,
       timeoutMs: config.timeoutMs,
     });
-    const ok = result.status === 200;
-    return {
-      ok,
-      httpStatus: result.status,
-      host,
-      model: result.model,
-      error: ok ? null : `The provider answered HTTP ${result.status} instead of 200.`,
-    };
+    if (reply.status !== 200) {
+      result = {
+        ok: false,
+        httpStatus: reply.status,
+        host,
+        model: reply.model,
+        error: `The provider answered HTTP ${reply.status} instead of 200.`,
+      };
+    } else if (readJsonObject(reply.content)?.ok !== true) {
+      result = {
+        ok: false,
+        httpStatus: reply.status,
+        host,
+        model: reply.model,
+        error: "The provider answered HTTP 200 but did not return the expected JSON reply.",
+      };
+    } else {
+      result = { ok: true, httpStatus: reply.status, host, model: reply.model, error: null };
+    }
   } catch (error) {
     if (!(error instanceof AiProviderError)) throw error;
-    return {
+    result = {
       ok: false,
       httpStatus: error.status ?? null,
       host,
       model: config.model,
-      error: error.message,
+      error: await providerFailureMessage(apiKey, config, error),
     };
   }
+  await recordProviderCheck(workspaceId, result);
+  return result;
+}
+
+/** Adds the provider's model list to a 400/404 so a wrong AI_MODEL is obvious. */
+async function providerFailureMessage(
+  apiKey: string,
+  config: AiConfig,
+  error: AiProviderError,
+): Promise<string> {
+  if (error.status !== 400 && error.status !== 404) return error.message;
+  const models = await listAiModels({
+    apiKey,
+    baseUrl: config.baseUrl,
+    timeoutMs: config.timeoutMs,
+  });
+  if (models && !models.includes(config.model)) {
+    return `${error.message} The provider's model list does not include ${config.model}.`;
+  }
+  return error.message;
+}
+
+async function recordProviderCheck(workspaceId: string, result: AiConnectionTest): Promise<void> {
+  const values = {
+    lastCheckedAt: new Date(),
+    lastCheckOk: result.ok,
+    lastCheckStatus: result.httpStatus,
+    lastCheckHost: result.host,
+    lastCheckModel: result.model,
+    lastCheckError: result.error,
+  };
+  await prismaUnscoped.aiProviderState
+    .upsert({
+      where: { workspaceId },
+      create: { workspaceId, ...values },
+      update: values,
+    })
+    .catch((error) => {
+      logger.error("ai.provider_state_failed", {
+        workspaceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+}
+
+/** Records the latest real-call failure for the Copilot page. */
+async function recordProviderFailure(options: {
+  workspaceId: string;
+  status: number | null;
+  host: string;
+  model: string;
+  error: string;
+}): Promise<void> {
+  const values = {
+    lastFailureAt: new Date(),
+    lastFailureStatus: options.status,
+    lastFailureHost: options.host,
+    lastFailureModel: options.model,
+    lastFailureError: options.error.slice(0, 500),
+  };
+  await prismaUnscoped.aiProviderState
+    .upsert({
+      where: { workspaceId: options.workspaceId },
+      create: { workspaceId: options.workspaceId, ...values },
+      update: values,
+    })
+    .catch((error) => {
+      logger.error("ai.provider_state_failed", {
+        workspaceId: options.workspaceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
 }
 
 function estimateTokens(value: string): number {
@@ -240,11 +358,19 @@ async function runCompletion(options: {
     if (error instanceof AiProviderError) {
       // Status, model and host are enough to diagnose a rejected key without
       // recording anything the provider sent back.
+      const host = providerHost(config.baseUrl);
       logger.warn("ai.provider_failed", {
         workspaceId: options.workspaceId,
         status: error.status ?? null,
         model: config.model,
-        host: providerHost(config.baseUrl),
+        host,
+      });
+      await recordProviderFailure({
+        workspaceId: options.workspaceId,
+        status: error.status ?? null,
+        host,
+        model: config.model,
+        error: error.message,
       });
       throw new HttpError(502, error.message);
     }
@@ -444,20 +570,28 @@ function invalidAiProposal(): never {
   throw new HttpError(502, "The AI returned an invalid task proposal. Please try again.");
 }
 
-function parseProposalObject(content: string): Record<string, unknown> {
+/** Reads a JSON object from model text, tolerating a surrounding code fence. */
+function readJsonObject(content: string): Record<string, unknown> | null {
   const cleaned = content
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/, "")
     .trim();
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(cleaned);
+    const parsed = JSON.parse(cleaned) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
   } catch {
-    invalidAiProposal();
+    /* not JSON */
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) invalidAiProposal();
-  return parsed as Record<string, unknown>;
+  return null;
+}
+
+function parseProposalObject(content: string): Record<string, unknown> {
+  const parsed = readJsonObject(content);
+  if (!parsed) invalidAiProposal();
+  return parsed;
 }
 
 function parseStoredProposal(content: string): Record<string, unknown> {
