@@ -26,20 +26,17 @@ function budgetTone(used: number, limit: number): string {
  * AI provider section, so the same controls are never rendered twice.
  */
 export function AiProviderSummary({ onManage }: { onManage: () => void }) {
-  const { data, loading, error } = useApi<AiStatus>("/settings/ai-provider");
+  const { data, error } = useApi<AiStatus>("/settings/ai-provider");
 
-  if (loading && !data) {
-    return (
-      <div className="settings-card">
-        <LoadingState label="Loading AI provider" />
-      </div>
-    );
-  }
-  if (error || !data) {
+  if (!data) {
     return (
       <div className="settings-card">
         <h2 className="section-title">AI provider</h2>
-        <div className="danger-box">{error ?? "Could not load the AI provider status."}</div>
+        {error ? (
+          <div className="danger-box">{error}</div>
+        ) : (
+          <LoadingState label="Loading AI provider" />
+        )}
         <Button variant="outline" style={{ marginTop: 12 }} onClick={onManage}>
           Manage AI provider
         </Button>
